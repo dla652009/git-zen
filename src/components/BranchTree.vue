@@ -114,12 +114,6 @@ function toggle(path: string) {
       @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
     >
       <span class="truncate">{{ n.branch!.name }}</span>
-      <!-- 去掉行首那个每行都一样的图标后，当前分支只剩粗体与底色，扫读不够显眼，补一个点 -->
-      <span
-        v-if="n.branch!.current"
-        class="size-1.5 shrink-0 rounded-full bg-primary"
-        aria-hidden="true"
-      />
       <span class="ml-auto shrink-0 pl-1 text-2xs leading-none tabular-nums">
         <!-- 当前分支有选中底色时，语义色 c-mod 在 light/latte/xp 上不足 4.5；
              方向由 ↑/↓ 箭头表达，颜色让位给前景色。 -->
@@ -189,11 +183,6 @@ function toggle(path: string) {
         :style="{ left: x + 'px' }"
       />
       <span class="truncate">{{ n.seg }}</span>
-      <span
-        v-if="n.branch!.current"
-        class="size-1.5 shrink-0 rounded-full bg-primary"
-        aria-hidden="true"
-      />
       <span class="ml-auto shrink-0 pl-1 text-2xs leading-none tabular-nums">
         <!-- 当前分支有选中底色时，语义色 c-mod 在 light/latte/xp 上不足 4.5；
              方向由 ↑/↓ 箭头表达，颜色让位给前景色。 -->
