@@ -84,6 +84,49 @@ export function branchOwners(entries: WorktreeEntry[]): Map<string, string> {
   return map;
 }
 
+/**
+ * 新建工作树的默认目录：`<主工作树的父目录>/<仓库名>-<分支末段>`。
+ *
+ * 为什么是「主工作树的父目录」而不是它的子目录：把工作树塞进仓库里面，会让主仓库的
+ * `git status` 看到一堆嵌套目录（虽然 .git 会忽略，但用户的文件管理器不会），
+ * 也会让「删仓库」变成一次连带删除。放在同级是最不容易踩雷的位置。
+ *
+ * `taken` 传已有工作树路径（含正在用的那些），重名时加 `-2`、`-3`…
+ * 只按「末段名」比对，因为真正会冲突的是同一父目录下的同名目录。
+ */
+export function suggestWorktreePath(
+  mainPath: string,
+  branch: string,
+  taken: string[] = [],
+): string {
+  const sep = mainPath.includes("\\") ? "\\" : "/";
+  const parts = mainPath.split(/[\\/]/).filter(Boolean);
+  // 去掉末段（仓库目录名本身），剩下的是它的父目录
+  const parentParts = parts.slice(0, -1);
+  const parent = parentParts.length
+    ? (mainPath.startsWith("/") ? "/" : "") + parentParts.join(sep)
+    : "";
+  const repoName = parts.length ? parts[parts.length - 1]! : "repo";
+  // 分支末段：feature/x → x；分支为空（让 git 按目录名推断）时用 worktree 兜底
+  const leaf = tailName(branch.trim()) || "worktree";
+  // 目录名里不能出现的字符换成 -，否则 Windows 直接建不出来
+  const safeLeaf = leaf.replace(/[<>:"/\\|?*\x00-\x1f]/g, "-");
+
+  const used = new Set(taken.map((p) => tailName(p).toLowerCase()));
+  const make = (n: number) => {
+    const name = n === 1 ? `${repoName}-${safeLeaf}` : `${repoName}-${safeLeaf}-${n}`;
+    return parent ? `${parent}${sep}${name}` : name;
+  };
+  let n = 1;
+  let candidate = make(n);
+  while (used.has(tailName(candidate).toLowerCase())) {
+    n += 1;
+    candidate = make(n);
+    if (n > 99) break; // 兜底：不为了一个默认值无限循环
+  }
+  return candidate;
+}
+
 /** 当前正在浏览的仓库在这个列表里是哪一条（按归一化路径判等） */
 export function findSelf(
   entries: WorktreeEntry[],

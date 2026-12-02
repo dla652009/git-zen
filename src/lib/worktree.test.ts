@@ -12,6 +12,7 @@ import {
   FLAG_LABEL,
   normPath,
   samePath,
+  suggestWorktreePath,
   tailName,
   toRows,
   ZERO_HASH,
@@ -125,5 +126,47 @@ const self1 = findSelf(entries, "C:\\work\\fix");
 assert.equal(self1?.path, "C:/work/fix", "反斜杠输入也能找到自己");
 assert.equal(findSelf(entries, "C:/nope"), undefined, "不在列表里返回 undefined");
 assert.equal(findSelf(entries, "")?.path, undefined, "空路径不该误命中");
+
+// ---- 新建工作树的默认目录 ----
+// 落在主工作树的**同级**：塞进仓库内部会让文件管理器里看着像仓库的一部分，
+// 删仓库时还容易连带删掉
+assert.equal(
+  suggestWorktreePath("C:/work/git-zen", "feat/login"),
+  "C:/work/git-zen-login",
+  "同级目录 + 分支末段",
+);
+assert.equal(
+  suggestWorktreePath("C:\\work\\git-zen", "fix/bug-1"),
+  "C:\\work\\git-zen-bug-1",
+  "反斜杠风格保持一致",
+);
+// 重名加序号，用的是「末段名」比对
+assert.equal(
+  suggestWorktreePath("C:/work/git-zen", "feat/login", ["C:/work/git-zen-login"]),
+  "C:/work/git-zen-login-2",
+  "撞名退到 -2",
+);
+assert.equal(
+  suggestWorktreePath("C:/work/git-zen", "feat/login", [
+    "C:/work/git-zen-login",
+    "C:/work/git-zen-login-2",
+  ]),
+  "C:/work/git-zen-login-3",
+  "继续退到 -3",
+);
+// 分支为空（让 git 按目录名推断）也要给得出一个可用默认值
+assert.equal(suggestWorktreePath("C:/work/git-zen", ""), "C:/work/git-zen-worktree");
+// 分支名里带 Windows 不允许的字符要换掉，否则目录根本建不出来
+const sanitized = suggestWorktreePath("C:/work/git-zen", 'feat/a:b*c?d"e<f>g|h');
+assert.ok(
+  !/[<>:"|?*]/.test(sanitized.split(/[\\/]/).pop()!),
+  `目录名不能含非法字符，实际：${sanitized}`,
+);
+// 深层路径：父目录要完整保留，只砍掉仓库名那一段
+assert.equal(
+  suggestWorktreePath("D:/a/b/c/myrepo", "x"),
+  "D:/a/b/c/myrepo-x",
+  "多级父目录原样保留",
+);
 
 console.log("worktree.test.ts: all assertions passed");
