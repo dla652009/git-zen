@@ -2,6 +2,15 @@
 
 > 缺陷和优化点的记录，任务完成后修复这里的内容。
 
+## 工作树写操作与分支占用引导（2026-12-02）
+
+- [x] **切分支撞上「已被别处检出」只会得到一句错话**：`lib/errors.ts` 里 `/used (as|by) worktree/` 的文案是给**删分支**写的（「先切到别的分支再删」）。切分支时看到这句完全没法照着做——用户要的恰恰是切过去。新增四条具体规则并排在泛匹配之前；`humanize` 支持 `$1..$9` 捕获组插值，文案能直接写出「已在 `C:/work/x` 检出」，不必让用户回 stderr 里自己找路径。
+- [x] **故意不匹配泛化的 `already exists`**：git 的 tag / branch / stash 都说这句话，一律翻成「目录已存在」就是错的。目标目录的非空判断放在 Rust 的 `check_worktree_target` 里提前做，正常走不到 git 那一步。
+- [x] **孤儿分支**：`git worktree add -b <新分支> <已存在目录>` 会**先建分支再失败**，报错后分支留在列表里。现在 `create` 时先自己判 `refs/heads/<branch>` 是否存在，失败再兜底 `branch -D` 回收，不给 git 制造残留的机会。
+- [x] **移除当前目录 / 主工作树**：Windows 上删自己表现为 `Permission denied`，用户看不懂。Rust 侧先校验 path 在 `worktree list` 里、不是主工作树、不是当前 toplevel、未被 lock，各自给中文话术；界面侧对这两类行干脆不渲染移除按钮，`askRemoveWorktree` 里再挡一次。
+- [x] **有未提交改动时直接 force 会静默丢改动**：移除前先读一次该目录的 `status`，有改动就把确认框升级成「强制移除（丢弃改动）」并标红，文案写明「这些改动无法恢复」。读不到 status 时按干净处理，让 git 自己拒绝。
+- [x] **分支树看不出哪个分支已被别的目录占用**：`branchOwners` 早就算好了，但一直没人用。现在只统计「别的目录占着」的（当前目录自己的分支不标），命中时在分支名后加 `FolderGit2` 图标，tooltip 给出占用路径。
+
 ## 重复实现收口与纯逻辑搬家（2026-12-02）
 
 - [x] **diff 面的按钮组与高亮渲染各写了两份**：`DiffViewer` 与 `FileHistoryModal` 里「搜索 / 全屏 / 关闭」三个按钮逐字相同（同样的 Tooltip 文案、`aria-label`、`aria-pressed`、图标切换），命中高亮的两档底色也各写了一遍。抽成 `DiffDialogActions.vue` 与 `DiffLineText.vue`，留 `before-search` / `before-close` 插槽按原顺序放两侧特有按钮。这处重复此前已真实造成过一次缺陷：FileHistoryModal 的关闭按钮少了 `aria-label`，DiffViewer 那侧有，界面看不出差别，只有读屏与自动检查能发现。

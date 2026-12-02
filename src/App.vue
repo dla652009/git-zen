@@ -151,7 +151,15 @@ import { useWorkflowRun } from "./composables/useWorkflowRun";
 import { useAiPanel } from "./composables/useAiPanel";
 import { useRepoSession } from "./composables/useRepoSession";
 import { useUpdater } from "./composables/useUpdater";
-import { branchOwners, findSelf, normPath, toRows } from "./lib/worktree";
+import {
+  branchOwners,
+  findSelf,
+  normPath,
+  samePath,
+  suggestWorktreePath,
+  tailName,
+  toRows,
+} from "./lib/worktree";
 import type { WorktreeEntry } from "./gitApi";
 
 // ---- 仓库数据 LRU 缓存：切回最近访问的仓库秒开，容量可在设置-个性化调节 ----
@@ -1826,6 +1834,22 @@ function confirmCreateBranch() {
 // 兼容时 git 会把改动带到目标分支，用户常意识不到自己带着脏改动在写代码
 async function switchBranch(b: Branch) {
   if (b.current || busy.value) return;
+  // 目标分支已在**别的目录**检出：checkout 必然失败（同一个分支不能同时检出两次），
+  // 与其让用户吃一个 `fatal: ... is already used by worktree at ...`，
+  // 不如直接给唯一可行的下一步 —— 切到那个目录去。
+  // 远程分支不查：它在本地的检出情况由 checkout 的 DWIM 决定，不在这张表里。
+  const owner = !b.remote ? worktreeOwners.value.get(b.name) : undefined;
+  if (owner && !samePath(owner, repo.value)) {
+    openConfirm({
+      title: "这个分支已在另一个目录检出",
+      okText: "切到那个目录",
+      okVariant: "default",
+      body: `「${b.name}」正在 ${owner} 里检出，所以这里切不过去 —— 同一个分支不能同时在两个目录里检出。`,
+      note: "切过去就能直接用，改动与提交都在那个目录里。",
+      ok: async () => openWorktreeAt(owner),
+    });
+    return;
+  }
   // doSwitch 只做乐观更新 + checkout，刷新交给外层 run（确认路径 run(ok) 已包裹，避免嵌套 run）
   const doSwitch = async () => {
     // 乐观更新：先让界面切过去，不用等 git 返回。但 checkout 失败（工作区脏且冲突、
@@ -2031,6 +2055,16 @@ const worktreeInfoMap = computed(() => {
   return map;
 });
 
+// 只统计「别的目录占着」的分支：当前目录自己的分支不该在分支树上被标成占用
+const branchOwnedElsewhere = computed(() => {
+  const self = normPath(repo.value);
+  const map = new Map<string, string>();
+  for (const [name, path] of worktreeOwners.value) {
+    if (normPath(path) !== self) map.set(name, path);
+  }
+  return map;
+});
+
 // 当前仓库的工作树身份（顶栏用）：null = 这个仓库没有工作树信息（单目录仓库）
 const currentWorktreeInfo = computed(() => {
   const info = worktreeInfoMap.value.get(normPath(repo.value));
@@ -2048,6 +2082,124 @@ async function openWorktreeOf(path: string) {
 
 // 工作树选项卡的身份色：键是归一化路径，tab 栏与弹窗共用
 const worktreePathSet = computed(() => new Set(worktrees.value.map((w) => normPath(w.path))));
+
+// ---- 工作树的写操作：新建 / 移除 / 清理记录 ----
+const worktreeBusy = ref(false);
+
+// 新建表单的分支候选。occupiedBy 有值的分支**不给选** —— 同一个分支不可能在两个目录里
+// 同时检出，选了必然失败；与其让用户点完再吃一个 fatal，不如一开始就不列出来。
+const worktreeBranchChoices = computed(() =>
+  branchList.value
+    .filter((b) => !b.remote)
+    .map((b) => ({ name: b.name, occupiedBy: worktreeOwners.value.get(b.name) })),
+);
+
+// 默认新建目录：以**主工作树**的同级为准（拿不到就退回当前仓库），
+// 并把已有工作树传进去避免重名
+function suggestWorktreePathFor(branch: string): string {
+  const main = worktrees.value.find((w) => w.is_main)?.path || repo.value;
+  if (!main) return "";
+  return suggestWorktreePath(main, branch, worktrees.value.map((w) => w.path));
+}
+
+// 只刷新列表、不动弹窗开关：新建/移除/清理之后都要重读一次
+async function refreshWorktrees() {
+  const path = repo.value;
+  if (!path) return;
+  try {
+    const list = await api.worktreeList(path);
+    if (repo.value === path) worktrees.value = list;
+  } catch (e) {
+    showError(String(e));
+  }
+}
+
+async function addWorktree(p: {
+  path: string;
+  branch: string;
+  create: boolean;
+  base: string;
+  detach: boolean;
+}) {
+  const path = repo.value;
+  if (!path || worktreeBusy.value) return;
+  worktreeBusy.value = true;
+  try {
+    await api.worktreeAdd({ repo: path, ...p });
+    await refreshWorktrees();
+    toast(`已创建工作树「${tailName(p.path)}」`);
+    // 建完直接切过去：和 clone 完成后的行为一致，用户不必再回列表点一次
+    openWorktreeAt(p.path);
+  } catch (e) {
+    showError(String(e));
+  } finally {
+    worktreeBusy.value = false;
+  }
+}
+
+async function askRemoveWorktree(target: string) {
+  const path = repo.value;
+  if (!path || worktreeBusy.value) return;
+  // 弹窗里已经不给「当前目录」和「主工作树」按钮，这里再挡一次：
+  // 真删掉当前目录的话，删完界面还停在一个不存在的仓库上
+  if (samePath(target, path)) return;
+  const row = worktreeRows.value.find((r) => samePath(r.path, target));
+  if (!row || row.is_main) return;
+
+  // 有没有未提交改动，决定要不要带 --force。不带 force 时 git 会直接拒绝，
+  // 而那条英文原文里并不会说清楚「你有未提交的改动」——先自己问一次 status。
+  let dirty = 0;
+  try {
+    dirty = (await api.status(target)).files.length;
+  } catch {
+    // 目录已经读不到就按干净处理，让 git 自己拒绝并给出原文，不在这里猜
+    dirty = 0;
+  }
+
+  openConfirm({
+    title: "移除工作树",
+    okText: dirty ? "强制移除（丢弃改动）" : "移除工作树",
+    okVariant: dirty ? "destructive" : "default",
+    body: dirty
+      ? `「${row.name}」里有 ${dirty} 个未提交的文件改动。移除会连目录一起删掉，这些改动无法恢复。`
+      : `将移除工作树「${row.name}」并删除目录 ${row.path}。已提交的内容在分支上，不受影响。`,
+    ok: async () => {
+      worktreeBusy.value = true;
+      try {
+        await api.worktreeRemove(path, target, dirty > 0);
+        // 目录如果开在选项卡里就一起摘掉，否则点开是个已经不存在的路径
+        const opened = repos.value.find((r) => samePath(r.path, target));
+        if (opened) doCloseTab(opened.path);
+        await refreshWorktrees();
+        toast(`已移除工作树「${row.name}」`);
+      } finally {
+        worktreeBusy.value = false;
+      }
+    },
+  });
+}
+
+function askPruneWorktrees() {
+  const path = repo.value;
+  if (!path || worktreeBusy.value) return;
+  const count = worktreeRows.value.filter((r) => r.broken).length;
+  if (!count) return;
+  openConfirm({
+    title: "清理失效的工作树记录",
+    okText: "清理记录",
+    body: `将删除 ${count} 条已失效的工作树记录（目录已经不在了）。只删记录，不动任何目录与分支。`,
+    ok: async () => {
+      worktreeBusy.value = true;
+      try {
+        await api.worktreePrune(path);
+        await refreshWorktrees();
+        toast("已清理失效记录");
+      } finally {
+        worktreeBusy.value = false;
+      }
+    },
+  });
+}
 
 // ---- 时间线（reflog）：reset / amend / 覆盖掉的提交都还留在这里，是界面内的后悔药 ----
 const showReflog = ref(false);
@@ -2913,6 +3065,7 @@ onUnmounted(() => {
                 v-model="collapsedGroups"
                 :nodes="localNodes"
                 :flat="settings.branchView === 'flat'"
+                :owned-elsewhere="branchOwnedElsewhere"
                 @switch="switchBranch"
                 @menu="(b, x, y) => (branchMenu = { x, y, b })"
               />
@@ -3665,15 +3818,21 @@ onUnmounted(() => {
       @pick="askResetTo"
     />
 
-    <!-- 工作树：只读列表 + 切换（本期不建不删） -->
+    <!-- 工作树：列表 + 切换 + 新建 / 移除 / 清理记录 -->
     <WorktreeModal
       v-model:open="showWorktree"
       :rows="worktreeRows"
       :loading="worktreeLoading"
       :current-repo="repo"
       :opened-paths="worktreeOpenedPaths"
+      :branches="worktreeBranchChoices"
+      :suggest-for="suggestWorktreePathFor"
+      :busy="worktreeBusy"
       @open-worktree="openWorktreeAt"
       @refresh="openWorktree"
+      @add="addWorktree"
+      @remove="askRemoveWorktree"
+      @prune="askPruneWorktrees"
     />
 
     <!-- 所有仓库总览：渲染在 ReposOverviewModal.vue -->

@@ -37,6 +37,22 @@ export function humanize(raw: unknown): { msg: string; detail?: string } {
       "不能删除这个分支：若是当前分支，先切到别的分支再删；若被另一个工作树检出，就到那个工作树里处理",
     ],
     [/not fully merged/i, "该分支尚未合并：强删会丢掉上面的提交，确认后到终端用 -D"],
+    // ---- 工作树相关：必须排在下面那条泛匹配之前 ----
+    // 泛匹配的文案是给「删分支」写的（先切到别的分支再删）；切分支时看到这句会误导，
+    // 因为用户想做的恰恰是「切过去」。这里先按具体场景给准话。
+    [
+      /is already used by worktree at '?([^'\n]+)'?/i,
+      "这个分支已在 $1 检出：切到那个目录即可，同一个分支不能同时在两个目录里检出",
+    ],
+    // 注意：这里**不**匹配泛化的 "already exists" —— git 的 tag / branch / stash 都会说
+    // 「already exists」，映射成「目录已存在」就是错的。目标目录的非空判断在 Rust 侧
+    // （`check_worktree_target`）提前做过，正常情况下根本走不到 git 那一步。
+    [/is a main working tree/i, "这是主工作目录，不能这样移除 —— 它就是这个仓库本身"],
+    [
+      /contains modified or untracked files/i,
+      "这个工作目录里有未提交的改动：确认丢弃后可以强制移除",
+    ],
+    [/is not a working tree/i, "这个目录不是已登记的工作树，移除之前先确认路径"],
     [/used (as|by) worktree/i, "这个分支正被某个工作树占用，先切到别的分支再删"],
     [
       /empty string is not a valid pathspec/i,
@@ -61,7 +77,13 @@ export function humanize(raw: unknown): { msg: string; detail?: string } {
     ],
   ];
   const hit = rules.find(([re, , also]) => re.test(s) && (!also || also(s)));
-  return hit ? { msg: hit[1], detail: s } : { msg: s };
+  if (!hit) return { msg: s };
+  // 文案里可以写 $1..$9 引用正则捕获组。有些话必须带上「是哪个分支 / 哪个目录」才有用
+  // （「已在 <路径> 检出」），否则用户还得回原始 stderr 里自己找。
+  const msg = hit[1].includes("$")
+    ? hit[1].replace(/\$(\d)/g, (_all, d: string) => s.match(hit[0])?.[Number(d)] ?? "")
+    : hit[1];
+  return { msg, detail: s };
 }
 
 /** 组件内联错误提示用的一行版：拿到人话，不关心原始 stderr */

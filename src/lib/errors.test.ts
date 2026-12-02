@@ -55,6 +55,39 @@ assert(humanizeMsg(new Error("磁盘已满")) === "磁盘已满", "剥 Error: �
 assert(humanize("some unknown git failure").msg === "some unknown git failure", "未知错误原文");
 assert(humanize("nothing to commit, working tree clean").detail === "nothing to commit, working tree clean", "命中时保留原始 stderr");
 
+// ---- 工作树：切分支 vs 删分支必须给不同的话 ----
+// 同一句 "already used by worktree"，删分支时说「先切到别处再删」是对的；
+// 切分支时这么说就是误导 —— 用户要做的恰恰是切过去。所以具体规则排在泛匹配前面。
+const switched = humanize(
+  "fatal: 'f2' is already used by worktree at 'C:/work/myproj-fix'",
+).msg;
+assert(switched.includes("已在"), "切分支场景要说明已被检出");
+assert(switched.includes("C:/work/myproj-fix"), "要把占用目录原样写进人话里（$1 插值）");
+assert(!switched.includes("先切到别的分支再删"), "切分支不能沿用删分支的文案");
+
+// 删分支那条泛匹配还要能兜住没有路径的形态（老版本 git 只给一句话）
+const deleted = humanize("error: Cannot delete branch 'x' checked out at 'C:/w'").msg;
+assert(deleted.includes("不能删除这个分支"), "删分支仍走自己的文案");
+
+// 非空目录：git 的原话是 "already exists and is not an empty directory"
+assert(
+  humanize("fatal: 'C:/x' already exists and is not an empty directory").msg.includes("非空"),
+  "非空目录要明确说是「非空」",
+);
+// 但泛化的 "already exists" 不能硬翻成「目录已存在」—— tag / branch / stash 都会这么说
+assert(
+  humanize("fatal: tag 'v1' already exists").msg.includes("already exists"),
+  "tag 的 already exists 不该被说成目录问题",
+);
+assert(humanize("fatal: 'C:/x' is a main working tree").msg.includes("主工作目录"), "主工作树不能删");
+assert(
+  humanize("fatal: 'C:/x' contains modified or untracked files, use --force to delete it").msg.includes(
+    "未提交的改动",
+  ),
+  "有未提交改动要提示可强制移除",
+);
+assert(humanize("fatal: 'C:/x' is not a working tree").msg.includes("不是已登记的工作树"), "非工作树");
+
 console.log("errors tests passed");
 
 function assert(cond: unknown, msg: string): void {

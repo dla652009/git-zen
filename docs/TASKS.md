@@ -1547,13 +1547,22 @@ Win7 主题下是 Aero caption，其它主题是中性样式（`decorations` 是
       + vite build）全绿；另用真实多工作树仓库跑了一遍「真实 git 输出 → toRows →
       branchOwners」的端到端断言
 
-**后续（未开始）**
+**后续（2026-12-02 已完成 S3 + S4）**
 
-- [ ] S3 写操作：`git_worktree_add` / `git_worktree_remove` / `git_worktree_prune`。
-      注意实测坑：`add -b <新分支> <已存在目录>` 会**先建分支再失败**，留下孤儿分支，
-      必须提前拦 + 失败后回收
-- [ ] S3 `suggestWorktreePath`：默认落在主仓库同级目录，重名自动加序号
-- [ ] S4 分支占用：分支树标出「已在 <目录> 检出」；`switchBranch` 前置拦截，
-      不再等 `fatal: ... is already used by worktree at ...`
-- [ ] `lib/errors.ts` 仍未修的错配：`/used (as|by) worktree/` 的文案是给**删分支**写的
-      （「先切到别的分支再删」），切分支时被占用看到这句会误导。属 S4 一起改
+- [x] S3 写操作：`git_worktree_add` / `git_worktree_remove` / `git_worktree_prune`（65 个 command）。
+      孤儿分支坑已处理：`create` 时先自己判 `refs/heads/<branch>` 是否存在，失败再兜底回收，
+      不给 git「先建分支再失败」的机会
+- [x] S3 `suggestWorktreePath`：落在**主工作树同级**（不塞进仓库内部），重名 `-2`/`-3`，
+      分支名里的 Windows 非法字符换成 `-`
+- [x] S3 `check_worktree_target`：绝对路径 + 无控制字符 + 目标不存在或为空目录，
+      上级目录必须已存在（不能复用 `check_repo_path`，那个要求仓库内相对路径）
+- [x] S3 `git_worktree_remove` 双重校验：path 必须在 `worktree list` 里、不是主工作树、
+      不是当前正在浏览的目录、未被 lock；有未提交改动时确认框升级成「强制移除（丢弃改动）」
+- [x] S4 分支占用：分支树对「已在别的目录检出」的分支标 `FolderGit2` + tooltip 给出路径
+      （只标别人的，当前目录自己的分支不标）
+- [x] S4 `switchBranch` 前置拦截：命中占用直接弹「切到那个目录」，不再等 checkout 抛 fatal
+- [x] `lib/errors.ts` 错配已修：新增 `/is already used by worktree at '…'/` 等四条具体规则，
+      排在 `/used (as|by) worktree/` 泛匹配之前；`humanize` 支持 `$1..$9` 捕获组插值，
+      文案里能直接写出被占用的目录
+- [ ] 手工冒烟：主仓库 + 2 个工作树，三边各自 commit / stash / push 不串台；
+      新建到非空目录应失败且**分支列表不残留**；移除当前目录要先切走
