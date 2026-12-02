@@ -2,6 +2,13 @@
 
 > 缺陷和优化点的记录，任务完成后修复这里的内容。
 
+## 仓库选项卡数据层拆出 App.vue（2026-12-02）
+
+- [x] 仓库选项卡与分组的状态、三份 localStorage 持久化（`gz.repos` / `gz.groups` / `gz.barOrder`）、标签栏自愈同步、分组增删改、分组命名弹窗草稿，整体搬到 `composables/useRepoTabs.ts`。App.vue 净减 252 行。
+- [x] 拆分边界按「数据 vs 交互」切，而不是按行数切：只认 `repo`（当前仓库路径）这一个外部状态，**不认** `activate` / `switchRepo`。切仓库是导航、属于会话层，反过来依赖就会和 `useRepoSession` 互相咬。分组下拉、管理弹窗显隐、拖拽高亮留在 App —— 它们要 `itemDrag` 实例与 `overlayLayers` 登记。
+- [x] `visibleBarOrder` 的「隐藏分组恢复原位」补了断言：隐藏 G2 后把 G1 拖到 R_b 前面，恢复时 G2 必须插在 G1 之后、R_b 之前。**做过负向验证** —— 把 `splice(at, 0, …)` 改成 `push` 测试会红，说明这个断言真的咬得住，而不是摆着好看。
+- [x] 为了让这个 composable 能在 node 里直跑，`toast` 与 `safeJson` 的导入改成带 `.ts` 的相对路径（与 `useDiffSearch.ts` 同一套做法，`allowImportingTsExtensions` 已开）。
+
 ## 工作树写操作与分支占用引导（2026-12-02）
 
 - [x] **切分支撞上「已被别处检出」只会得到一句错话**：`lib/errors.ts` 里 `/used (as|by) worktree/` 的文案是给**删分支**写的（「先切到别的分支再删」）。切分支时看到这句完全没法照着做——用户要的恰恰是切过去。新增四条具体规则并排在泛匹配之前；`humanize` 支持 `$1..$9` 捕获组插值，文案能直接写出「已在 `C:/work/x` 检出」，不必让用户回 stderr 里自己找路径。

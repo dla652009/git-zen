@@ -460,11 +460,16 @@
       逐层单独打开关掉的是它自己、多层同开取最上层、`locked`（克隆进行中）挡住下层不穿透、
       连按 Esc 逐层关到 null、优先级表无重名
 - [x] 负向验证：临时删掉 `diff` 一层 → `vue-tsc` 报 `TS2741`（exit=2）；补回 → exit=0
-- [~] `App.vue` 其余部分（仓库选项卡与分组、仓库/分支切换器、AI Review、Release Notes、
-      工作流执行）仍是单文件。已拆出的两块：分支树的搜索/远程分组/远程建树三个纯函数搬到
-      `branchTree.ts`（配 `branchTree.test.ts`），指针拖拽机搬到 `composables/useItemDrag.ts`。
-      剩下的仓库选项卡与分组 CRUD（约 500 行）状态与 localStorage 持久化、切换仓库、toast
-      互相咬合，按「先有 UI 冒烟再动手」单独排期。
+- [x] `App.vue` 拆到只剩编排。已拆出的四块：
+      分支树的搜索/远程分组/远程建树三个纯函数 → `branchTree.ts`（配 `branchTree.test.ts`）；
+      指针拖拽机 → `composables/useItemDrag.ts`；
+      仓库选项卡与分组的**数据层**（repos/groupList/barOrder 三份持久化、标签栏自愈同步、
+      `visibleBarOrder` 的隐藏恢复定位、分组增删改、分组命名弹窗草稿）→ `composables/useRepoTabs.ts`，
+      配 `useRepoTabs.test.ts`（含「隐藏分组恢复原位」的断言，并做过负向验证：把插入改成追加，测试会红）。
+      仓库/分支切换器、AI Review、Release Notes、工作流执行本来就已是组件或 composable，
+      留在 App 的只有「谁在什么时候调谁」。
+- [x] 未拆的部分有意保留：分组下拉、管理弹窗显隐、拖拽高亮仍在 App —— 它们依赖 `itemDrag`
+      实例与 `overlayLayers` 登记，搬走要多绕两层转发，属于为了拆而拆。
 
 ### 13.6 清完「已确认但没修」的欠账（第三批）
 

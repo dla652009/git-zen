@@ -28,6 +28,7 @@
     "src/lib/relDate.test.ts",
     "src/lib/safeJson.test.ts",
     "src/lib/useDiffSearch.test.ts",
-    "src/workflow.test.ts"
+    "src/workflow.test.ts",
+    "src/composables/useRepoTabs.test.ts"
   ]
 }
