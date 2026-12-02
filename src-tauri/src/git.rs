@@ -2671,9 +2671,12 @@ pub async fn git_worktree_add(
         match run(&repo, &refs) {
             Ok(_) => Ok(()),
             Err(e) => {
-                // 兜底回收：极少数情况下分支已经建好了才失败（例如磁盘写满）
+                // 兜底回收：万一分支已经建好了才失败（磁盘写满之类）。
+                // 用 -d 而不是 -D：实测 git 2.4x 在起点无效时**不会**先建分支，
+                // 这条路径本来就极少走到；真走到时如果那个分支上恰好有别处的提交，
+                // -d 会拒绝删除（合并不进去），比 -D 强删安全。
                 if creating {
-                    let _ = run(&repo, &["branch", "-D", &branch]);
+                    let _ = run(&repo, &["branch", "-d", &branch]);
                 }
                 Err(e)
             }
