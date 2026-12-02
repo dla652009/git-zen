@@ -308,3 +308,23 @@ export interface WorktreeEntry {
 /** 列出仓库的全部工作树。「分支被哪个目录占用」只有这条命令能回答 */
 export const worktreeList = (repo: string) =>
   invoke<WorktreeEntry[]>("git_worktree_list", { repo });
+
+/** 新建工作树。
+ *  create=true 用 -b 新建分支（base 为起点，空 = HEAD）；detach=true 不检出任何分支；
+ *  两者都不选时：branch 非空则检出该分支，为空则由 git 按目录名推断。 */
+export const worktreeAdd = (p: {
+  repo: string;
+  path: string;
+  branch: string;
+  create: boolean;
+  base: string;
+  detach: boolean;
+}) => invoke<void>("git_worktree_add", p);
+
+/** 移除工作树。只能移除 git 已登记、且不是主工作树 / 当前目录的那个。 */
+export const worktreeRemove = (repo: string, path: string, force: boolean) =>
+  invoke<void>("git_worktree_remove", { repo, path, force });
+
+/** 清理已被外部删除的工作树残留记录 */
+export const worktreePrune = (repo: string) =>
+  invoke<void>("git_worktree_prune", { repo });

@@ -2559,6 +2559,175 @@ pub async fn git_worktree_list(repo: String) -> Result<Vec<WorktreeEntry>, Strin
     .await
 }
 
+/// 路径比较：Windows 不区分大小写，git 输出的分隔符也不一定是哪种。
+/// 只用于「用户传来的路径是不是已知工作树」这类判断，不做真实路径解析。
+fn same_path_ci(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> String {
+        s.replace('\\', "/").trim_end_matches('/').to_lowercase()
+    }
+    norm(a) == norm(b)
+}
+
+/// 校验工作树的目标目录。
+///
+/// **不能复用 `check_repo_path`** —— 那个要求「仓库内的相对路径」，正好是这里的反面：
+/// 工作树可以落在仓库外、必须是绝对路径。
+fn check_worktree_target(p: &str) -> Result<(), String> {
+    if p.trim().is_empty() {
+        return Err("工作树目录不能为空".into());
+    }
+    if p.chars().any(char::is_control) {
+        return Err("非法目录：不能包含控制字符".into());
+    }
+    let path = std::path::Path::new(p);
+    if !path.is_absolute() {
+        return Err("工作树目录必须是绝对路径".into());
+    }
+    if path.exists() {
+        if !path.is_dir() {
+            return Err("这个路径已经存在，而且不是目录".into());
+        }
+        // git 只接受空目录；非空的提前拦住，能给出比 git 更清楚的话
+        let mut it = std::fs::read_dir(path).map_err(|_| "目标目录无法访问".to_string())?;
+        if it.next().is_some() {
+            return Err("目标目录已存在且非空：换一个目录名，或者先清空它".into());
+        }
+        return Ok(());
+    }
+    // 目录还不存在：git 会自己建最后一级，但上级必须已经存在
+    let parent = path
+        .parent()
+        .filter(|x| !x.as_os_str().is_empty())
+        .ok_or_else(|| "工作树目录不能是盘符根目录".to_string())?;
+    if !parent.is_dir() {
+        return Err(format!("上级目录不存在：{}", parent.display()));
+    }
+    Ok(())
+}
+
+/// 新建工作树。
+///
+/// 参数互斥（`create` / `detach` / `branch`）全部在进 git 之前校验 —— 让 git 报错的
+/// 话用户看到的是一串英文，而且**已经产生了副作用**。
+#[tauri::command]
+pub async fn git_worktree_add(
+    repo: String,
+    path: String,
+    branch: String,
+    create: bool,
+    base: String,
+    detach: bool,
+) -> Result<(), String> {
+    offload(move || {
+        let branch = branch.trim().to_string();
+        let base = base.trim().to_string();
+
+        if create && detach {
+            return Err("「新建分支」和「不检出分支」不能同时选".into());
+        }
+        if detach && !branch.is_empty() {
+            return Err("选了「不检出分支」就不该再指定分支名".into());
+        }
+        if create && branch.is_empty() {
+            return Err("新建分支需要填写分支名".into());
+        }
+        if !branch.is_empty() {
+            check_positional("分支名", &branch)?;
+        }
+        if !base.is_empty() {
+            check_positional("起点", &base)?;
+        }
+        check_worktree_target(&path)?;
+
+        let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
+        let creating = create && !branch.is_empty();
+        if detach {
+            args.push("--detach".into());
+            args.push(path.clone());
+            if !base.is_empty() {
+                args.push(base.clone());
+            }
+        } else if creating {
+            // 孤儿分支自愈：`add -b <新分支> <已存在目录>` 会**先建分支再失败**，
+            // 报错后分支就留在列表里了，用户看到一条来路不明的分支。
+            // 先自己判存在性，不给 git 制造残留的机会。
+            if run(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}" )]).is_ok() {
+                return Err(format!("分支 {branch} 已经存在：换个名字，或者直接检出它"));
+            }
+            args.push("-b".into());
+            args.push(branch.clone());
+            args.push(path.clone());
+            if !base.is_empty() {
+                args.push(base.clone());
+            }
+        } else {
+            args.push(path.clone());
+            if !branch.is_empty() {
+                args.push(branch.clone());
+            }
+        }
+
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        match run(&repo, &refs) {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                // 兜底回收：极少数情况下分支已经建好了才失败（例如磁盘写满）
+                if creating {
+                    let _ = run(&repo, &["branch", "-D", &branch]);
+                }
+                Err(e)
+            }
+        }
+    })
+    .await
+}
+
+/// 移除工作树。
+///
+/// 先确认 path 确实是注册过的工作树 —— 否则这个命令就成了「传任意路径给 git」的入口。
+#[tauri::command]
+pub async fn git_worktree_remove(repo: String, path: String, force: bool) -> Result<(), String> {
+    offload(move || {
+        let out = run(&repo, &["worktree", "list", "--porcelain"])?;
+        let entries = parse_worktree_list(&out);
+        let target = entries
+            .iter()
+            .find(|e| same_path_ci(&e.path, &path))
+            .ok_or_else(|| "这个目录不是已知的工作树".to_string())?;
+
+        if target.is_main {
+            return Err("这是主工作目录，不能移除 —— 它就是这个仓库本身".into());
+        }
+        // 删自己：Windows 上表现为 Permission denied，用户完全看不懂
+        let self_top = run(&repo, &["rev-parse", "--show-toplevel"]).unwrap_or_default();
+        if same_path_ci(self_top.trim(), &path) {
+            return Err("这是你当前正在浏览的目录，不能移除：先切到别的工作树".into());
+        }
+        if target.locked {
+            let why = if target.lock_reason.is_empty() {
+                String::new()
+            } else {
+                format!("（原因：{}）", target.lock_reason)
+            };
+            return Err(format!("这个工作树被锁定了{why}，先解锁再移除"));
+        }
+
+        let mut args = vec!["worktree", "remove"];
+        if force {
+            args.push("--force");
+        }
+        args.push(&path);
+        run(&repo, &args).map(|_| ())
+    })
+    .await
+}
+
+/// 清理记录：目录已经被外部删掉时，去掉 `.git/worktrees` 里的残留。
+#[tauri::command]
+pub async fn git_worktree_prune(repo: String) -> Result<(), String> {
+    offload(move || run(&repo, &["worktree", "prune"]).map(|_| ())).await
+}
+
 /// 继续完成 merge / cherry-pick / revert。
 ///
 /// 必须带 `-c core.editor=true`：`--continue` 会打开编辑器让人确认提交信息，而 GUI 里
@@ -2749,6 +2918,48 @@ prunable gitdir file points to non-existent location
         assert_eq!(e.len(), 1);
         assert!(e[0].locked);
         assert_eq!(e[0].lock_reason, "");
+    }
+
+    #[test]
+    fn worktree_target_validation_rejects_non_absolute_and_control_chars() {
+        for bad in ["", "   ", "relative/dir", "a\nb"] {
+            assert!(check_worktree_target(bad).is_err(), "{bad:?} 应被拒绝");
+        }
+    }
+
+    #[test]
+    fn worktree_target_accepts_absent_dir_under_existing_parent() {
+        // 目标不存在、上级存在 → 合法（git 会自己建最后一级）
+        let base = std::env::temp_dir().join(format!("gz-wt-target-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("not-yet-created");
+        let s = target.to_string_lossy().to_string();
+        assert!(check_worktree_target(&s).is_ok(), "{s} 应被接受");
+        // 上级也不存在 → 拒绝，并指名缺哪一级
+        let deep = base.join("nope").join("deeper");
+        assert!(check_worktree_target(&deep.to_string_lossy()).is_err());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn worktree_target_rejects_non_empty_dir_but_allows_empty() {
+        let dir = std::env::temp_dir().join(format!("gz-wt-nonempty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = dir.to_string_lossy().to_string();
+        // 空目录合法
+        assert!(check_worktree_target(&s).is_ok(), "空目录应被接受");
+        // 放一个文件进去 → 拒绝（git 只接受空目录，提前拦住给出更清楚的话）
+        std::fs::write(dir.join("x.txt"), b"x").unwrap();
+        let err = check_worktree_target(&s).unwrap_err();
+        assert!(err.contains("非空"), "实际错误：{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn same_path_ci_ignores_separator_and_case() {
+        assert!(same_path_ci("C:/Work/Main", "c:\\work\\main"));
+        assert!(same_path_ci("C:/work/main/", "C:/work/main"));
+        assert!(!same_path_ci("C:/work/main", "C:/work/main-fix"));
     }
 
     // ---------- 纯函数 ----------
