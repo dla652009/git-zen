@@ -24,11 +24,16 @@
 | [design/UI-REDESIGN-PROPOSAL.md](design/UI-REDESIGN-PROPOSAL.md) | 界面优化提案（保留布局，精修视觉） |
 | [design/UI-POLISH.md](design/UI-POLISH.md) | 上面那份的实施与验证记录 |
 
-## 版本说明（`release/`）
+## 版本说明（根目录 `RELEASE-<版本>.md`）
 
-每个版本一份，内容是「这一版改了什么、为什么」。发版流程见 [release/auto-update.md](release/auto-update.md)。
+每个版本一份，内容是「这一版改了什么、为什么」。发版流程见 [RELEASE-AUTO-UPDATE.md](RELEASE-AUTO-UPDATE.md)。
 
-`0.2.0` · `0.2.1` · `0.3.0` · `0.4.0` · `0.5.0` · `0.5.1` · `0.5.2`
+`0.2.0` · `0.2.1` · `0.3.0` · `0.4.0` · `0.5.0` · `0.5.1` · `0.5.2` · `0.5.3`
+
+**为什么这些不放进子目录**：`.github/workflows/release.yml` 按 `docs/RELEASE-${VERSION}.md`
+这个路径读发版说明，读不到不会报错，只会把 Release 与更新弹窗的说明发成空
+（0.5.1 就出过「本次更新没有附说明」）。要挪进 `release/` 就得同时改 CI 路径，
+而改 `.github/workflows/` 需要带 `workflow` scope 的凭据。两件事都做到之后再动。
 
 ## 其他
 
