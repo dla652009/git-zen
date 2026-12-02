@@ -148,7 +148,7 @@ git-zen/
 - **尺度按语义分档**：字号 6 档（全 rem，跟随「设置 → 字号」缩放）、圆角 4 档、阴影 4 档、
   时长 3 档、弹窗宽度 4 档——避免「每个值都在用到它的那一刻就地决定」
 - **不用 `oklch()`**：`build.target` 是 `safari13`，`oklch()` 需要 Safari 15.4+，Tailwind 不会替你降级
-- 完整决策与踩坑记录见 [docs/DESIGN.md](docs/DESIGN.md) 与 [docs/NOTES.md](docs/NOTES.md)
+- 完整决策与踩坑记录见 [docs/design/DESIGN.md](docs/design/DESIGN.md) 与 [docs/NOTES.md](docs/NOTES.md)
 
 ## 已知限制
 
@@ -160,7 +160,7 @@ git-zen/
 
 ## 文档
 
-- [设计文档](docs/DESIGN.md) — 架构、技术选型、关键决策
+- [设计文档](docs/design/DESIGN.md) — 架构、技术选型、关键决策
 - [开发笔记](docs/NOTES.md) — 踩坑记录，改代码前必读
 - [任务看板](docs/TASKS.md) — 里程碑进度与需求池
 - [Bug 记录](docs/BUGS.md) — 缺陷跟踪（含根因分析）

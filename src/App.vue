@@ -209,7 +209,7 @@ async function onManualCheckUpdate() {
   if (p.kind === "error") updateCheckResult.value = { ok: false, text: p.message };
 }
 
-// ---- 工作树（worktree）：只读表 + 切换。设计见 docs/DESIGN-WORKTREE.md ----
+// ---- 工作树（worktree）：只读表 + 切换。设计见 docs/design/DESIGN-WORKTREE.md ----
 // 数据由 useRepoSession 的 refresh/activate 统一拉（git worktree list 是纯本地读，与 status
 // 同级开销），这里只放空初值，注入 session 后用它派生弹窗行与「分支被谁占用」。
 const worktrees = ref<WorktreeEntry[]>([]);

@@ -8,7 +8,7 @@
 - [x] 小表单 / 确认 / 错误、执行与进度 / MR、阅读 / 比较、设置与管理、快速选择、局部模态与菜单、分组管理全部覆盖。
 - [x] 三轮独立只读验收提出的缺陷已修（详见 `docs/BUGS.md`）：FileHistory 全屏被标题栏遮挡、MR 生成中按钮文案、页脚挤压主动作、参数标签截断与分支前缀下拉可访问名称、批次进度窗错误文本嵌在折叠按钮内。
 - [x] `pnpm verify` 通过：契约 / 六主题对比度 264 项 / vue-tsc / 14 个测试 / 生产构建。
-- [ ] 真实桌面人工冒烟：见 `docs/DIALOG-OPTIMIZATION.md` 的人工清单（短窗口、字号 20、六主题与 Win7/XP 皮肤、Tab 与 IME、危险确认、克隆与更新锁定、进度窗关闭后任务继续）。
+- [ ] 真实桌面人工冒烟：见 `docs/design/DIALOG-OPTIMIZATION.md` 的人工清单（短窗口、字号 20、六主题与 Win7/XP 皮肤、Tab 与 IME、危险确认、克隆与更新锁定、进度窗关闭后任务继续）。
 
 ## 历史区与分支列表的显示精简（2026-11-19）
 
@@ -1404,7 +1404,7 @@ merge / cherry-pick / revert / rebase / am 先放弃。**刻意不带 `clean -x`
 
 ## M22 多仓库工作流（同一流程批量作用于勾选的仓库）
 
-设计见 `docs/DESIGN-WORKFLOW-MULTI-REPO.md`。
+设计见 `docs/design/DESIGN-WORKFLOW-MULTI-REPO.md`。
 
 - [x] 执行器拆内核：`runSteps(path, wf, run, inputs, prefixes, startBranch, fromIndex, guard)`，
       不再读 `repo` / `status`；单仓库入口的「执行期间切走仓库即中止」改为 `guard` 注入，行为不变
@@ -1523,7 +1523,7 @@ Win7 主题下是 Aero caption，其它主题是中性样式（`decorations` 是
 
 ## M28 工作树（worktree）支持
 
-设计见 `docs/DESIGN-WORKTREE.md`（已实测 `worktree list --porcelain` 的四种形态）。
+设计见 `docs/design/DESIGN-WORKTREE.md`（已实测 `worktree list --porcelain` 的四种形态）。
 核心判断：**worktree 就是另一个仓库 tab**，不新增面板，复用 LRU 缓存、分组、Ctrl+P、
 仓库总览与工作流批量执行。
 

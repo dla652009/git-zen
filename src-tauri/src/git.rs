@@ -2428,7 +2428,7 @@ pub async fn git_op_state(repo: String) -> Result<OpState, String> {
 // ---------- 工作树（worktree）：只读 ----------
 //
 // 第一期只读：不建目录、不删目录、不动分支。前端拿到列表后只做展示与「切到该目录」，
-// 所以这里只有 list 一个 command；add / remove / prune 见 docs/DESIGN-WORKTREE.md 的 S3。
+// 所以这里只有 list 一个 command；add / remove / prune 见 docs/design/DESIGN-WORKTREE.md 的 S3。
 
 #[derive(Serialize)]
 pub struct WorktreeEntry {

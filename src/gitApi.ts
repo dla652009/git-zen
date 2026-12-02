@@ -284,7 +284,7 @@ export const squashRange = (repo: string, baseHash: string, message: string) =>
   invoke<void>("git_squash_range", { repo, baseHash, message });
 
 // 工作树（worktree）：只读列表。字段与 git.rs 的 WorktreeEntry 一一对应。
-// 第一期只有 list —— 新建/移除/prune 见 docs/DESIGN-WORKTREE.md 的 S3，尚未实现。
+// 第一期只有 list —— 新建/移除/prune 见 docs/design/DESIGN-WORKTREE.md 的 S3，尚未实现。
 export interface WorktreeEntry {
   /** 工作树目录绝对路径（git 原样输出，Windows 上是正斜杠） */
   path: string;
