@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from "vue";
-import { X, Bot, Maximize2, Minimize2, Search, ChevronDown, ListTree, List, Folder, PanelLeftClose, PanelLeftOpen } from "@lucide/vue";
+import { Bot, ChevronDown, ListTree, List, Folder, PanelLeftClose, PanelLeftOpen } from "@lucide/vue";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import * as api from "../gitApi";
 import { AI_PROMPTS, aiComplete, clipForAI, aiCacheRead, aiCacheWrite, isAbortError } from "../ai";
@@ -35,6 +35,8 @@ async function saveExplainToFile() {
 }
 import { Badge, Button, Spinner, Md, Tooltip } from "@/components/ui";
 import DiffSearchBar from "./DiffSearchBar.vue";
+import DiffDialogActions from "./DiffDialogActions.vue";
+import DiffLineText from "./DiffLineText.vue";
 
 export interface DiffTarget {
   path: string;
@@ -401,69 +403,51 @@ onUnmounted(() => {
               <PanelLeftOpen v-else class="size-3.5" />
             </Button>
           </Tooltip>
-          <Tooltip text="搜索（Ctrl+F）">
-            <Button
-              variant="quiet"
-              size="icon"
-              class="h-6 w-6"
-              data-search-toggle
-              aria-label="在 diff 里搜索"
-              :aria-pressed="searchOpen"
-              @click="toggleSearch"
-            >
-              <Search class="size-3.5" />
-            </Button>
-          </Tooltip>
-          <!-- 视图切换：只有一个文件时没有层级可省，按钮就不出现。
-               图标画的是「切过去会变成什么」，不是当前是什么 -->
-          <Tooltip v-if="sections.length > 1" :text="flatView ? '切换到目录树' : '切换到平铺列表'">
-            <Button
-              variant="quiet"
-              size="icon"
-              class="h-6 w-6"
-              :aria-label="flatView ? '切换到目录树' : '切换到平铺列表'"
-              @click="toggleChangeView"
-            >
-              <ListTree v-if="flatView" class="size-3.5" />
-              <List v-else class="size-3.5" />
-            </Button>
-          </Tooltip>
-          <Tooltip :text="fullscreen ? '退出全屏' : '全屏查看'">
-            <Button
-              variant="quiet"
-              size="icon"
-              class="h-6 w-6"
-              :aria-label="fullscreen ? '退出全屏' : '全屏查看'"
-              :aria-pressed="fullscreen"
-              @click="fullscreen = !fullscreen"
-            >
-              <Minimize2 v-if="fullscreen" class="size-3.5" />
-              <Maximize2 v-else class="size-3.5" />
-            </Button>
-          </Tooltip>
-          <Tooltip :text="savedPatchTip ? '已导出 ✓' : '导出 .patch'">
-            <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="导出 patch" @click="exportPatch">
-              <FileDown class="size-3.5" />
-            </Button>
-          </Tooltip>
-          <Tooltip v-if="settings.aiEnabled === 'on'" text="AI 解释这段变更">
-            <Button
-              variant="quiet"
-              size="sm"
-              class="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-              aria-label="AI 解释变更"
-              :disabled="explainBusy"
-              @click="explain"
-            >
-              <Spinner v-if="explainBusy" :size="12" />
-              <Bot v-else class="size-3.5 text-primary" />
-            AI 解释
-          </Button>
-        </Tooltip>
-        <span class="mx-0.5 h-4 w-px shrink-0 bg-border" />
-        <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="关闭" @click="emit('close')">
-          <X class="size-4" />
-        </Button>
+          <!-- 搜索 / 全屏 / 关闭 三个按钮与 FileHistoryModal 共用一份实现 -->
+          <DiffDialogActions
+            :search-open="searchOpen"
+            :fullscreen="fullscreen"
+            @toggle-search="toggleSearch"
+            @toggle-fullscreen="fullscreen = !fullscreen"
+            @close="emit('close')"
+          >
+            <!-- 视图切换：只有一个文件时没有层级可省，按钮就不出现。
+                 图标画的是「切过去会变成什么」，不是当前是什么 -->
+            <Tooltip v-if="sections.length > 1" :text="flatView ? '切换到目录树' : '切换到平铺列表'">
+              <Button
+                variant="quiet"
+                size="icon"
+                class="h-6 w-6"
+                :aria-label="flatView ? '切换到目录树' : '切换到平铺列表'"
+                @click="toggleChangeView"
+              >
+                <ListTree v-if="flatView" class="size-3.5" />
+                <List v-else class="size-3.5" />
+              </Button>
+            </Tooltip>
+            <template #before-close>
+              <Tooltip :text="savedPatchTip ? '已导出 ✓' : '导出 .patch'">
+                <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="导出 patch" @click="exportPatch">
+                  <FileDown class="size-3.5" />
+                </Button>
+              </Tooltip>
+              <Tooltip v-if="settings.aiEnabled === 'on'" text="AI 解释这段变更">
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  class="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  aria-label="AI 解释变更"
+                  :disabled="explainBusy"
+                  @click="explain"
+                >
+                  <Spinner v-if="explainBusy" :size="12" />
+                  <Bot v-else class="size-3.5 text-primary" />
+                AI 解释
+                </Button>
+              </Tooltip>
+              <span class="mx-0.5 h-4 w-px shrink-0 bg-border" />
+            </template>
+          </DiffDialogActions>
         </span>
       </header>
 
@@ -556,11 +540,11 @@ onUnmounted(() => {
               :class="l.cls"
               class="flex"
               :title="tipFor(l)"
-            ><span class="w-10 shrink-0 select-none pr-1.5 text-right tabular-nums opacity-45">{{ l.oldLine ?? "" }}</span><span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums opacity-45">{{ l.newLine ?? "" }}</span><span class="min-w-0 flex-1" :data-hit="hitRow === li ? '1' : undefined"><template v-if="segsFor(li)"><span
-              v-for="(g, k) in segsFor(li)!"
-              :key="k"
-              :class="g.hit && g.at === cur ? 'rounded-xs bg-primary/40' : g.hit ? 'bg-primary/15' : ''"
-            >{{ g.t }}</span></template><template v-else>{{ l.text || " " }}</template></span></span></pre>
+            ><span class="w-10 shrink-0 select-none pr-1.5 text-right tabular-nums opacity-45">{{ l.oldLine ?? "" }}</span><span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums opacity-45">{{ l.newLine ?? "" }}</span><span class="min-w-0 flex-1" :data-hit="hitRow === li ? '1' : undefined"><DiffLineText
+              :segs="segsFor(li)"
+              :current="cur"
+              :text="l.text"
+            /></span></span></pre>
           </template>
         </div>
       </div>

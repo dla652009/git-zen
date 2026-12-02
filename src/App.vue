@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -82,7 +82,7 @@ import ReposOverviewModal from "./components/ReposOverviewModal.vue";
 import type { RepoOverviewRow } from "./components/ReposOverviewModal.vue";
 import OpenRepoDialog from "./components/OpenRepoDialog.vue";
 import TitleBar from "./components/TitleBar.vue";
-import { buildNodes } from "./branchTree";
+import { buildNodes, fullName, groupRemotes, matchBranches, remoteNodesOf } from "./branchTree";
 import type { BNode } from "./branchTree";
 import { closeTop, type OverlayLayer, type OverlayName } from "./lib/overlays";
 import { readJsonArray, readJsonObject } from "./lib/safeJson";
@@ -143,6 +143,7 @@ import { humanize } from "./lib/errors";
 import { relDateText } from "./lib/relDate";
 import { isUnmerged } from "./lib/conflict";
 import { useSidebarResize } from "./composables/useSidebarResize";
+import { useItemDrag } from "./composables/useItemDrag";
 import { useRepoCache } from "./composables/useRepoCache";
 import { useSwitcher } from "./composables/useSwitcher";
 import { usePalette, type PaletteResult } from "./composables/usePalette";
@@ -882,64 +883,11 @@ function folderUnderPointer(x: number, y: number): string {
 // 不用 HTML5 DnD（WebView2 里不可靠），也不用 Sortable（这两处没有排序语义）。
 // 标签栏那边的落点判定用元素矩形而不是 elementFromPoint：下拉浮层底下压着一层
 // fixed inset-0 的背板（职责是接住「点外面关闭」），elementFromPoint 只会拿到背板。
-const itemDrag = reactive({
-  on: false,
-  active: false,
-  path: "",
-  name: "",
-  from: "",
-  x: 0,
-  y: 0,
-  target: null as string | null,
+// 拖拽机本体在 composables/useItemDrag.ts：松手补 click 的抑制、
+// 5px 起拖阈值、拖拽中禁选文字都在那里，两个调用点共用一份。
+const { itemDrag, itemDragged, startItemDrag } = useItemDrag({
+  originOf: (path) => repoByPath.value.get(path)?.group ?? "",
 });
-// 松手后浏览器还会补一个 click：拖完不该顺手把仓库切走
-let dragJustEnded = false;
-function itemDragged() {
-  return dragJustEnded;
-}
-function startItemDrag(
-  e: MouseEvent,
-  path: string,
-  name: string,
-  hit: (x: number, y: number) => string | null,
-  commit: (path: string, target: string | null) => void,
-) {
-  if (e.button !== 0) return;
-  const x0 = e.clientX;
-  const y0 = e.clientY;
-  const s = itemDrag;
-  s.on = true;
-  s.active = false;
-  s.path = path;
-  s.name = name;
-  s.x = x0;
-  s.y = y0;
-  s.target = null;
-  s.from = repoByPath.value.get(path)?.group ?? "";
-  const onMove = (ev: MouseEvent) => {
-    // 先要求真的移动了才算拖拽，否则手一抖「点击打开」就变成「拖拽」
-    if (!s.active) {
-      if (Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) < 5) return;
-      s.active = true;
-    }
-    // 拖拽期间别顺手把行里的文字选中
-    ev.preventDefault();
-    s.x = ev.clientX;
-    s.y = ev.clientY;
-    s.target = hit(ev.clientX, ev.clientY);
-  };
-  const onUp = (ev: MouseEvent) => {
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
-    s.on = false;
-    if (!s.active) return;
-    dragJustEnded = true;
-    setTimeout(() => (dragJustEnded = false), 0);
-    commit(path, hit(ev.clientX, ev.clientY));
-  };
-  window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", onUp);
-}
 // 标签栏上的落点：分组名 / ""（落在标签栏空白处 = 移出分组）/ null（没落在标签栏）
 function folderAtPoint(x: number, y: number): string | null {
   const bar = document.querySelector("[data-tab-bar]");
@@ -1515,31 +1463,21 @@ function toggleGroup(g: string) {
   else next.add(g);
   collapsedGroups.value = next;
 }
-// 分支模糊搜索：过滤后建树（匹配叶子保留，祖先自动带上）
+// 分支模糊搜索：过滤后建树（匹配叶子保留，祖先自动带上）。
+// 建树与分组都是纯函数，实现与自检在 branchTree.ts，这里只接状态。
 const branchFilter = ref("");
-function matchBranches(list: Branch[]): Branch[] {
-  const q = branchFilter.value.trim().toLowerCase();
-  if (!q) return list;
-  return list.filter((b) => b.name.toLowerCase().includes(q));
-}
-const localBranches = computed(() => matchBranches(branchList.value.filter((b) => !b.remote)));
+const localBranches = computed(() =>
+  matchBranches(branchList.value.filter((b) => !b.remote), branchFilter.value),
+);
 // 当前分支在远程不存在（无上游）→ 状态栏提示，Push 时也会自动 -u 建立跟踪
 const currentBranchNoUpstream = computed(() => {
   const b = branchList.value.find((x) => x.current && !x.remote);
   return !!b && !b.upstream;
 });
 const localNodes = computed(() => buildNodes(localBranches.value, "local:"));
-const remoteGroups = computed(() => {
-  const map = new Map<string, Branch[]>();
-  for (const b of matchBranches(branchList.value).filter((x) => x.remote)) {
-    // 过滤 origin/HEAD 符号引用和无效名（曾导致空分支项，切换报 empty pathspec）
-    if (!b.name.includes("/") || b.name.endsWith("/HEAD")) continue;
-    const p = b.name.split("/")[0];
-    if (!map.has(p)) map.set(p, []);
-    map.get(p)!.push(b);
-  }
-  return [...map.entries()].filter(([, list]) => list.length > 0);
-});
+const remoteGroups = computed(() =>
+  groupRemotes(matchBranches(branchList.value, branchFilter.value)),
+);
 // 远程组默认收起：记「展开」集合而不是折叠集合
 const openRemotes = ref(new Set<string>());
 function toggleRemote(p: string) {
@@ -1548,26 +1486,12 @@ function toggleRemote(p: string) {
   else next.add(p);
   openRemotes.value = next;
 }
-// 远程组内去掉远程前缀再建树，避免顶层重复出现 origin。
-// 拷贝附 originName 保留完整引用名（origin/release/dev）——剥了前缀的 name 只是展示名，
-// 合并/删除要作用于完整跟踪分支；曾因在已剥名的 name 上再剥一次前缀，
-// 双击 release/dev 被 checkout 成 pathspec 'dev'（BUGS.md 远程分支切换）
-function fullName(b: Branch): string {
-  return (b as Branch & { originName?: string }).originName ?? b.name;
-}
-function remoteNodes(prefix: string): BNode[] {
-  const list = (remoteGroups.value.find(([p]) => p === prefix)?.[1] ?? []).map((b) => ({
-    ...b,
-    name: b.name.slice(prefix.length + 1),
-    originName: b.name,
-  }));
-  return buildNodes(list, `remote:${prefix}:`);
-}
-// 展开的远程组 → 树节点表：一次算好。原来模板在 v-for 里直接调 remoteNodes(prefix)，
-// 每次重渲染都把每个展开的远程组全量重建一遍树。
+// 远程组内去掉远程前缀再建树：剥前缀与保留 originName 的规则在 branchTree.ts，
+// 那条规则曾经写错过一次（双击 release/dev 被 checkout 成 pathspec 'dev'，见 BUGS.md）。
+// 这里一次算好节点表：模板在 v-for 里直接调的话，每次重渲染都会把所有远程组重建一遍。
 const remoteNodeMap = computed(() => {
   const map = new Map<string, BNode[]>();
-  for (const [prefix] of remoteGroups.value) map.set(prefix, remoteNodes(prefix));
+  for (const [prefix, list] of remoteGroups.value) map.set(prefix, remoteNodesOf(list, prefix));
   return map;
 });
 

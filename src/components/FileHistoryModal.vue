@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 文件变更历史双栏弹窗：左侧该文件的提交列表，右侧选中提交中此文件的 diff
 import { ref, computed, onMounted, onUnmounted } from "vue";
-import { X, Bot, Search, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen } from "@lucide/vue";
+import { X, Bot, PanelLeftClose, PanelLeftOpen } from "@lucide/vue";
 import * as api from "../gitApi";
 import type { LogEntry } from "../gitApi";
 import { patchLines } from "../lib/patch";
@@ -19,6 +19,8 @@ import {
 import { settings } from "../settings";
 import { Button, Spinner, Tooltip } from "@/components/ui";
 import DiffSearchBar from "./DiffSearchBar.vue";
+import DiffDialogActions from "./DiffDialogActions.vue";
+import DiffLineText from "./DiffLineText.vue";
 
 const props = defineProps<{ repo: string; path: string }>();
 const emit = defineEmits<{ close: [] }>();
@@ -238,48 +240,30 @@ function closeEvo() {
               <PanelLeftOpen v-else class="size-3.5" />
             </Button>
           </Tooltip>
-          <Tooltip text="AI 解读这个文件的演进">
-            <Button
-              variant="quiet"
-              size="icon"
-              class="h-6 w-6"
-              aria-label="AI 解读演进历史"
-              :disabled="!commits.length"
-              @click="aiEvolution"
-            >
-              <Bot v-if="!evoBusy" class="size-3.5" :class="evoText ? 'text-primary' : ''" />
-              <Spinner v-else :size="14" aria-label="解读中" />
-            </Button>
-          </Tooltip>
-          <Tooltip text="搜索（Ctrl+F）">
-            <Button
-              variant="quiet"
-              size="icon"
-              class="h-6 w-6"
-              data-search-toggle
-              aria-label="在 diff 里搜索"
-              :aria-pressed="searchOpen"
-              @click="toggleSearch"
-            >
-              <Search class="size-3.5" />
-            </Button>
-          </Tooltip>
-          <Tooltip :text="fullscreen ? '退出全屏' : '全屏查看'">
-            <Button
-              variant="quiet"
-              size="icon"
-              class="h-6 w-6"
-              :aria-label="fullscreen ? '退出全屏' : '全屏查看'"
-              :aria-pressed="fullscreen"
-              @click="fullscreen = !fullscreen"
-            >
-              <Minimize2 v-if="fullscreen" class="size-3.5" />
-              <Maximize2 v-else class="size-3.5" />
-            </Button>
-          </Tooltip>
-          <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="关闭" @click="emit('close')">
-            <X class="size-4" />
-          </Button>
+          <!-- 搜索 / 全屏 / 关闭 三个按钮与 DiffViewer 共用一份实现 -->
+          <DiffDialogActions
+            :search-open="searchOpen"
+            :fullscreen="fullscreen"
+            @toggle-search="toggleSearch"
+            @toggle-fullscreen="fullscreen = !fullscreen"
+            @close="emit('close')"
+          >
+            <template #before-search>
+              <Tooltip text="AI 解读这个文件的演进">
+                <Button
+                  variant="quiet"
+                  size="icon"
+                  class="h-6 w-6"
+                  aria-label="AI 解读演进历史"
+                  :disabled="!commits.length"
+                  @click="aiEvolution"
+                >
+                  <Bot v-if="!evoBusy" class="size-3.5" :class="evoText ? 'text-primary' : ''" />
+                  <Spinner v-else :size="14" aria-label="解读中" />
+                </Button>
+              </Tooltip>
+            </template>
+          </DiffDialogActions>
         </span>
       </header>
 
@@ -351,11 +335,7 @@ function closeEvo() {
             class="block"
             :title="selectedMeta"
             :data-hit="hitRow === li ? '1' : undefined"
-          ><template v-if="segsFor(li)"><span
-              v-for="(g, k) in segsFor(li)!"
-              :key="k"
-              :class="g.hit && g.at === cur ? 'rounded-xs bg-primary/40' : g.hit ? 'bg-primary/15' : ''"
-            >{{ g.t }}</span></template><template v-else>{{ l.text || " " }}</template></span></pre>
+          ><DiffLineText :segs="segsFor(li)" :current="cur" :text="l.text" /></span></pre>
           <div v-else class="font-sans text-muted-foreground">
             <template v-if="!commits.length">该文件没有提交历史（可能是新文件）。</template>
             <template v-else-if="!selected">左侧选择一个提交查看变更。</template>

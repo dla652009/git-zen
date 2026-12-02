@@ -2,6 +2,16 @@
 
 > 缺陷和优化点的记录，任务完成后修复这里的内容。
 
+## 重复实现收口与纯逻辑搬家（2026-12-02）
+
+- [x] **diff 面的按钮组与高亮渲染各写了两份**：`DiffViewer` 与 `FileHistoryModal` 里「搜索 / 全屏 / 关闭」三个按钮逐字相同（同样的 Tooltip 文案、`aria-label`、`aria-pressed`、图标切换），命中高亮的两档底色也各写了一遍。抽成 `DiffDialogActions.vue` 与 `DiffLineText.vue`，留 `before-search` / `before-close` 插槽按原顺序放两侧特有按钮。这处重复此前已真实造成过一次缺陷：FileHistoryModal 的关闭按钮少了 `aria-label`，DiffViewer 那侧有，界面看不出差别，只有读屏与自动检查能发现。
+- [x] 顺手删掉因此不再使用的图标 import（`X` / `Search` / `Maximize2` / `Minimize2`）与随之空掉的一层包裹 `div`。
+- [x] **分支树的搜索与远程分组搬进 `branchTree.ts`**（`matchBranches` / `groupRemotes` / `remoteNodesOf` / `fullName`）：原本是 App 里的函数与 computed，现在是无状态纯函数，配 `branchTree.test.ts`（16 条断言，覆盖空查询、大小写、`origin/HEAD` 符号引用剔除、`无 /` 的无效名、剥前缀后 `originName` 的完整性）。
+- [x] 搬家时特意守住一条老坑：远程树副本剥前缀后必须保住 `originName`。曾经在已剥名的 `name` 上再剥一次前缀，双击 `release/dev` 被 checkout 成 `pathspec 'dev'`（见本文「远程分支切换」）。测试里对这一点有单独断言。
+- [x] **指针拖拽机搬进 `composables/useItemDrag.ts`**：5px 起拖阈值、拖拽中禁选文字、松手抑制后续 click，两处调用点（分组下拉成员 / 管理弹窗成员）共用一份。
+
+`App.vue` 里剩下的仓库选项卡与分组 CRUD（约 500 行）与 localStorage 持久化、切换仓库、toast 互相咬合，未在本轮动 —— 没有实机 UI 可验证时搬这块风险高于收益，单独排期。主棚三栏外壳明确不拆：三栏本身就是组件，外层只剩 flex 容器与拖宽把手，抽壳只会多一层 props 转发。
+
 ## 历史区与分支列表的显示精简（2026-11-19）
 
 - [x] 历史行不再展示短 hash：一行里 7 位十六进制既认不出也背不下来，占着作者与主题的宽度。改为只留作者 + 相对时间；hash 仍在行 tooltip 里（要复制时够用）。元信息栏宽随之从 12rem 收到 10.5rem，窄容器下 9.5rem → 8rem，`.history-hash` 规则一并删除。

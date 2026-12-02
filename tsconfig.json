@@ -14,6 +14,7 @@
   "include": ["src/**/*.ts", "src/**/*.vue", "src/**/*.d.ts"],
   "exclude": [
     "src/graph.test.ts",
+    "src/branchTree.test.ts",
     "src/lib/conflict.test.ts",
     "src/lib/diffSearch.test.ts",
     "src/lib/errors.test.ts",

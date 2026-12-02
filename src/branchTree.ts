@@ -11,6 +11,41 @@ export interface BNode {
   branch?: Branch & { originName?: string };
 }
 
+/** 模糊搜索：按完整分支名做子串匹配（不区分大小写）。空查询原样返回。 */
+export function matchBranches(list: Branch[], query: string): Branch[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((b) => b.name.toLowerCase().includes(q));
+}
+
+/** 完整引用名：远程树里的副本 `name` 已剥前缀只用于展示，
+ *  真正要操作（合并/删除/检出）的是 originName。 */
+export function fullName(b: Branch): string {
+  return (b as Branch & { originName?: string }).originName ?? b.name;
+}
+
+/** 远程分支按「第一段」分组：origin/x、upstream/y 各自成组。
+ *  过滤掉 origin/HEAD 这类符号引用（曾导致空分支项，切换报 empty pathspec）。 */
+export function groupRemotes(list: Branch[]): [string, Branch[]][] {
+  const map = new Map<string, Branch[]>();
+  for (const b of list.filter((x) => x.remote)) {
+    if (!b.name.includes("/") || b.name.endsWith("/HEAD")) continue;
+    const prefix = b.name.split("/")[0];
+    if (!map.has(prefix)) map.set(prefix, []);
+    map.get(prefix)!.push(b);
+  }
+  return [...map.entries()].filter(([, group]) => group.length > 0);
+}
+
+/** 远程组内建树：先剥掉远程前缀，避免顶层又出现一次 origin。
+ *  剥前缀的副本必须带 originName —— 合并/删除要作用于完整跟踪分支；
+ *  曾因在已剥名的 name 上再剥一次前缀，双击 release/dev 被 checkout 成 pathspec 'dev'
+ *  （见 docs/BUGS.md 远程分支切换）。 */
+export function remoteNodesOf(list: Branch[], prefix: string): BNode[] {
+  const local = list.map((b) => ({ ...b, name: b.name.slice(prefix.length + 1), originName: b.name }));
+  return buildNodes(local, `remote:${prefix}:`);
+}
+
 export function buildNodes(branches: Branch[], keyPrefix = ""): BNode[] {
   const root: BNode = { seg: "", path: "", children: [], count: 0 };
   for (const b of branches) {

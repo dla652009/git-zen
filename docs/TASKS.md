@@ -460,8 +460,11 @@
       逐层单独打开关掉的是它自己、多层同开取最上层、`locked`（克隆进行中）挡住下层不穿透、
       连按 Esc 逐层关到 null、优先级表无重名
 - [x] 负向验证：临时删掉 `diff` 一层 → `vue-tsc` 报 `TS2741`（exit=2）；补回 → exit=0
-- [ ] `App.vue` 其余部分（仓库选项卡与分组、仓库/分支切换器、AI Review、Release Notes、
-      工作流执行）仍是单文件，继续拆需单独排期
+- [~] `App.vue` 其余部分（仓库选项卡与分组、仓库/分支切换器、AI Review、Release Notes、
+      工作流执行）仍是单文件。已拆出的两块：分支树的搜索/远程分组/远程建树三个纯函数搬到
+      `branchTree.ts`（配 `branchTree.test.ts`），指针拖拽机搬到 `composables/useItemDrag.ts`。
+      剩下的仓库选项卡与分组 CRUD（约 500 行）状态与 localStorage 持久化、切换仓库、toast
+      互相咬合，按「先有 UI 冒烟再动手」单独排期。
 
 ### 13.6 清完「已确认但没修」的欠账（第三批）
 
@@ -1122,7 +1125,9 @@
       `groupCount` / `isGroupActive` / `folderHighlighted` 走函数 prop；`@move` 也走函数 prop
       （`@move="(evt) => props.onBarMove(evt)"`），返回值直达 Sortable，保留「悬停文件夹时禁止换位」的守卫；
       拖拽命中判定（`onBarStart` / `onBarEnd` / `dragPointer` / `dragOverGroup`）留 App
-- [ ] 主棚三栏外壳
+- [-] 主棚三栏外壳：明确不做。三栏本身已经是 `BranchTree` / `HistoryGraph` / `ChangesPanel` 三个组件，
+      剩下的只是外层 flex 容器与两侧拖宽把手；抽成壳组件要把侧栏宽度、折叠状态、把手指针事件、
+      快捷键全部当 props 传进去，多一层转发换不到单一来源，属于「为了拆而拆」。
 
 **每批的硬约束（三批下来没变过）**：`overlayLayers` / `overlayOrder` / `closeTopOverlay` / `onGlobalKeydown`
 一个字节不动（AGENTS.md 硬性规则 6，Esc 分层关闭靠它）；open 状态与回调逻辑留在 App，子组件只收 props + emit；
@@ -1148,8 +1153,12 @@
       **高亮已经跳到第 1 个命中，视图却停在顶部，回车会「先到第 2 个」**；`DiffViewer` 那侧写的是
       `watch([found, cur])`（`found` 是 computed，查询一变引用就变）所以没这个问题。已对齐。
       这处分叉由队友复核时点出，正是下面那条待办想消灭的东西
-- [ ] **仍是两套实现**：这两个 diff 面的 header、搜索栏、高亮渲染是各自一份代码。抽 `useDiffSearch`
-      （或把搜索栏做成 `DiffSearchBar.vue`）才有真正的单一来源；本轮先按「两处保持一致」处理
+- [x] **两套实现已收口**：`useDiffSearch` 与 `DiffSearchBar.vue` 早已抽出（本条描述已过时）。这次再补上
+      剩下真正逐字重复的两块 —— `DiffLineText.vue`（命中高亮的两档底色）与 `DiffDialogActions.vue`
+      （搜索 / 全屏 / 关闭三个按钮的 Tooltip、aria-label、aria-pressed、图标切换）。留 `before-search`
+      与 `before-close` 两个插槽，两侧各自特有的按钮（列表折叠、目录树切换、导出 patch、AI 入口）按原顺序摆。
+      动因是这处重复真的漏过一次：FileHistoryModal 的关闭按钮少了 `aria-label`，DiffViewer 那侧有，
+      界面上看不出差别，只有读屏和自动检查能发现。
 
 ### 17.2 所有 diff 弹窗支持搜索（用户需求，feature）
 
