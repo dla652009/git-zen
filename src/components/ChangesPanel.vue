@@ -979,20 +979,17 @@ async function genCommitMsg() {
           </Button>
         </Tooltip>
       </div>
-      <!-- 主按钮不铺满整行：整行宽的实心块读起来像页脚而不是动作；
-           快捷键提示放在按钮右侧，和参考图一致，也不额外占一行高度。 -->
-      <div class="flex items-center gap-2.5">
-        <Button
-          variant="default"
-          class="min-w-[7rem] px-5 tabular-nums"
-          :disabled="!canCommit"
-          @click="doCommit"
-        >
-          <Spinner v-if="busy" :size="14" />
-          {{ busy ? "处理中…" : `提交${staged.length ? ` (${staged.length})` : ""}` }}
-        </Button>
-        <span class="truncate text-2xs text-muted-foreground">Ctrl + Enter</span>
-      </div>
+      <!-- 主按钮铺满整行：提交是这块区域唯一的终点动作，独占一行更好点；
+           快捷键不再写成按钮旁的小字（设置 › 快捷键里仍能查到）。 -->
+      <Button
+        variant="default"
+        class="w-full min-w-[7rem] px-5 tabular-nums"
+        :disabled="!canCommit"
+        @click="doCommit"
+      >
+        <Spinner v-if="busy" :size="14" />
+        {{ busy ? "处理中…" : `提交${staged.length ? ` (${staged.length})` : ""}` }}
+      </Button>
       <Transition name="dlg">
       <ContextMenu
         v-if="commitMenuPos"
