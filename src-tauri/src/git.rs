@@ -3153,6 +3153,173 @@ pub async fn git_worktree_prune(repo: String) -> Result<(), String> {
     offload(move || run(&repo, &["worktree", "prune"]).map(|_| ())).await
 }
 
+// ---------- 子模块：只读 ----------
+//
+// 只回答「有哪些子模块、各自停在什么状态」，不提供 update / sync / init 等写操作。
+// 状态来源：
+//   `submodule status --recursive`       行首标记 + 当前检出（未初始化时是记录值）
+//   `submodule status --recursive --cached` 父仓库索引里记录的 gitlink
+//   `submodule foreach`                  目录内是否有未提交改动（status 本身不显示 dirty）
+// 三者都是本地读，不联网、不写工作区。
+
+#[derive(Serialize)]
+pub struct SubmoduleEntry {
+    /// 相对仓库根的路径（git 原样输出，正斜杠）
+    path: String,
+    /// 当前检出的提交；未初始化时是父仓库记录的值
+    head: String,
+    /// 父仓库索引记录的 gitlink；取不到时为空串
+    recorded: String,
+    /// uninitialized / clean / drift / dirty / conflict / missing
+    status: String,
+    /// 0 = 顶层；路径里的斜杠数即嵌套层级
+    depth: u32,
+}
+
+/// 解析 `git submodule status --recursive` 的一行：
+///
+///     [ <sha> <path> (<describe>)
+///     -<sha> <path>
+///     +<sha> <path> (<describe>)
+///     U<sha> <path>
+///
+/// 行首单个字符是标记。路径可能含空格，所以只能在 sha 后整体切、再剥末尾的 describe。
+fn parse_submodule_status(out: &str) -> Vec<RawSubmodule> {
+    let mut list = Vec::new();
+    for line in out.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let (mark, rest) = match bytes[0] {
+            b'-' => ('-', &line[1..]),
+            b'+' => ('+', &line[1..]),
+            b'U' => ('U', &line[1..]),
+            // 干净的子模块行首是一个空格。trim_start 同时兼容「嵌套行被额外缩进」的形态。
+            b' ' => (' ', line.trim_start()),
+            _ => continue, // 杂行（告警等）不参与解析
+        };
+        let Some((sha, tail)) = rest.trim_start().split_once(' ') else {
+            continue;
+        };
+        let sha = sha.trim();
+        if sha.is_empty() {
+            continue;
+        }
+        let path = match tail.rfind(" (") {
+            Some(k) if tail.ends_with(')') => &tail[..k],
+            _ => tail,
+        }
+        .trim();
+        if path.is_empty() {
+            continue;
+        }
+        let depth = path.matches('/').count() as u32;
+        list.push(RawSubmodule {
+            path: path.to_string(),
+            head: sha.to_string(),
+            mark,
+            depth,
+        });
+    }
+    list
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct RawSubmodule {
+    path: String,
+    head: String,
+    mark: char,
+    depth: u32,
+}
+
+/// 状态判定。顺序是刻意的：冲突与目录缺失优先，其次才是 git 自己给出的标记。
+/// 注意 `+` 的含义是「检出提交与父仓库记录不一致」（drift），不是「目录内有改动」——
+/// 后者 `submodule status` 根本不显示，由 `foreach` 单独探测。
+fn submodule_state(mark: char, dirty: bool, dir_exists: bool) -> &'static str {
+    if mark == 'U' {
+        return "conflict";
+    }
+    if !dir_exists {
+        return "missing";
+    }
+    if mark == '-' {
+        return "uninitialized";
+    }
+    if mark == '+' {
+        return "drift";
+    }
+    if dirty {
+        return "dirty";
+    }
+    "clean"
+}
+
+/// 哪些子模块目录里有未提交改动（含未跟踪文件）。
+/// `git submodule foreach` 逐个子模块执行，用一行标记把路径和它的 status 输出绑在一起；
+/// 跳过未初始化的子模块（它们根本进不去）；`--ignore-submodules=all` 避免把嵌套子模块的
+/// 改动重复记到父级子模块头上（嵌套项自己会出现在列表里）。
+fn dirty_submodules(repo: &str) -> std::collections::HashSet<String> {
+    let mut dirty = std::collections::HashSet::new();
+    let script = "printf 'GZSUB\\t%s\\n' \"$displaypath\"; git status --porcelain --ignore-submodules=all";
+    let Ok(out) = run(
+        repo,
+        &["submodule", "foreach", "--recursive", "--quiet", script],
+    ) else {
+        return dirty; // 探测失败只影响粒度，不影响列表本身
+    };
+    let mut cur: Option<&str> = None;
+    for line in out.lines() {
+        if let Some(path) = line.strip_prefix("GZSUB\t") {
+            cur = Some(path);
+        } else if !line.trim().is_empty() {
+            if let Some(path) = cur {
+                dirty.insert(path.to_string());
+            }
+        }
+    }
+    dirty
+}
+
+#[tauri::command]
+pub async fn git_submodule_list(repo: String) -> Result<Vec<SubmoduleEntry>, String> {
+    offload(move || collect_submodules(&repo)).await
+}
+
+/// 命令的实际读取逻辑（同步）：拆出来是为了能在单测里用真实临时仓库验证解析。
+fn collect_submodules(repo: &str) -> Result<Vec<SubmoduleEntry>, String> {
+    let out = run(repo, &["submodule", "status", "--recursive"])?;
+    let raw = parse_submodule_status(&out);
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    // 记录值取索引里的 gitlink。`--cached` 对未初始化项同样会给记录的 sha。
+    let recorded: std::collections::HashMap<String, String> =
+        run(repo, &["submodule", "status", "--recursive", "--cached"])
+            .map(|s| parse_submodule_status(&s))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| (r.path, r.head))
+            .collect();
+    let dirty = dirty_submodules(repo);
+    Ok(raw
+        .into_iter()
+        .map(|r| {
+            // 不跟随 .gitmodules 里的路径去点仓库外的位置：先过同一套相对路径校验。
+            let dir_exists = check_repo_path(&r.path).is_ok()
+                && std::path::Path::new(repo).join(&r.path).is_dir();
+            SubmoduleEntry {
+                recorded: recorded.get(&r.path).cloned().unwrap_or_default(),
+                status: submodule_state(r.mark, dirty.contains(&r.path), dir_exists).to_string(),
+                path: r.path,
+                head: r.head,
+                depth: r.depth,
+            }
+        })
+        .collect())
+}
+
 /// 继续完成 merge / cherry-pick / revert。
 ///
 /// 必须带 `-c core.editor=true`：`--continue` 会打开编辑器让人确认提交信息，而 GUI 里
@@ -3359,6 +3526,152 @@ prunable gitdir file points to non-existent location
         assert_eq!(e.len(), 1);
         assert!(e[0].locked);
         assert_eq!(e[0].lock_reason, "");
+    }
+
+    // ---------- 子模块解析 ----------
+
+    #[test]
+    fn parse_submodule_status_covers_all_markers() {
+        // 不能写成 "\ 续行：Rust 会连行首那个表示「干净」的空格一起吃掉
+        let out = concat!(
+            " 1111111111111111111111111111111111111111 my lib (heads/main)\n",
+            "-2222222222222222222222222222222222222222 mid/inner\n",
+            "+3333333333333333333333333333333333333333 sub (remotes/origin/HEAD)\n",
+            "U4444444444444444444444444444444444444444 broken\n",
+        );
+        let e = parse_submodule_status(out);
+        assert_eq!(e.len(), 4, "四种标记各一条");
+
+        // 路径含空格：只能在 sha 后面整体切，末尾的 describe 不能混进路径
+        assert_eq!(e[0].path, "my lib");
+        assert_eq!(e[0].head, "1".repeat(40));
+        assert_eq!(e[0].mark, ' ');
+        assert_eq!(e[0].depth, 0);
+
+        // 嵌套：递归输出是扁平路径，层级由斜杠数得出
+        assert_eq!(e[1].path, "mid/inner");
+        assert_eq!(e[1].mark, '-');
+        assert_eq!(e[1].depth, 1, "嵌套一层");
+
+        // `+` = 检出提交与父仓库记录不一致（不是目录内 dirty）
+        assert_eq!(e[2].path, "sub");
+        assert_eq!(e[2].mark, '+');
+
+        assert_eq!(e[3].path, "broken");
+        assert_eq!(e[3].mark, 'U');
+    }
+
+    #[test]
+    fn parse_submodule_status_handles_empty_and_malformed() {
+        assert!(parse_submodule_status("").is_empty());
+        assert!(parse_submodule_status("\n\n").is_empty());
+        // 杂行（告警/错误文案）忽略而不是造出一条假记录
+        assert!(parse_submodule_status("warning: something\nfatal: nope\n").is_empty());
+        // 末尾没有换行也要收进来；额外缩进的嵌套行仍能解析
+        let e = parse_submodule_status("  5555555555555555555555555555555555555555 deep/nested");
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].path, "deep/nested");
+        assert_eq!(e[0].depth, 1);
+    }
+
+    #[test]
+    fn submodule_state_prioritizes_conflict_and_missing() {
+        assert_eq!(submodule_state('U', true, true), "conflict");
+        // 目录没了：不管是未初始化还是已初始化，都报 missing，让用户知道要去看一下
+        assert_eq!(submodule_state('-', false, false), "missing");
+        assert_eq!(submodule_state(' ', false, false), "missing");
+        // 未初始化（目录还在，只是没检出内容）
+        assert_eq!(submodule_state('-', false, true), "uninitialized");
+        // drift 优先于 dirty：两者同时存在时，先说「与父仓库记录不一致」
+        assert_eq!(submodule_state('+', true, true), "drift");
+        assert_eq!(submodule_state(' ', true, true), "dirty");
+        assert_eq!(submodule_state(' ', false, true), "clean");
+    }
+
+    /// 用真实的本地裸仓库跑一遍：解析、drift 比较与 dirty 探测都要对得上 git 的输出。
+    /// 不联外网（`protocol.file.allow=always` 只放行本机文件 URL）。
+    #[test]
+    fn collect_submodules_reads_real_git_output() {
+        let root = TempRepo::new("submodule-list");
+        let base = root.0.clone();
+
+        // 子仓库：work 目录 + 裸仓库，先有一笔提交
+        let child_work = base.join("child-work");
+        let cw = child_work.to_str().unwrap();
+        run(root.path(), &["init", "-q", cw]).unwrap();
+        run(cw, &["checkout", "-q", "-b", "main"]).unwrap();
+        std::fs::write(child_work.join("f.txt"), "one\n").unwrap();
+        run(cw, &["add", "f.txt"]).unwrap();
+        run(
+            cw,
+            &[
+                "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one",
+            ],
+        )
+        .unwrap();
+        let bare = base.join("child.git");
+        let bare_s = bare.to_str().unwrap();
+        run(root.path(), &["init", "-q", "--bare", bare_s]).unwrap();
+        run(root.path(), &["--git-dir", bare_s, "symbolic-ref", "HEAD", "refs/heads/main"])
+            .unwrap();
+        run(cw, &["remote", "add", "origin", bare_s]).unwrap();
+        run(cw, &["push", "-q", "origin", "main"]).unwrap();
+
+        // 父仓库（TempRepo 本身）加一个路径带空格的子模块
+        run(
+            root.path(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                bare_s,
+                "my lib",
+            ],
+        )
+        .unwrap();
+        run(root.path(), &["add", ".gitmodules", "my lib"]).unwrap();
+        run(root.path(), &["commit", "-qm", "add sub"]).unwrap();
+
+        let clean = collect_submodules(root.path()).unwrap();
+        assert_eq!(clean.len(), 1);
+        assert_eq!(clean[0].path, "my lib", "路径里的空格不能丢");
+        assert_eq!(clean[0].status, "clean");
+        assert_eq!(clean[0].depth, 0);
+        assert_eq!(clean[0].head.len(), 40);
+        assert_eq!(clean[0].recorded, clean[0].head, "干净时检出 == 记录");
+
+        // 目录内改动：+ 前缀不会出现，必须由 foreach 探测出来
+        std::fs::write(base.join("my lib/dirty.txt"), "x\n").unwrap();
+        let dirty = collect_submodules(root.path()).unwrap();
+        assert_eq!(dirty[0].status, "dirty");
+
+        // 在子模块里提交一笔：检出与父仓库记录不一致
+        std::fs::remove_file(base.join("my lib/dirty.txt")).unwrap();
+        std::fs::write(base.join("my lib/f.txt"), "two\n").unwrap();
+        let sub = base.join("my lib");
+        run(
+            sub.to_str().unwrap(),
+            &[
+                "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "two",
+            ],
+        )
+        .unwrap();
+        let drift = collect_submodules(root.path()).unwrap();
+        assert_eq!(drift[0].status, "drift");
+        assert_ne!(drift[0].head, drift[0].recorded, "当前与记录要分开");
+        assert_eq!(drift[0].recorded, clean[0].head, "记录值仍是父仓库的 gitlink");
+
+        // deinit：目录还在，但没检出内容
+        run(root.path(), &["submodule", "deinit", "-q", "-f", "--", "my lib"]).unwrap();
+        let uninit = collect_submodules(root.path()).unwrap();
+        assert_eq!(uninit[0].status, "uninitialized");
+
+        // 目录被手动删除：不能崩，要标成缺失
+        std::fs::remove_dir_all(base.join("my lib")).unwrap();
+        let missing = collect_submodules(root.path()).unwrap();
+        assert_eq!(missing[0].status, "missing");
     }
 
     #[test]

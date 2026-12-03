@@ -353,3 +353,22 @@ export const worktreeRemove = (repo: string, path: string, force: boolean) =>
 /** 清理已被外部删除的工作树残留记录 */
 export const worktreePrune = (repo: string) =>
   invoke<void>("git_worktree_prune", { repo });
+
+// 子模块（只读）：一次命令返回全部子模块及状态，不提供 update / sync 等写操作。
+// 字段与 git.rs 的 SubmoduleEntry 一一对应。
+export interface SubmoduleEntry {
+  /** 相对仓库根的路径（git 原样输出，正斜杠；可能含空格） */
+  path: string;
+  /** 当前检出的提交；未初始化时是父仓库记录的值 */
+  head: string;
+  /** 父仓库索引记录的 gitlink；取不到时为空串 */
+  recorded: string;
+  /** uninitialized / clean / drift / dirty / conflict / missing */
+  status: string;
+  /** 0 = 顶层；路径里的斜杠数即嵌套层级 */
+  depth: number;
+}
+
+/** 列出仓库的全部子模块（含嵌套）及其只读状态 */
+export const submoduleList = (repo: string) =>
+  invoke<SubmoduleEntry[]>("git_submodule_list", { repo });

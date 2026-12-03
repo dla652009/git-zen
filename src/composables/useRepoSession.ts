@@ -5,7 +5,7 @@
 import { computed, nextTick, onScopeDispose, reactive, ref } from "vue";
 import type { Ref } from "vue";
 import * as api from "../gitApi";
-import type { Branch, LogEntry, Status, TagEntry, WorktreeEntry } from "../gitApi";
+import type { Branch, LogEntry, Status, SubmoduleEntry, TagEntry, WorktreeEntry } from "../gitApi";
 import { readJsonObject } from "../lib/safeJson";
 import {
   createFetchFreshnessStore,
@@ -132,6 +132,52 @@ export function useRepoSession(opts: {
   // 所以它必须跟 status 一起刷新，否则右侧那条进度永远停在第一次的数字上。
   const op = ref<api.OpState | null>(null);
 
+  // 子模块列表与读取状态。列表按仓库隔离：切仓库先清空，结果按 path + 序号双重守卫。
+  // 失败不清空已有列表（保留上一份只读快照），只在组内显示一行可重试的说明。
+  const submodules = ref<SubmoduleEntry[]>([]);
+  const submoduleError = ref("");
+  const retryingSubmodules = ref(false);
+  let submoduleSeq = 0;
+
+  type SubmoduleResult =
+    | { ok: true; list: SubmoduleEntry[] }
+    | { ok: false; error: string };
+
+  // 一次读取带一个序号：重试 / 新刷新会让旧请求的结果失效（只是丢弃，不影响已显示的列表）。
+  function submoduleRequest(path: string): {
+    token: number;
+    result: Promise<SubmoduleResult>;
+  } {
+    const token = ++submoduleSeq;
+    return {
+      token,
+      result: api.submoduleList(path).then(
+        (list) => ({ ok: true as const, list }),
+        (e: unknown) => ({ ok: false as const, error: String(e) }),
+      ),
+    };
+  }
+
+  /** 组内「重试」：只重读子模块，不打扰 status / 历史，也不弹错误框。 */
+  async function retrySubmodules() {
+    const path = repo.value;
+    if (!path || retryingSubmodules.value) return;
+    retryingSubmodules.value = true;
+    const { token, result } = submoduleRequest(path);
+    try {
+      const r = await result;
+      if (repo.value !== path || token !== submoduleSeq) return;
+      if (r.ok) {
+        submodules.value = r.list;
+        submoduleError.value = "";
+      } else {
+        submoduleError.value = r.error;
+      }
+    } finally {
+      retryingSubmodules.value = false;
+    }
+  }
+
   let refreshSeq = 0;
   async function refresh(opts: { fetch?: boolean } = {}) {
     // 仓库身份快照：await 期间用户可能已切走（Ctrl+Tab / Ctrl+数字绕过 busy 检查）
@@ -144,7 +190,9 @@ export function useRepoSession(opts: {
     }
     remoteLink.value = readJsonObject<Record<string, string>>("gz.remoteLinks", {})[path] ?? "";
     try {
-      const [s, l, b, tg, o, wt] = await Promise.all([
+      // 子模块与其它数据同批发起，但失败被单独包住：它读不到不该让整次刷新报错
+      const sub = submoduleRequest(path);
+      const [s, l, b, tg, o, wt, sm] = await Promise.all([
         api.status(path),
         fetchLog(0, path),
         api.branches(path),
@@ -153,6 +201,7 @@ export function useRepoSession(opts: {
         // 工作树列表：分支被哪个目录占用只有这条命令能回答（branch --format 没有对应原子），
         // 所以它必须跟 status 一起刷新 —— 否则分支树上的占用标识会停在旧快照
         api.worktreeList(path),
+        sub.result,
       ]);
       // 结果属于已切走的仓库：丢弃，别写进新仓库的视图与 LRU 槽（否则切回来还是错数据）
       // seq 过期同理丢弃：已有更新的一次刷新在跑，它的结果才是真相
@@ -163,8 +212,24 @@ export function useRepoSession(opts: {
       tags.value = tg;
       op.value = o;
       worktrees.value = wt;
+      // 子模块请求可能已被一次更晚的重试顶掉：只让最新那次写结果
+      if (sub.token === submoduleSeq) {
+        if (sm.ok) {
+          submodules.value = sm.list;
+          submoduleError.value = "";
+        } else {
+          submoduleError.value = sm.error;
+        }
+      }
       canLoadMore.value = l.length >= 300;
-      cachePut(path, { status: s, commits: l, branchList: b, tags: tg, worktrees: wt });
+      cachePut(path, {
+        status: s,
+        commits: l,
+        branchList: b,
+        tags: tg,
+        worktrees: wt,
+        submodules: submodules.value,
+      });
     } catch (e) {
       if (repo.value === path && seq === refreshSeq) showError(String(e));
     }
@@ -248,6 +313,9 @@ export function useRepoSession(opts: {
     branchList.value = [];
     tags.value = [];
     worktrees.value = [];
+    submodules.value = [];
+    submoduleError.value = "";
+    retryingSubmodules.value = false;
     canLoadMore.value = false;
     fileHistoryModal.value = null;
     historyFilePath.value = null;
@@ -262,8 +330,20 @@ export function useRepoSession(opts: {
       branchList.value = cached.branchList;
       tags.value = cached.tags;
       worktrees.value = cached.worktrees;
+      submodules.value = cached.submodules ?? [];
       canLoadMore.value = cached.commits.length >= 300;
       fetchOnce();
+      // 子模块沿用缓存快照，同时静默重读一次：失败只留组内提示，不弹框
+      const sub = submoduleRequest(path);
+      void sub.result.then((sm) => {
+        if (seq !== activateSeq || sub.token !== submoduleSeq) return;
+        if (sm.ok) {
+          submodules.value = sm.list;
+          submoduleError.value = "";
+        } else {
+          submoduleError.value = sm.error;
+        }
+      });
       api.branches(path)
         .then((b) => seq === activateSeq && (branchList.value = b))
         .catch(() => {});
@@ -277,12 +357,14 @@ export function useRepoSession(opts: {
     await nextTick();
     if (seq !== activateSeq) return;
     try {
-      const [s, b, tg, o, wt] = await Promise.all([
+      const sub = submoduleRequest(path);
+      const [s, b, tg, o, wt, sm] = await Promise.all([
         api.status(path),
         api.branches(path),
         api.tagList(path),
         api.opState(path),
         api.worktreeList(path).catch(() => [] as WorktreeEntry[]),
+        sub.result,
       ]);
       if (seq !== activateSeq) return;
       status.value = s;
@@ -290,6 +372,14 @@ export function useRepoSession(opts: {
       tags.value = tg;
       op.value = o;
       worktrees.value = wt;
+      if (sub.token === submoduleSeq) {
+        if (sm.ok) {
+          submodules.value = sm.list;
+          submoduleError.value = "";
+        } else {
+          submoduleError.value = sm.error;
+        }
+      }
       commits.value = [];
       canLoadMore.value = false;
       await nextTick();
@@ -308,6 +398,10 @@ export function useRepoSession(opts: {
   return {
     refreshing,
     worktrees,
+    submodules,
+    submoduleError,
+    retryingSubmodules,
+    retrySubmodules,
     doRefresh,
     fetchLog,
     refresh,

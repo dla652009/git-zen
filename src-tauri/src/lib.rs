@@ -77,6 +77,7 @@ pub fn run() {
             git::git_worktree_add,
             git::git_worktree_remove,
             git::git_worktree_prune,
+            git::git_submodule_list,
             git::git_squash_recent,
             git::git_squash_range
         ])

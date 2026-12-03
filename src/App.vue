@@ -66,6 +66,7 @@ import GroupNameDialog from "./components/GroupNameDialog.vue";
 import GroupManagerModal from "./components/GroupManagerModal.vue";
 import FolderDropdown from "./components/FolderDropdown.vue";
 import RepoBar from "./components/RepoBar.vue";
+import SubmoduleGroup from "./components/SubmoduleGroup.vue";
 import AiReviewDialog from "./components/AiReviewDialog.vue";
 import MrPreviewDialog from "./components/MrPreviewDialog.vue";
 import ReleaseNotesDialog from "./components/ReleaseNotesDialog.vue";
@@ -1618,6 +1619,10 @@ const {
   fetchFreshnessText,
   fetchingRemote,
   markFetchSuccess,
+  submodules,
+  submoduleError,
+  retryingSubmodules,
+  retrySubmodules,
   activate,
 } = useRepoSession({
   repo,
@@ -3221,6 +3226,15 @@ onUnmounted(() => {
               </ul>
             </div>
           </Transition>
+
+          <!-- 子模块组：只读状态。无子模块时整组不渲染；读取失败时保留旧列表并给一行重试入口 -->
+          <SubmoduleGroup
+            v-if="submodules.length || submoduleError"
+            :entries="submodules"
+            :error="submoduleError"
+            :retrying="retryingSubmodules"
+            @retry="retrySubmodules"
+          />
         </div>
       </aside>
 

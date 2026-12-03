@@ -3,7 +3,7 @@
 
 import { watch } from "vue";
 import { settings } from "../settings";
-import type { Branch, LogEntry, Status, TagEntry, WorktreeEntry } from "../gitApi";
+import type { Branch, LogEntry, Status, SubmoduleEntry, TagEntry, WorktreeEntry } from "../gitApi";
 
 export interface RepoCache {
   status: Status;
@@ -12,6 +12,8 @@ export interface RepoCache {
   tags: TagEntry[];
   /** 工作树列表：切回选项卡时不必等一次 git 调用，列表也不会闪空 */
   worktrees: WorktreeEntry[];
+  /** 子模块列表：同样是本地只读；切回时先展示旧快照，后台刷新再校正 */
+  submodules: SubmoduleEntry[];
 }
 
 export function useRepoCache() {
