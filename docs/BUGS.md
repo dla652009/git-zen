@@ -1073,3 +1073,17 @@ ref 文件；而 `status.branch` 给的是原始大小写，`hit.name === st.bra
 
 **修复**：`branch … not found` 提到认证失败与冲突之前，`cannot delete branch` 提到未合并与 worktree 占用之前；
 自检改用 git 2.56 的真实输出样本，并补「分支名叫 conflict / 含 403」两个抢匹配用例（`src/lib/errors.test.ts`）。
+
+### OpenCode Go 生成分支名 400：缺 `x-opencode-session`
+
+**现象**：Base URL 填 `https://opencode.ai/inference/go/openai/v1` 时，生成分支名等 AI 请求返回
+`400 … missing x-opencode-session`。
+
+**根因**：OpenCode Go 要求客户端在请求里带稳定的 `x-opencode-session` 和真实自有 `User-Agent`
+（官方 Console › Go 文档），而我们的统一请求只发 `Content-Type` / `Authorization`。
+
+**修复**：新增 `src/lib/aiProvider.ts`，只认「HTTPS + `opencode.ai` + 精确 path
+`/inference/go/openai/v1`（结尾斜杠兼容）」的 Base URL；仅在该端点注入应用会话内稳定的
+`x-opencode-session` 与 `git-zen/<版本>`，其余提供方请求头保持原样。设置页「测试连接」
+对 Go 改用草稿 Base URL/Key/模型发一次极短真实生成并校验有文本。回归见
+`src/lib/aiProvider.test.ts`。

@@ -1,7 +1,14 @@
 // M6 AI 能力统一入口：OpenAI 兼容 chat/completions，前端直调（tauri-plugin-http 放行跨域）。
 // 约定：所有 AI 功能只读消费 diff/log 文本、产文本，不写工作区；一律经 aiComplete() 调用。
 import { fetch } from "@tauri-apps/plugin-http";
+import { getVersion } from "@tauri-apps/api/app";
 import { readJsonObject } from "./lib/safeJson";
+import {
+  buildChatRequest,
+  buildModelsRequest,
+  isOpenCodeGoBaseUrl,
+  openCodeGoUserAgent,
+} from "./lib/aiProvider";
 import { settings } from "./settings";
 
 const TIMEOUT_MS = 30_000;
@@ -12,6 +19,17 @@ const inflight = new Set<AbortController>();
 // 取消序号：abortAi() 递增。跨过取消点之后才失败的杂项错误（例如响应体读到一半被掐断）
 // 同样算「用户取消」，否则关掉弹窗后还会冒出一个无意义的错误框。
 let abortSeq = 0;
+
+// 只有 OpenCode Go 需要真实客户端标识；版本从运行中的 app 取，缓存一次。
+// 取不到时退到 0.0.0，仍然保持「git-zen/版本」的形态，不伪装成 OpenCode。
+let userAgentPromise: Promise<string> | null = null;
+function aiUserAgent(baseUrl: string): Promise<string> {
+  if (!isOpenCodeGoBaseUrl(baseUrl)) return Promise.resolve("");
+  userAgentPromise ??= getVersion()
+    .then((v) => openCodeGoUserAgent(v))
+    .catch(() => openCodeGoUserAgent("0.0.0"));
+  return userAgentPromise;
+}
 
 /** 用户主动取消（关弹窗）——UI 见到它应当静默，不要弹错误 */
 export class AiAbortError extends Error {
@@ -135,33 +153,48 @@ export function aiUnavailableReason(): string | null {
   return null;
 }
 
+interface ChatOptions {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  system: string;
+  user: string;
+}
+
 // 非流式调用：部分模型/中转不支持 SSE，统一一次性返回 + 前端 Spinner
 export async function aiComplete(
   system: string,
   user: string,
 ): Promise<string> {
   if (!settings.aiBaseUrl.trim()) throw new Error("未配置 AI Base URL");
-  const url = `${settings.aiBaseUrl.replace(/\/+$/, "")}/chat/completions`;
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (settings.aiApiKey.trim())
-    headers.Authorization = `Bearer ${settings.aiApiKey}`;
+  return chatComplete({
+    baseUrl: settings.aiBaseUrl,
+    apiKey: settings.aiApiKey,
+    model: settings.aiModel,
+    system,
+    user,
+  });
+}
+
+// 显式传参的版本：设置页验连用的是草稿值，不能读已保存的 settings
+async function chatComplete(o: ChatOptions): Promise<string> {
+  const userAgent = await aiUserAgent(o.baseUrl);
+  const req = buildChatRequest(
+    o.baseUrl,
+    o.apiKey,
+    o.model,
+    o.system,
+    o.user,
+    userAgent,
+  );
 
   const seq = abortSeq;
   const res = await aiFetch(
-    url,
+    req.url,
     {
       method: "POST",
-      headers,
-      body: JSON.stringify({
-        model: settings.aiModel.trim() || "gpt-4o-mini",
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-        temperature: 0.7,
-      }),
+      headers: req.headers,
+      body: req.body,
     },
     "网络不通：无法连接 AI 服务",
   );
@@ -201,16 +234,39 @@ export async function aiComplete(
 }
 
 // 设置保存时的轻量验通（显式传参，验的是草稿值不是已存值）
-export async function aiVerify(baseUrl: string, apiKey: string): Promise<void> {
-  const url = `${baseUrl.replace(/\/+$/, "")}/models`;
-  const headers: Record<string, string> = {};
-  if (apiKey.trim()) headers.Authorization = `Bearer ${apiKey}`;
-  const res = await aiFetch(url, { headers }, "网络不通：无法连接该 Base URL");
+export async function aiVerify(
+  baseUrl: string,
+  apiKey: string,
+  model = "",
+): Promise<void> {
+  // OpenCode Go 必须带会话头，GET /models 通过不代表生成接口可用；
+  // 用草稿 Base URL/Key/模型发一次极短的真实生成，确认有文本返回。
+  if (isOpenCodeGoBaseUrl(baseUrl)) {
+    await chatComplete({
+      baseUrl,
+      apiKey,
+      model,
+      system: AI_PROMPTS.verify.system,
+      user: AI_PROMPTS.verify.user,
+    });
+    return;
+  }
+  const req = buildModelsRequest(baseUrl, apiKey);
+  const res = await aiFetch(
+    req.url,
+    { headers: req.headers },
+    "网络不通：无法连接该 Base URL",
+  );
   if (!res.ok) throw new Error(statusToText(res.status));
 }
 
 // 功能点提示词集中在这
 export const AI_PROMPTS = {
+  verify: {
+    // 设置页「测试连接」在 OpenCode Go 上走真实生成：只验 /models 过不了会话头校验
+    system: "你是连通性检测助手。只输出 ok，不要任何解释。",
+    user: "ping",
+  },
   commitMessage: {
     // 统一规范：Conventional Commits + 祈使语气 + 无尾句号，不跟仓库历史风格走。
     // 历史风格推断的毛病是「照着色子学」，仓库里本来就有不规范的提交时会被带偏；

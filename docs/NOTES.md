@@ -2086,3 +2086,18 @@ println!("cargo:rerun-if-changed=tauri.conf.json");
 - **折叠动画期间行位一直在动，所以要跟量。** 用 rAF 跟 240ms（`--dur-base` 是 170ms）重新量、
   不滑；被 `overflow: hidden` 裁住的行整层藏起来，否则会留下一块悬在空中的幽灵底色。
   被裁掉的判断用过渡类名，不量祖先的 `overflow` —— 一帧几次 `getComputedStyle` 不值得。
+
+## AI 请求的提供方特例：只给 OpenCode Go 加会话头
+
+OpenCode Go 的生成接口要求 `x-opencode-session` 与自有 `User-Agent`，否则报
+`400 … missing x-opencode-session`。这类差异集中放在 `src/lib/aiProvider.ts`（纯函数），
+不要散在 `aiFetch` 里按 URL 判断。
+
+- **判定必须精确。** 只认 `https://opencode.ai/inference/go/openai/v1`（结尾斜杠放行）；
+  HTTP、子域、相似域、额外路径/端口/查询串一律不认 —— 会话 ID 是标识，不能发给别的端点。
+- **会话 ID 只存内存。** 应用会话内稳定，重启换新，不落 localStorage；User-Agent 用运行时
+  `getVersion()` 拼成 `git-zen/<版本>`，不伪装成 OpenCode。
+- **Tauri HTTP 插件会尊重显式 User-Agent。** 2.5.9 只在请求头没有 `User-Agent` 时补默认的
+  `tauri-plugin-http/<版本>`（见插件 `commands.rs`），所以 `git-zen/...` 会原样发出。
+- **普通提供方保持原样。** OpenAI/DeepSeek/本地 Ollama 等仍只有 `Content-Type` / `Authorization`；
+  验连仍是 `GET /models`。只有 Go 改用草稿配置发极短生成 —— `/models` 通过不代表生成接口可用。

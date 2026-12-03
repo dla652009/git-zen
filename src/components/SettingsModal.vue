@@ -153,7 +153,7 @@ async function testConn() {
   testing.value = true;
   testResult.value = null;
   try {
-    await aiVerify(draft.aiBaseUrl, draft.aiApiKey);
+    await aiVerify(draft.aiBaseUrl, draft.aiApiKey, draft.aiModel);
     testResult.value = { ok: true, msg: "连接成功" };
   } catch (e) {
     // 关弹窗会 abortAi()：那是用户自己的动作，不算失败
