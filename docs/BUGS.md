@@ -370,7 +370,7 @@
 
 ## 全面审查修复（M13）
 
-> 来源：四个审查视角的独立报告 + Lead 逐条实证复现，见 `docs/review/`。以下每条都记根因，
+> 来源：四个审查视角的独立报告 + Lead 逐条实证复现，见 [审查报告归档](archive/review/SUMMARY.md)。以下每条都记根因，
 > 避免只贴症状。
 
 ### 错误信息
@@ -473,18 +473,18 @@
 ## 全面审查修复（第三批：把「已确认但没修」的清完）
 
 > 前三节是审查当轮改的；这一节是随后逐条清掉审查报告里**已确认但当时未修**的欠账。
-> 审查报告（`docs/review/*.md`）保持原样不改写，只在这里记录修复。
+> [审查报告](archive/review/SUMMARY.md)保留审查时的结论，修复记录见本节。
 
 ### 并发与状态（假 Bug 与真 Bug）
 
-- [x] **切分支失败后界面停在假分支名**（`docs/ANALYSIS.md` 真 Bug #1，一直没修）→
+- [x] **切分支失败后界面停在假分支名**（[历史分析](archive/ANALYSIS.md) 真 Bug #1，一直没修）→
       根因：`switchBranch` 先乐观改 `status.branch` 与分支树 `current`，而 `run()` **只在成功时**
       `await refresh()`，失败只弹错误框。修复：`doSwitch` 先快照 `prevBranch` / `prevCurrent`，
       catch 里回滚后 `throw`（交回 `run()` 弹框）。
 - [x] **历史范围切换与仓库切换竞态**（真 Bug #2）→ 根因：`historyMode`/`historyFilePath` 的 watcher
       全程没有 seq token 也没有 `repo.value` 比对，切走之后旧仓库结果会覆盖新仓库历史、还会提前关遮罩。
       修复：进入时快照 `path`，赋值前比对；`finally` 里只在 `repo.value === path` 时才碰遮罩。
-- [x] **`refresh()` 无互斥**（`docs/ANALYSIS.md` 三-4）→ 根因：窗口聚焦与 F5 直接调 `refresh()`，
+- [x] **`refresh()` 无互斥**（[历史分析](archive/ANALYSIS.md) 三-4）→ 根因：窗口聚焦与 F5 直接调 `refresh()`，
       不看 `busy`；先发起的旧请求晚回来会把提交后的新状态覆盖回旧值。
       修复：加 `refreshSeq` 序号，只有最新一次刷新允许写入状态与 LRU 缓存。
 - [x] **`fetchLog()` 隐式读 `repo.value`** → 这是上面两个跨仓库串台的**共同根因**：
@@ -618,7 +618,7 @@
 
 ### 收尾：复核审查报告时又抓到的四条
 
-清完前三批后再把 `docs/review/*.md` 的每条 P1/P2 重读一遍逐条核对，四条当时漏掉的：
+清完前三批后再把 [审查报告归档](archive/review/SUMMARY.md) 的每条 P1/P2 重读一遍逐条核对，四条当时漏掉的：
 
 - [x] **`git_diff_untracked` 的「上限」全在读完之后才生效**（`src-tauri/src/git.rs:502`）：
   原实现 `std::fs::read(&p)` 一次性把整个文件读进内存，**然后**才判二进制（`bytes.contains(&0)`）、

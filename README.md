@@ -116,7 +116,8 @@ git-zen/
 ├── docs/                  # 设计 / 笔记 / 任务 / Bug 记录
 │   ├── DESIGN.md          # 架构与关键决策
 │   ├── NOTES.md           # 踩坑记录（改代码前先看）
-│   ├── TASKS.md           # 里程碑与需求池
+│   ├── ROADMAP.md         # 交付状态与版本规划
+│   ├── TASKS-<版本>.md    # 当版任务与验收清单
 │   └── BUGS.md            # 缺陷跟踪
 ├── scripts/gen-icon.mjs   # 应用图标生成器（纯 Node，无依赖）
 ├── src/                   # Vue 前端（TypeScript strict）
@@ -156,15 +157,15 @@ git-zen/
 - 历史默认加载 300 条，更早的提交滚动自动分页加载
 - 冲突可在应用内**放弃合并**退出，但没有内置的冲突编辑器——解决冲突本身仍需外部编辑器改文件
 - 工作流刻意只支持「固定 7 种原语 + 顺序执行 + 出错即停」，**没有条件 / 循环 / 变量**——
-  那是自动化平台的地界，见 [docs/TASKS.md](docs/TASKS.md) 的「明确不做」
+  那是自动化平台的地界，见[旧任务归档](docs/archive/TASKS.md#明确不做)
 
 ## 文档
 
 - [设计文档](docs/design/DESIGN.md) — 架构、技术选型、关键决策
 - [开发笔记](docs/NOTES.md) — 踩坑记录，改代码前必读
-- [任务看板](docs/TASKS.md) — 里程碑进度与需求池
+- [路线图](docs/ROADMAP.md) — 交付状态、后续规划和版本任务入口
 - [Bug 记录](docs/BUGS.md) — 缺陷跟踪（含根因分析）
-- [代码审查报告](docs/review/SUMMARY.md) — 全面审查的结论与修复清单
+- [代码审查报告](docs/archive/review/SUMMARY.md) — 全面审查的结论与修复清单
 
 ## License
 

@@ -45,6 +45,8 @@ endpoint 固定指向 `releases/latest/download/latest.json` —— 永远取「
 
 ## 日常发版
 
+打标签前，把当版说明放在 `docs/RELEASE-<版本>.md`，并与版本号一起提交。CI 从标签对应的提交按这个路径读取。确认发布成功后，可在后续提交里将说明归档到 [archive/releases/](archive/releases/)。
+
 ```bash
 # 1. 改版本号（三处）+ 写 release notes
 pnpm version:bump 0.5.0        # 或手动改 package.json / Cargo.toml / tauri.conf.json

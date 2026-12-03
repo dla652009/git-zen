@@ -5,7 +5,7 @@
 
 - `website/index.html` —— 落地页
 - `website/style.css` —— 样式与主题令牌
-- `website/assets/app-screenshot.jpg` —— 界面截图（源自 `docs/mockups/`，已压成 JPEG）
+- `website/assets/app-screenshot.jpg` —— 界面截图（源自 [归档设计稿](archive/mockups/)，已压成 JPEG）
 
 线上地址：<https://dla652009.github.io/git-zen/>
 

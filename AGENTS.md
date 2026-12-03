@@ -9,7 +9,7 @@
   shadcn 风格基础组件在 `components/ui/`，纯函数 `graph.ts`（泳道布局）、`branchTree.ts`、
   `lib/patch.ts`（diff 解析）、`lib/overlays.ts`（浮层优先级表）、`lib/focusTrap.ts`（`v-trap` 指令）
 - `src-tauri/src/git.rs` — 全部后端逻辑，单文件，一个 command = 一次 git CLI 调用
-- `docs/` — DESIGN（架构）/ NOTES（坑，必读）/ TASKS（里程碑与需求池）/ BUGS（缺陷+根因）
+- `docs/` — DESIGN（架构）/ NOTES（坑，必读）/ ROADMAP（路线图）/ TASKS-<版本>（版本任务）/ BUGS（缺陷+根因）
 
 ## 常用命令
 
@@ -70,4 +70,5 @@ pnpm tauri build                              # release（产物 src-tauri/targe
 - 换应用图标后必须 `cargo clean` 再构建（编译期内嵌，增量编译检测不到 ico 变化）。
 - diff 解析支持 unified（`diff --git`）与合并冲突 combined（`diff --cc`）两种格式，行级 blame 依赖
   patch.ts 的 oldLine/newLine 行号跟踪——改解析先跑 `lib/patch.test.ts`。
-- 文档纪律：修完 bug 更新 `docs/BUGS.md`（含根因）、完成功能更新 `docs/TASKS.md`，新决策进 `docs/NOTES.md`。
+- 文档纪律：修完 bug 更新 `docs/BUGS.md`（含根因）、完成功能更新相应的 `docs/TASKS-<版本>.md`，新决策进 `docs/NOTES.md`。
+  排期和交付状态同步到 `docs/ROADMAP.md`，旧里程碑见 `docs/archive/TASKS.md`。

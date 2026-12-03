@@ -5,8 +5,8 @@
 > - S3（2026-12-02）：`git_worktree_add` / `remove` / `prune` + `suggestWorktreePath` + 新建表单与移除确认
 > - S4（2026-12-02）：`branchOwners` 接入分支树标识 + `switchBranch` 前置引导 + `lib/errors.ts` 文案纠偏
 >
-> 实施与验证记录见 `docs/TASKS.md` 的 M28；仍未做的只有真实桌面冒烟（每个仓库各自
-> commit / stash / push 不串台）。
+> 实施记录见 [旧任务归档的 M28](../archive/TASKS.md#m28-工作树worktree支持)，
+> 剩余的真实桌面冒烟并入 [0.5.7 版本验收](../TASKS-0.5.7.md#3-版本验收)。
 
 ## 为什么
 

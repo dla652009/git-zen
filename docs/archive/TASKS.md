@@ -484,7 +484,7 @@
 
 ## M13 全面审查修复（已完成）
 
-> 由 4 个并行审查单元（后端 / 前端架构 / UI 交互 / 功能缺口）产出报告，见 `docs/review/`。
+> 由 4 个并行审查单元（后端 / 前端架构 / UI 交互 / 功能缺口）产出报告，见 [审查报告](review/SUMMARY.md)。
 > 本轮只做「最小改动、收益最大」的第一、二批；结构性改造留待单独排期。
 
 ### 13.1 正确性与安全（后端）
@@ -548,11 +548,11 @@
 ### 13.6 清完「已确认但没修」的欠账（第三批）
 
 审查报告里除了第一批（安全/正确性）与第二批（断头路），还留了一批「当时判定该修、但没排上」的项。
-这一节把它们逐条清掉。**审查报告本身（`docs/review/*.md`）保持原样不改写**，只在这里记录修复。
+这一节把它们逐条清掉。**审查报告本身（[归档](review/SUMMARY.md)）保持原样不改写**，只在这里记录修复。
 
 #### 并发与状态
 
-- [x] 切分支失败后界面停在假分支名（`docs/ANALYSIS.md` 真 Bug #1）：`doSwitch` 快照 + catch 回滚 + `throw`
+- [x] 切分支失败后界面停在假分支名（[历史分析](ANALYSIS.md) 真 Bug #1）：`doSwitch` 快照 + catch 回滚 + `throw`
 - [x] 历史范围切换与仓库切换竞态（真 Bug #2）：watcher 内快照 `path`，赋值前比对；
       `finally` 里只在 `repo.value === path` 时碰遮罩
 - [x] `refresh()` 无互斥：加 `refreshSeq`，只有最新一次刷新允许写状态与 LRU 缓存
@@ -599,7 +599,7 @@
 
 #### 收尾复核（又抓到四条）
 
-把 `docs/review/*.md` 的 P1/P2 再逐条重读核对时发现的漏项，根因见 `docs/BUGS.md` 同名小节：
+把 [审查报告](review/SUMMARY.md) 的 P1/P2 再逐条重读核对时发现的漏项，根因见 `docs/BUGS.md` 同名小节：
 
 - [x] `git_diff_untracked` 的「上限」全在读完之后才生效（`std::fs::read` 整个读进内存）→
       抽 `read_preview()`，只读前 1 MiB 再判二进制/截行；新增单测 `read_preview_caps_bytes_read`
@@ -1394,7 +1394,7 @@
 ### Git 核心补全
 
 - blame 独立视图（DiffViewer 内逐行 blame 已覆盖主场景，独立视图边际价值待评估）
-- 远程配置与多 remote 支持见 [路线图](ROADMAP.md#远程配置与首次推送)。
+- 远程配置与多 remote 支持见 [路线图](../ROADMAP.md#其他待评估项)。
 - tag 补全：重命名、推送全部（--tags）、删除远程同名标签（push origin :refs/tags/）
 
 ### 效率
@@ -1424,7 +1424,7 @@
 - i18n 英文界面
 - 自定义主题色（目前固定紫罗兰）
 - ~~worktree 支持（列出/切换工作树）~~ → 见 M28
-- PR 列表和 CI 状态徽标随 PR/MR API 集成暂缓，见 [路线图](ROADMAP.md#暂缓方向)。
+- PR 列表和 CI 状态徽标随 PR/MR API 集成暂缓，见 [路线图](../ROADMAP.md#暂缓方向)。
 - [-] ~~多窗口展示~~（明确不做：状态全是模块级单例——repoCache/activateSeq/settings watcher，
   多窗口=第二份 JS 上下文需 store 重构，且违背「轻」定位；多仓库跳转由 Ctrl+P 切换器 +
   选项卡分组承接，见 M8）
@@ -1708,4 +1708,4 @@ Win7 主题下是 Aero caption，其它主题是中性样式（`decorations` 是
 
 ## 后续扩展方向（未排期）
 
-优先级、首版范围和启动条件见 [ROADMAP.md](ROADMAP.md)。功能排期后，在对应里程碑记录验收项。
+优先级、首版范围和启动条件见 [ROADMAP.md](../ROADMAP.md)。功能排期后，在对应里程碑记录验收项。
