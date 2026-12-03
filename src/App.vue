@@ -60,6 +60,7 @@ import CreateBranchDialog from "./components/CreateBranchDialog.vue";
 import CreateTagDialog from "./components/CreateTagDialog.vue";
 import TabRenameDialog from "./components/TabRenameDialog.vue";
 import BranchRenameDialog from "./components/BranchRenameDialog.vue";
+import RenameTagDialog from "./components/RenameTagDialog.vue";
 import ErrorDialog from "./components/ErrorDialog.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
 import GroupNameDialog from "./components/GroupNameDialog.vue";
@@ -176,6 +177,12 @@ const errorOpen = computed({
 // git stderr -> 人话；实现放在 src/lib/errors.ts，组件内联错误提示也用同一份规则
 import { humanize, needsRemoteConfig, stripUrlCredentials } from "./lib/errors";
 import { relDateText } from "./lib/relDate";
+import {
+  renameRemoteHint,
+  tagMenuAvailability,
+  validateTagRename,
+  type RemoteTagsState,
+} from "./lib/tags";
 import { isUnmerged } from "./lib/conflict";
 // 分支名的拼接/trim/前缀去重只有一份：弹窗预览与实际创建必须算出同一个名字
 import { composeBranchName } from "./lib/branchName";
@@ -1420,7 +1427,129 @@ function askDeleteTag(name: string) {
 }
 function pushTag(name: string) {
   if (busy.value || !repo.value) return;
-  run(() => api.tagPush(repo.value, name), "tagPush");
+  const path = repo.value;
+  run(async () => {
+    await api.tagPush(path, name);
+    // 推送成功即证明远程有它，省掉下一次右键时的重复检查
+    if (repo.value === path && remoteTagsState.value === "ready") {
+      remoteTagNames.value = new Set([...remoteTagNames.value, name]);
+    }
+    toast(`已推送标签「${name}」`);
+  }, "tagPush");
+}
+
+// ---- 标签：远程状态 / 推送全部 / 删除远程 / 重命名 ----
+// 远程标签列表按需拉取：只在打开标签右键菜单时查一次，不做常驻网络请求。
+const remoteTagNames = ref(new Set<string>());
+const remoteTagsState = ref<RemoteTagsState>("idle");
+let remoteTagsSeq = 0;
+
+async function loadRemoteTags() {
+  const path = repo.value;
+  const seq = ++remoteTagsSeq;
+  if (!path || !remoteRaw.value) {
+    remoteTagNames.value = new Set();
+    remoteTagsState.value = "ready";
+    return;
+  }
+  remoteTagsState.value = "loading";
+  try {
+    const list = await api.tagRemoteList(path);
+    // 仓库已切换 / 已有更新的一次检查：丢弃过期结果
+    if (repo.value !== path || seq !== remoteTagsSeq) return;
+    remoteTagNames.value = new Set(list);
+    remoteTagsState.value = "ready";
+  } catch {
+    if (repo.value !== path || seq !== remoteTagsSeq) return;
+    remoteTagsState.value = "error";
+  }
+}
+
+// 切仓库时清空：上一个仓库的远程标签不能拿来判断新仓库的菜单
+watch(repo, () => {
+  remoteTagsSeq += 1;
+  remoteTagNames.value = new Set();
+  remoteTagsState.value = "idle";
+});
+
+function openTagMenu(e: MouseEvent, name: string) {
+  tagMenu.value = { x: e.clientX, y: e.clientY, name };
+  void loadRemoteTags();
+}
+
+function pushAllTags() {
+  if (busy.value || !repo.value || !remoteRaw.value) return;
+  const path = repo.value;
+  run(async () => {
+    await api.tagPushAll(path);
+    // 远程标签集合可能变了：下次打开菜单重新检查
+    if (repo.value === path) remoteTagsState.value = "idle";
+    toast("已推送全部标签给 origin");
+  }, "tagPushAll");
+}
+
+function askDeleteRemoteTag(name: string) {
+  openConfirm({
+    title: "删除远程标签",
+    okText: "删除远程标签",
+    body: `确认从 origin 删除标签「${name}」？只删除远程，本地标签保留。其他人之后拉取时将看不到这个标签。`,
+    ok: async () => {
+      const path = repo.value;
+      await api.tagRemoteDelete(path, name);
+      if (repo.value === path) {
+        remoteTagNames.value = new Set([...remoteTagNames.value].filter((n) => n !== name));
+      }
+      toast(`已从 origin 删除标签「${name}」`);
+    },
+  });
+}
+
+const tagRename = ref<{ oldName: string; draft: string } | null>(null);
+const tagRenameOpen = computed({
+  get: () => !!tagRename.value,
+  set: (v) => {
+    if (!v) tagRename.value = null;
+  },
+});
+const tagRenameDraft = computed({
+  get: () => tagRename.value?.draft ?? "",
+  set: (v) => {
+    if (tagRename.value) tagRename.value.draft = v;
+  },
+});
+const tagRenameError = computed(() => {
+  const r = tagRename.value;
+  if (!r) return "";
+  return validateTagRename(r.oldName, r.draft.trim(), tags.value.map((t) => t.name));
+});
+const tagRenameHint = computed(() =>
+  renameRemoteHint(
+    remoteTagsState.value,
+    tagRename.value ? remoteTagNames.value.has(tagRename.value.oldName) : false,
+  ),
+);
+
+function openRenameTag(name: string) {
+  tagRename.value = { oldName: name, draft: name };
+}
+
+function confirmTagRename() {
+  const r = tagRename.value;
+  if (!r) return;
+  const newName = r.draft.trim();
+  if (validateTagRename(r.oldName, newName, tags.value.map((t) => t.name))) return;
+  const path = repo.value;
+  const wasRemote = remoteTagNames.value.has(r.oldName);
+  tagRename.value = null;
+  run(async () => {
+    await api.tagRename(path, r.oldName, newName);
+    toast(
+      wasRemote
+        ? `已重命名为「${newName}」；origin 上仍是旧名「${r.oldName}」，请推送新名并删除远程旧名`
+        : `已重命名标签为「${newName}」`,
+      wasRemote ? "warn" : "success",
+    );
+  }, "tagRename");
 }
 
 // ---- M11 交互手感：右键菜单 / 侧栏折叠 / 分支切换器 / 拖拽打开 ----
@@ -1516,10 +1645,24 @@ function confirmBranchRename() {
 
 const tagMenu = ref<{ x: number; y: number; name: string } | null>(null);
 function tagMenuItems(name: string): MenuItem[] {
+  const av = tagMenuAvailability({
+    hasRemote: !!remoteRaw.value,
+    busy: busy.value,
+    remoteState: remoteTagsState.value,
+    remoteHas: remoteTagNames.value.has(name),
+  });
   return [
     { label: "复制标签名", fn: () => copyText(name) },
-    { label: "推送到 origin", fn: () => pushTag(name) },
+    { label: "重命名…", disabled: !av.rename, fn: () => openRenameTag(name) },
+    { label: "推送到 origin", disabled: !av.push, fn: () => pushTag(name) },
+    { label: "推送全部标签（--tags）", disabled: !av.pushAll, fn: pushAllTags },
     { separator: true, label: "" },
+    {
+      label: av.deleteRemoteLabel,
+      danger: true,
+      disabled: !av.deleteRemote,
+      fn: () => askDeleteRemoteTag(name),
+    },
     { label: "删除标签", danger: true, fn: () => askDeleteTag(name) },
   ];
 }
@@ -2657,6 +2800,7 @@ const overlayLayers: Record<OverlayName, OverlayLayer> = {
   groupModal: { open: () => !!groupModal.value, close: () => (groupModal.value = null) },
   tabRename: { open: () => !!renameTarget.value, close: () => (renameTarget.value = "") },
   branchRename: { open: () => !!branchRename.value, close: () => (branchRename.value = null) },
+  tagRename: { open: () => !!tagRename.value, close: () => (tagRename.value = null) },
   flowConfirm: { open: () => !!wfConfirm.value, close: () => (wfConfirm.value = null) },
   // 关进度弹窗必须走 closeWfRun()：它带 busy 守卫，执行期间只把弹窗藏起来、不动 wfRun。
   // 这里曾经直接置空 wfRun —— 执行中按 Esc 会让循环里的状态写入抛 TypeError，
@@ -3215,7 +3359,7 @@ onUnmounted(() => {
                   :key="t.name"
                   class="flex h-[var(--row-h-branch)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-7 transition-colors duration-fast hover:bg-hover"
                   :title="`${t.annotated ? '附注标签' : '轻量标签'} · ${relDateText(t.date)} · 指向 ${t.target.slice(0, 10)}${t.message ? '\n' + t.message : ''}（右键更多操作）`"
-                  @contextmenu.prevent="tagMenu = { x: $event.clientX, y: $event.clientY, name: t.name }"
+                  @contextmenu.prevent="openTagMenu($event, t.name)"
                 >
                   <Tag class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span class="truncate text-xs">{{ t.name }}</span>
@@ -3841,6 +3985,17 @@ onUnmounted(() => {
       v-model:draft="branchRenameDraft"
       :branch-name="branchRename?.b.name ?? ''"
       @confirm="confirmBranchRename()"
+    />
+
+    <!-- 标签重命名弹窗（右键菜单触发）：只改本地，已推送过时提示手动处理远程 -->
+    <RenameTagDialog
+      v-model:open="tagRenameOpen"
+      v-model:draft="tagRenameDraft"
+      :tag-name="tagRename?.oldName ?? ''"
+      :error="tagRenameError"
+      :hint="tagRenameHint"
+      :busy="busy"
+      @confirm="confirmTagRename()"
     />
 
     <!-- 分支快速切换器（Ctrl+B）：渲染在 BranchSwitcher.vue -->

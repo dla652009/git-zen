@@ -1864,6 +1864,183 @@ pub async fn git_tag_push(repo: String, name: String) -> Result<(), String> {
     .await
 }
 
+/// 推送全部 tag（--tags）。不改变任何已有分支的上游跟踪。
+#[tauri::command]
+pub async fn git_tag_push_all(repo: String) -> Result<(), String> {
+    offload(move || {
+        // alias.push=push：防止用户把 push 别名改成带 --mirror 之类的破坏性命令
+        run(&repo, &["-c", "alias.push=push", "push", "origin", "--tags"]).map(|_| ())
+    })
+    .await
+}
+
+/// 标签名校验：在 check_positional 之上再叠一层 `git check-ref-format`（权威规则）。
+/// 前端有同一份纯函数，这里保留是为了防止绕过前端直接 invoke。
+fn check_tag_name(repo: &str, name: &str) -> Result<(), String> {
+    check_positional("标签名", name)?;
+    // 与前端 tags.ts 保持一致：只额外拒绝 ASCII 空格；tab/换行等控制字符已由
+    // check_positional 拦下，别的 Unicode 空白 git 本身允许
+    if name.contains(' ') {
+        return Err("标签名不能包含空格".into());
+    }
+    let full = format!("refs/tags/{name}");
+    let out = output_with_timeout(git_command(repo, &["check-ref-format", &full]), TIMEOUT_LOCAL)?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "标签名「{name}」不合法：不能包含 ~ ^ : ? * [ \\ 等字符，也不能以 . 或 .lock 结尾"
+        ))
+    }
+}
+
+/// 读旧标签的指向与附注信息，供重命名时复刻（轻量标签只保留 target）。
+struct TagSource {
+    annotated: bool,
+    target: String,
+    message: String,
+}
+
+fn read_tag_source(repo: &str, name: &str) -> Result<TagSource, String> {
+    let full = format!("refs/tags/{name}");
+    let obj = run(repo, &["rev-parse", "--verify", "--quiet", &full])
+        .map_err(|_| format!("本地没有标签「{name}」"))?;
+    let obj = obj.trim();
+    let kind = run(repo, &["cat-file", "-t", obj])?;
+    if kind.trim() != "tag" {
+        // 轻量标签直接指向对象（通常 commit，也允许 tree/blob）
+        return Ok(TagSource {
+            annotated: false,
+            target: obj.to_string(),
+            message: String::new(),
+        });
+    }
+    // 附注标签：cat-file -p 输出 tag 对象的头部（object/type/tag/tagger…）与正文
+    let raw = run(repo, &["cat-file", "-p", obj])?;
+    let (headers, body) = raw.split_once("\n\n").unwrap_or((raw.as_str(), ""));
+    let target = headers
+        .lines()
+        .find_map(|l| l.strip_prefix("object "))
+        .ok_or_else(|| format!("无法解析标签「{name}」的对象头"))?
+        .trim()
+        .to_string();
+    Ok(TagSource {
+        annotated: true,
+        target,
+        message: body.trim_end_matches('\n').to_string(),
+    })
+}
+
+/// 重命名本地标签：先建新名（同名冲突 / 新名非法都会失败且不动旧标签），成功后再删旧名。
+/// 远程同名标签不会自动跟着改，前端会提示用户手动推送新名并删除远程旧名。
+#[tauri::command]
+pub async fn git_tag_rename(repo: String, old_name: String, new_name: String) -> Result<(), String> {
+    offload(move || {
+        let old_name = old_name.trim();
+        let new_name = new_name.trim();
+        check_tag_name(&repo, old_name)?;
+        check_tag_name(&repo, new_name)?;
+        if old_name == new_name {
+            return Err("新标签名与原名称相同".into());
+        }
+        // 先确认新名没被占用：git tag 本身也会拒绝，但提前报错更清楚，也保证不碰旧标签
+        if run(
+            &repo,
+            &["rev-parse", "--verify", "--quiet", &format!("refs/tags/{new_name}")],
+        )
+        .is_ok()
+        {
+            return Err(format!("已存在同名标签「{new_name}」，请换一个名字"));
+        }
+        let src = read_tag_source(&repo, old_name)?;
+        let target = src.target;
+        let mut create: Vec<String> = vec!["-c".into(), "alias.tag=tag".into(), "tag".into()];
+        if src.annotated {
+            create.extend(["-a".into(), new_name.to_string(), "-m".into(), src.message, target]);
+        } else {
+            create.extend([new_name.to_string(), target]);
+        }
+        let create_args: Vec<&str> = create.iter().map(String::as_str).collect();
+        run(&repo, &create_args)
+            .map_err(|e| format!("创建标签「{new_name}」失败，原标签未改动：{e}"))?;
+        run(
+            &repo,
+            &["-c", "alias.tag=tag", "tag", "-d", "--end-of-options", old_name],
+        )
+        .map_err(|e| {
+            format!("已创建「{new_name}」，但删除旧标签「{old_name}」失败：{e}。两个标签现在同时存在")
+        })?;
+        Ok(())
+    })
+    .await
+}
+
+/// 解析 `git ls-remote --tags` 的输出。附注标签会同时出现 `refs/tags/x` 与
+/// `refs/tags/x^{}` 两行，后者是解引用后的提交，必须归并到同一个名字。
+fn parse_ls_remote_tags(out: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in out.lines() {
+        let Some((_, refname)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(name) = refname.strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let name = name.strip_suffix("^{}").unwrap_or(name);
+        if name.is_empty() || names.iter().any(|n| n == name) {
+            continue;
+        }
+        names.push(name.to_string());
+    }
+    names
+}
+
+/// origin 上现有的标签名（网络调用；只读）
+#[tauri::command]
+pub async fn git_tag_remote_list(repo: String) -> Result<Vec<String>, String> {
+    offload(move || {
+        run(&repo, &["ls-remote", "--tags", "origin"])
+            .map(|out| parse_ls_remote_tags(&out))
+            .map_err(|e| format!("读取 origin 的标签失败：{e}"))
+    })
+    .await
+}
+
+/// 删除 origin 上的同名标签：先 ls-remote 确认它存在，不存在时给明确提示而不是抛 git 原文。
+/// 只删远程，本地标签保留。push 用 refspec `:refs/tags/<name>`。
+#[tauri::command]
+pub async fn git_tag_remote_delete(repo: String, name: String) -> Result<(), String> {
+    offload(move || {
+        let name = name.trim();
+        check_tag_name(&repo, name)?;
+        let out = run(&repo, &["ls-remote", "--tags", "origin", &format!("refs/tags/{name}")])
+            .map_err(|e| format!("读取 origin 的标签失败：{e}"))?;
+        if !parse_ls_remote_tags(&out).iter().any(|n| n == name) {
+            return Err(format!("origin 上没有标签「{name}」，无需删除（本地标签保持不变）"));
+        }
+        run(
+            &repo,
+            &[
+                "-c",
+                "alias.push=push",
+                "push",
+                "origin",
+                "--end-of-options",
+                &format!(":refs/tags/{name}"),
+            ],
+        )
+        .map_err(|e| {
+            if e.contains("does not exist") || e.contains("unable to delete") {
+                format!("origin 上已没有标签「{name}」（可能刚被他人删除）")
+            } else {
+                e
+            }
+        })
+        .map(|_| ())
+    })
+    .await
+}
+
 /// 克隆远程仓库到本地（dest 为完整目标路径，须不存在或为空目录）。
 /// cwd 用 dest 的父目录；url 前加 `--` 防止以 - 开头的地址被当成选项。
 /// 认证走系统 credential helper（GIT_TERMINAL_PROMPT=0 只是禁掉终端交互输密码）
@@ -3430,6 +3607,30 @@ mod tests {
     }
 
     impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 本地裸仓库，作为 origin 用（不依赖外网）。
+    struct TempBare(std::path::PathBuf);
+
+    impl TempBare {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("gz-test-bare-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let p = dir.to_str().unwrap().to_string();
+            run(&p, &["init", "--bare", "-q"]).unwrap();
+            TempBare(dir)
+        }
+
+        fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+    }
+
+    impl Drop for TempBare {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
@@ -6161,6 +6362,106 @@ prunable gitdir file points to non-existent location
         let note = r.note.unwrap_or_default();
         assert!(note.contains("子模块"), "子模块里的截断要单独说明: {note}");
         assert!(note.contains("上限"), "子模块里的截断要说明上限: {note}");
+    }
+
+    // ---------- 标签管理 ----------
+
+    #[test]
+    fn parse_ls_remote_tags_dedupes_peeled_entries() {
+        let out = "\
+1111111111111111111111111111111111111111\trefs/tags/v1
+2222222222222222222222222222222222222222\trefs/tags/release/1.0
+3333333333333333333333333333333333333333\trefs/heads/main
+4444444444444444444444444444444444444444\trefs/tags/release/1.0^{}
+5555555555555555555555555555555555555555\trefs/tags/v1
+";
+        assert_eq!(parse_ls_remote_tags(out), vec!["v1", "release/1.0"]);
+        assert!(parse_ls_remote_tags("").is_empty());
+    }
+
+    #[test]
+    fn tag_rename_preserves_light_and_annotated_and_keeps_old_on_failure() {
+        let repo = TempRepo::new("tagrename");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        let head = run(repo.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run(repo.path(), &["tag", "v1"]).unwrap();
+        run(repo.path(), &["tag", "-a", "v2", "-m", "release two"]).unwrap();
+
+        let rename = |old: &str, new: &str| {
+            tauri::async_runtime::block_on(git_tag_rename(
+                repo.path().to_string(),
+                old.to_string(),
+                new.to_string(),
+            ))
+        };
+
+        // 轻量标签重命名：指向不变，仍然是轻量标签
+        rename("v1", "v1-new").unwrap();
+        assert!(run(repo.path(), &["rev-parse", "--verify", "refs/tags/v1"]).is_err());
+        assert_eq!(
+            run(repo.path(), &["rev-parse", "--verify", "refs/tags/v1-new^{commit}"])
+                .unwrap()
+                .trim(),
+            head
+        );
+        assert_eq!(
+            run(repo.path(), &["cat-file", "-t", "refs/tags/v1-new"]).unwrap().trim(),
+            "commit",
+            "轻量标签不能变成附注标签"
+        );
+
+        // 附注标签重命名：附注信息跟着走
+        rename("v2", "v2-new").unwrap();
+        assert_eq!(
+            run(repo.path(), &["tag", "-l", "--format=%(contents:subject)", "v2-new"])
+                .unwrap()
+                .trim(),
+            "release two"
+        );
+        assert!(run(repo.path(), &["rev-parse", "--verify", "refs/tags/v2"]).is_err());
+
+        // 与现有标签冲突：报错且原标签不动
+        let err = rename("v2-new", "v1-new").unwrap_err();
+        assert!(err.contains("已存在同名标签"), "{err}");
+        assert!(run(repo.path(), &["rev-parse", "--verify", "refs/tags/v2-new"]).is_ok());
+        assert!(run(repo.path(), &["rev-parse", "--verify", "refs/tags/v1-new"]).is_ok());
+
+        // 新名非法：同样不能碰旧标签
+        let err = rename("v2-new", "bad name").unwrap_err();
+        assert!(err.contains("空格") || err.contains("不合法"), "{err}");
+        assert!(run(repo.path(), &["rev-parse", "--verify", "refs/tags/v2-new"]).is_ok());
+    }
+
+    #[test]
+    fn tag_remote_push_all_list_and_delete_roundtrip() {
+        let repo = TempRepo::new("tagremote");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        run(repo.path(), &["tag", "v1"]).unwrap();
+        run(repo.path(), &["tag", "-a", "v2", "-m", "second"]).unwrap();
+        let bare = TempBare::new("tagremote");
+        run(repo.path(), &["remote", "add", "origin", bare.path()]).unwrap();
+
+        let path = repo.path().to_string();
+        let remote_list = || {
+            tauri::async_runtime::block_on(git_tag_remote_list(path.clone())).unwrap()
+        };
+
+        // --tags 全推：附注标签的 ^{} 行要去重
+        tauri::async_runtime::block_on(git_tag_push_all(path.clone())).unwrap();
+        assert_eq!(remote_list(), vec!["v1", "v2"]);
+
+        // 删除远程：本地保留
+        tauri::async_runtime::block_on(git_tag_remote_delete(path.clone(), "v1".into())).unwrap();
+        assert_eq!(remote_list(), vec!["v2"]);
+        assert!(
+            run(repo.path(), &["rev-parse", "--verify", "refs/tags/v1"]).is_ok(),
+            "删远程不能动本地标签"
+        );
+
+        // 远程不存在时给明确提示，而不是把 git 原文抛出去
+        let err = tauri::async_runtime::block_on(git_tag_remote_delete(path.clone(), "v1".into()))
+            .unwrap_err();
+        assert!(err.contains("没有标签"), "{err}");
     }
 
 }

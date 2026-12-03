@@ -222,6 +222,17 @@ export const tagDelete = (repo: string, name: string) =>
   invoke<void>("git_tag_delete", { repo, name });
 export const tagPush = (repo: string, name: string) =>
   invoke<void>("git_tag_push", { repo, name });
+// 推送全部标签（--tags），不改变分支上游
+export const tagPushAll = (repo: string) => invoke<void>("git_tag_push_all", { repo });
+// 重命名本地标签（新建新名 + 删旧名；远程不会自动跟随）
+export const tagRename = (repo: string, oldName: string, newName: string) =>
+  invoke<void>("git_tag_rename", { repo, oldName, newName });
+// origin 上现有的标签名（ls-remote，网络调用）
+export const tagRemoteList = (repo: string) =>
+  invoke<string[]>("git_tag_remote_list", { repo });
+// 删除 origin 上的同名标签；只删远程，本地保留
+export const tagRemoteDelete = (repo: string, name: string) =>
+  invoke<void>("git_tag_remote_delete", { repo, name });
 // 克隆远程仓库到本地（dest 为完整目标路径，完成后前端 addRepo + 切换打开）
 export const clone = (url: string, dest: string) =>
   invoke<void>("git_clone", { url, dest });

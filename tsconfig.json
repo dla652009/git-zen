@@ -33,6 +33,7 @@
     "src/lib/relDate.test.ts",
     "src/lib/safeJson.test.ts",
     "src/lib/submodules.test.ts",
+    "src/lib/tags.test.ts",
     "src/lib/useDiffSearch.test.ts",
     "src/workflow.test.ts",
     "src/settings.test.ts",
