@@ -99,10 +99,7 @@ onUnmounted(() => window.removeEventListener("resize", place));
             class="size-1.5 shrink-0 rounded-full"
             :class="r.path === currentRepo ? 'bg-primary' : 'bg-border'"
           />
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-sm font-medium">{{ r.name }}</span>
-            <span class="mt-0.5 block truncate text-xs" :class="r.path === currentRepo ? 'text-foreground' : 'text-muted-foreground'">{{ r.path }}</span>
-          </span>
+          <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ r.name }}</span>
         </button>
         <Tooltip text="移出分组">
           <button
