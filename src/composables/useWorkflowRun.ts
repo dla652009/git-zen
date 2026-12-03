@@ -77,6 +77,8 @@ export function useWorkflowRun(opts: {
     dst: string;
     title?: string;
   }) => void | Promise<void>;
+  /** 工作流成功删除本地分支后回调（App 用来清理该仓库的置顶项） */
+  onBranchDeleted?: (repo: string, name: string) => void | Promise<void>;
 }) {
   // 执行确认：解析步骤预览 + 运行时输入当场填；起始分支在执行开始时记录。
   // 每个需要输入的步骤各占一个输入框 —— 早前所有步骤共用同一个值，
@@ -428,6 +430,7 @@ export function useWorkflowRun(opts: {
           );
         }
         await api.branchDelete(path, hit.name, true);
+        await opts.onBranchDeleted?.(path, hit.name);
         return {};
       }
       case "deleteRemoteBranch": {

@@ -29,6 +29,7 @@ import {
   List,
   PanelLeft,
   PanelRight,
+  Pin,
 } from "@lucide/vue";
 import * as api from "./gitApi";
 import { AI_PROMPTS, abortAi, aiComplete, aiUnavailableReason, clipForAI, isAbortError } from "./ai";
@@ -92,6 +93,22 @@ import {
   parseMrDraft,
 } from "./lib/mrUrl";
 import { readCommitConvention } from "./lib/repoDocs";
+import {
+  PIN_STORE_KEY,
+  branchVisibleInTree,
+  isPinned,
+  parsePinStore,
+  pinBranch,
+  pinHighlightName,
+  pinsOf,
+  removePinned,
+  renamePinned,
+  repoPinKey,
+  searchPinned,
+  treeBranches,
+  unpinBranch,
+  visiblePinned,
+} from "./lib/pinnedBranches";
 import { imeGuard } from "./lib/imeGuard";
 
 const repo = ref(localStorage.getItem("gz.repo") ?? "");
@@ -1283,9 +1300,63 @@ function toggleGroup(g: string) {
 // 分支模糊搜索：过滤后建树（匹配叶子保留，祖先自动带上）。
 // 建树与分组都是纯函数，实现与自检在 branchTree.ts，这里只接状态。
 const branchFilter = ref("");
-const localBranches = computed(() =>
-  matchBranches(branchList.value.filter((b) => !b.remote), branchFilter.value),
+
+// ---- 本地分支置顶：按主工作树身份保存，同一仓库的 worktree 共用一份 ----
+// 存储只由用户动作（置顶/取消/重命名/删除）改写；切库加载中或读取失败的空气列表
+// 不会修剪任何置顶项，外部删除的分支只是不再显示。
+const pinStore = ref(parsePinStore(readJsonObject<Record<string, unknown>>(PIN_STORE_KEY, {})));
+watch(pinStore, (v) => localStorage.setItem(PIN_STORE_KEY, JSON.stringify(v)), { deep: true });
+const pinKey = computed(() => repoPinKey(worktrees.value, repo.value));
+const pins = computed(() => pinsOf(pinStore.value, pinKey.value));
+const pinnedBranches = computed(() => visiblePinned(pins.value, branchList.value));
+const pinnedFiltered = computed(() =>
+  searchPinned(pins.value, branchList.value, branchFilter.value),
 );
+// 置顶行没有层级，必须显示完整分支名才能区分 feature/login 与 hotfix/login
+const pinnedNodes = computed<BNode[]>(() =>
+  pinnedFiltered.value.map((b) => ({
+    seg: b.name,
+    path: `pin:${b.name}`,
+    children: [],
+    count: 1,
+    branch: b,
+  })),
+);
+// 搜索时同一分支只出现一次：已显示在置顶结果里的分支从原树剔除。
+// 普通浏览保留原树中的完整位置（置顶只是顶部的快捷入口）；置顶组收起时不能剔除，
+// 否则匹配项会在两处都不显示。
+const pinnedGroupOpen = computed(() => !collapsedGroups.value.has("gz:pinned"));
+const localBranches = computed(() =>
+  treeBranches(pins.value, branchList.value, branchFilter.value, pinnedGroupOpen.value),
+);
+// 高亮锚点归属：点置顶行走置顶行，树/远程/键盘/程序入口走原树。
+// 两个区域会同时渲染当前分支的 DOM 行，不能让 querySelector 永远选中置顶那一行。
+const pinCurrentName = ref("");
+
+function togglePinned(b: Branch) {
+  const key = pinKey.value;
+  if (!key || b.remote) return;
+  pinStore.value = isPinned(pinStore.value, key, b.name)
+    ? unpinBranch(pinStore.value, key, b.name)
+    : pinBranch(pinStore.value, key, b.name);
+}
+
+// 当前分支在原树里是否真的渲染：搜索去重、组收起、目录折叠都会让它消失。
+// 这时如果它仍在置顶区，高亮要交给置顶行，不能整块隐藏。
+const currentLocalBranch = computed(() => branchList.value.find((b) => b.current && !b.remote));
+const currentInTree = computed(() =>
+  branchVisibleInTree(
+    currentLocalBranch.value,
+    localBranches.value,
+    collapsedGroups.value,
+    settings.branchView,
+  ),
+);
+const pinMarkerName = computed(() =>
+  pinHighlightName(pinCurrentName.value, currentLocalBranch.value, currentInTree.value),
+);
+// 置顶区在 DOM 中排在本地组之前：点置顶行时两处都会渲染当前分支，高亮层靠
+// querySelector 取第一个锚点，因此命中置顶行。调整这些分组的渲染顺序时要同步复核。
 // 当前分支在远程不存在（无上游）→ 状态栏提示，Push 时也会自动 -u 建立跟踪
 const currentBranchNoUpstream = computed(() => {
   const b = branchList.value.find((x) => x.current && !x.remote);
@@ -1381,6 +1452,11 @@ function branchMenuItems(b: Branch): MenuItem[] {
   }
   const cur = b.current;
   return [
+    {
+      label: isPinned(pinStore.value, pinKey.value, b.name) ? "取消置顶" : "置顶分支",
+      disabled: !pinKey.value,
+      fn: () => togglePinned(b),
+    },
     { label: "复制分支名", fn: () => copyText(b.name) },
     { label: "重命名…", disabled: cur, fn: () => (branchRename.value = { b, draft: b.name }) },
     { separator: true, label: "" },
@@ -1392,13 +1468,17 @@ function branchMenuItems(b: Branch): MenuItem[] {
     {
       label: "强制删除（-D，未合并的提交将丢失）",
       danger: true,
-      fn: () =>
+      fn: () => {
+        // 动作所属仓库与置顶身份在确认框打开时捕获，切库期间不会落到别的仓库头上
+        const path = repo.value;
+        const key = pinKey.value;
         openConfirm({
           title: "强制删除分支",
           okText: "强制删除",
           body: `确认强制删除本地分支 ${b.name}？未合并的提交将丢失，界面不可撤销。`,
-          ok: () => api.branchDelete(repo.value, b.name, true),
-        }),
+          ok: () => deleteLocalBranch(path, b.name, true, key),
+        });
+      },
     },
   ];
 }
@@ -1423,7 +1503,14 @@ function confirmBranchRename() {
   const name = r?.draft.trim();
   branchRename.value = null;
   if (!r || !name || name === r.b.name) return;
-  run(() => api.branchRename(repo.value, r.b.name, name));
+  // 仓库与置顶身份在动作开始时捕获：成功回调执行时用户可能已经切走
+  const path = repo.value;
+  const key = pinKey.value;
+  const oldName = r.b.name;
+  run(async () => {
+    await api.branchRename(path, oldName, name);
+    if (key) pinStore.value = renamePinned(pinStore.value, key, oldName, name);
+  });
 }
 
 const tagMenu = ref<{ x: number; y: number; name: string } | null>(null);
@@ -1579,6 +1666,19 @@ const {
   runningAction,
   refresh,
   onBatchDone: loadRepoRows,
+  // 工作流里删掉本地分支后同步清理置顶。当前仓库直接用已知身份；
+  // 批量流程里是别的仓库（或执行期间已切走），现查一次工作树列表再解析。
+  onBranchDeleted: async (path, name) => {
+    let key = samePath(path, repo.value) ? pinKey.value : "";
+    if (!key) {
+      try {
+        key = repoPinKey(await api.worktreeList(path), path);
+      } catch {
+        return; // 列表读不到就保留置顶，界面仍会隐藏已删除的分支
+      }
+    }
+    if (key) pinStore.value = removePinned(pinStore.value, key, name);
+  },
   // 工作流里的「提 MR」节点：按该仓库自己的 origin 构造新建页。
   // 不能复用 remoteRaw —— 那个只存当前仓库的 origin，批量跑别人家仓库时会拼错地址。
   openMr: async ({ repo: p, src, dst, title }) => {
@@ -1647,8 +1747,10 @@ function confirmCreateBranch() {
  *   和乐观加粗同一轮 DOM 起步，不等 checkout / refresh。键盘（命令面板 / Ctrl+B）
  *   与程序状态（工作流步骤、打开仓库）走直接落位 —— 屏幕上没有「手」，
  *   滑动只会让人以为是自己刚才那一下生效了。
+ * @param pinned 这一下点在置顶行上：重复渲染时高亮要跟着置顶那一行走，
+ *   而不是永远选中 DOM 里更靠前的同名行。
  */
-async function switchBranch(b: Branch, pointer = false) {
+async function switchBranch(b: Branch, pointer = false, pinned = false) {
   if (b.current || busy.value) return;
   // 目标分支已在**别的目录**检出：checkout 必然失败（同一个分支不能同时检出两次），
   // 与其让用户吃一个 `fatal: ... is already used by worktree at ...`，
@@ -1668,6 +1770,8 @@ async function switchBranch(b: Branch, pointer = false) {
   }
   // doSwitch 只做乐观更新 + checkout，刷新交给外层 run（确认路径 run(ok) 已包裹，避免嵌套 run）
   const doSwitch = async () => {
+    // 高亮锚点跟随点击入口：置顶行同名分支可能同时出现在原树里
+    pinCurrentName.value = pinned ? b.name : "";
     // 乐观更新：先让界面切过去，不用等 git 返回。但 checkout 失败（工作区脏且冲突、
     // 分支被锁、目标分支已不存在…）必须回滚——否则界面停在一个从没切过去的分支名上，
     // run() 只弹错误框，用户却以为自己已经在目标分支了。
@@ -1781,6 +1885,12 @@ function confirmOk() {
   run(() => ok(confirmChecked.value), s.action, onError);
 }
 
+/** 删除本地分支成功后同步清理置顶；失败会由 run() 抛出，不会走到清理这一步。 */
+async function deleteLocalBranch(path: string, name: string, force: boolean, key: string) {
+  await api.branchDelete(path, name, force);
+  if (key) pinStore.value = removePinned(pinStore.value, key, name);
+}
+
 function askDelete(b: Branch) {
   if (b.remote) {
     // 远程叶子用完整引用名拆 远程名/分支名（origin/release/dev → origin + release/dev）
@@ -1795,12 +1905,14 @@ function askDelete(b: Branch) {
     });
     return;
   }
+  const path = repo.value;
+  const key = pinKey.value;
   openConfirm({
     title: "删除分支",
     okText: "删除分支",
     body: `确认删除本地分支 ${b.name}？`,
     checkbox: "强制删除（-D，未合并的提交将丢失）",
-    ok: (force) => api.branchDelete(repo.value, b.name, force),
+    ok: (force) => deleteLocalBranch(path, b.name, force, key),
   });
 }
 function askMerge(b: Branch) {
@@ -2673,13 +2785,19 @@ const {
 } = useBranchHighlight();
 
 // 换仓库：旧的 y 属于另一个仓库的分支列表，先忘掉，落位时直接跳（不从一个失效的坐标滑过来）
-watch(repo, () => forgetBranchHighlight());
+watch(repo, () => {
+  forgetBranchHighlight();
+  pinCurrentName.value = "";
+});
 // 行位置会因为数据刷新、搜索、视图切换、字号、侧栏折叠而整体变化 —— 到齐后重新量一次。
 // 到 DOM 落地才量：refresh 里 branchList 换了新数组，但行要等下一次渲染才挪位。
 watch(
   () => [
     branchList.value,
     localBranches.value,
+    pinnedBranches.value,
+    pinCurrentName.value,
+    pinMarkerName.value,
     branchFilter.value,
     settings.branchView,
     settings.fontSize,
@@ -2942,6 +3060,39 @@ onUnmounted(() => {
             :style="{ transform: `translateY(${branchHighlightY}px)` }"
             aria-hidden="true"
           />
+
+          <!-- 已置顶：只在有可见项时出现。行复用 BranchTree，按点选顺序排列、显示完整分支名；
+               搜索时已出现在这里的同名分支会从下方原树中剔除，避免一次搜索出现两行。 -->
+          <template v-if="pinnedFiltered.length">
+            <div
+              class="flex h-[var(--row-h-group)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
+              @click="toggleGroup('gz:pinned')"
+            >
+              <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('gz:pinned') && '-rotate-90'" />
+              <Pin class="size-3.5 shrink-0 text-muted-foreground" />
+              已置顶
+              <span
+                class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
+                :class="!collapsedGroups.has('gz:pinned') && 'invisible'"
+              >{{ pinnedFiltered.length }}</span>
+            </div>
+            <Transition name="collapse">
+              <div v-if="!collapsedGroups.has('gz:pinned')">
+                <div class="pt-0.5">
+                  <BranchTree
+                    v-model="collapsedGroups"
+                    :nodes="pinnedNodes"
+                    flat
+                    ordered
+                    :current-name="pinMarkerName"
+                    :owned-elsewhere="branchOwnedElsewhere"
+                    @switch="(b) => switchBranch(b, true, true)"
+                    @menu="(b, x, y) => (branchMenu = { x, y, b })"
+                  />
+                </div>
+              </div>
+            </Transition>
+          </template>
 
           <!-- 本地分支组：一级栏。与分支行同一档字号（稿 v4 的 13px），靠字重 + 图标立住层级；
                数量右对齐 —— 三个分组、标签都用同一列，扫读时不用在名字后面找数字。 -->
