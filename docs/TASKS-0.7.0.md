@@ -1,6 +1,6 @@
 # 0.7.0 版本任务
 
-状态：开发完成，待桌面人工验收与发布。范围与后续版本见 [路线图](ROADMAP.md)，发布说明见 [RELEASE-0.7.0](RELEASE-0.7.0.md)。
+状态：开发完成，待桌面人工验收与发布。范围与后续版本见 [路线图](ROADMAP.md)，发布说明见 [RELEASE-0.7.0](archive/releases/RELEASE-0.7.0.md)。
 
 ## 1. 自研轻量 i18n
 

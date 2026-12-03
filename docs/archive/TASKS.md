@@ -1394,7 +1394,7 @@
 ### Git 核心补全
 
 - blame 独立视图（DiffViewer 内逐行 blame 已覆盖主场景，独立视图边际价值待评估）
-- 远程配置与多 remote 支持见 [路线图](../ROADMAP.md#其他待评估项)。
+- 远程配置与多 remote 支持见 [路线图](../ROADMAP.md#未排期候选)。
 - tag 补全：重命名、推送全部（--tags）、删除远程同名标签（push origin :refs/tags/）
 
 ### 效率
@@ -1424,7 +1424,7 @@
 - i18n 英文界面
 - 自定义主题色（目前固定紫罗兰）
 - ~~worktree 支持（列出/切换工作树）~~ → 见 M28
-- PR 列表和 CI 状态徽标随 PR/MR API 集成暂缓，见 [路线图](../ROADMAP.md#暂缓方向)。
+- PR 列表和 CI 状态徽标随 PR/MR API 集成暂缓，见 [路线图](../ROADMAP.md#已决定不做或暂不做附重新评估条件)。
 - [-] ~~多窗口展示~~（明确不做：状态全是模块级单例——repoCache/activateSeq/settings watcher，
   多窗口=第二份 JS 上下文需 store 重构，且违背「轻」定位；多仓库跳转由 Ctrl+P 切换器 +
   选项卡分组承接，见 M8）

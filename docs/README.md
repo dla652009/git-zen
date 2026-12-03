@@ -14,7 +14,7 @@
 
 每个排期版本一份，记录本版范围、任务状态和验收结果。
 
-- [0.5.7 任务清单](TASKS-0.5.7.md)
+- [0.5.7](TASKS-0.5.7.md) · [0.5.8](TASKS-0.5.8.md) · [0.5.9](TASKS-0.5.9.md) · [0.6.0](TASKS-0.6.0.md) · [0.6.1](TASKS-0.6.1.md) · [0.6.2](TASKS-0.6.2.md) · [0.6.3](TASKS-0.6.3.md) · [0.7.0](TASKS-0.7.0.md)
 
 ## 设计与方案（`design/`）
 
@@ -36,7 +36,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| [releases/](archive/releases/) | 0.2.0 至 0.5.6 的版本说明 |
+| [releases/](archive/releases/) | 0.2.0 至 0.7.0 的版本说明（19 份） |
 | [TASKS.md](archive/TASKS.md) | 旧任务总表、里程碑与验收记录 |
 | [review/](archive/review/SUMMARY.md) | 全面代码审查的总览与四份报告 |
 | [ANALYSIS.md](archive/ANALYSIS.md) | 早期项目分析快照 |
