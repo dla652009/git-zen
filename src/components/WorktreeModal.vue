@@ -1,15 +1,14 @@
 <script setup lang="ts">
-// 工作树管理（第一期：只读 + 切换）。
-//
-// 这一版**不做任何写操作** —— 不建目录、不删目录、不动分支。它只回答两个问题：
-// 「这个仓库有哪些工作树」和「帮我切到那个目录」。新建/移除/prune 见
-// docs/DESIGN-WORKTREE.md 的 S3，还没实现。
+// 工作树管理：列出 / 新建 / 移除 / 清理失效记录。
 //
 // 打开与数据都留在 App.vue：弹窗只负责渲染与 emit，
 // 这样 overlayLayers.worktree 与 Esc 分层关闭才不会失联。
-import { computed } from "vue";
-import { AlertTriangle, FolderGit2, GitBranch, Lock } from "@lucide/vue";
-import { Badge, Button, Spinner, Tooltip } from "@/components/ui";
+//
+// 写操作的失败文案、确认框、切走再删的顺序全在 App —— 这里只管「用户想干什么」。
+import { computed, ref, watch } from "vue";
+import { open as pickDirectory } from "@tauri-apps/plugin-dialog";
+import { AlertTriangle, FolderGit2, GitBranch, Lock, Plus, Trash2 } from "@lucide/vue";
+import { Badge, Button, Input, Select, Spinner, Tooltip } from "@/components/ui";
 import { FLAG_LABEL, type WorktreeRow } from "@/lib/worktree";
 
 const open = defineModel<boolean>("open", { required: true });
@@ -21,12 +20,21 @@ const props = defineProps<{
   currentRepo: string;
   /** 已打开为选项卡的路径集合：这些行不去"添加"，直接切过去 */
   openedPaths: ReadonlySet<string>;
+  /** 本地分支；occupiedBy 有值表示已在别的目录检出（这类不能选，选了必然失败） */
+  branches: { name: string; occupiedBy?: string }[];
+  /** 按分支名算默认目录（App 用 suggestWorktreePath 实现） */
+  suggestFor: (branch: string) => string;
+  /** 写操作进行中：新建 / 移除 / 清理期间禁用相关按钮 */
+  busy: boolean;
 }>();
 
 const emit = defineEmits<{
   /** 切到该目录（App 负责：已打开就 activate，没打开就 addRepo + activate） */
   "open-worktree": [path: string];
   refresh: [];
+  add: [{ path: string; branch: string; create: boolean; base: string; detach: boolean }];
+  remove: [path: string];
+  prune: [];
 }>();
 
 const live = computed(() => props.rows.filter((r) => !r.broken));
@@ -35,11 +43,74 @@ const broken = computed(() => props.rows.filter((r) => r.broken));
 function isCurrent(r: WorktreeRow) {
   return props.openedPaths.has(r.path) && r.path === props.currentRepo;
 }
+function isMain(r: WorktreeRow) {
+  return r.is_main === true;
+}
 
 // 分支格：detached 与 locked 要能同时看见 —— 它们是两件事，不能互相顶掉
 function branchText(r: WorktreeRow) {
   if (r.occupiedBranch) return r.occupiedBranch;
   return r.detached ? "未检出分支" : "—";
+}
+
+// ---- 新建表单 ----
+const formOpen = ref(false);
+const fPath = ref("");
+const fBranch = ref("");
+const fCreate = ref(false);
+const fBase = ref("");
+const fDetach = ref(false);
+// 用户手改过路径之后，就不再跟着分支名自动改 —— 否则改了分支会把刚填的目录冲掉
+const pathTouched = ref(false);
+
+const freeBranches = computed(() => props.branches.filter((b) => !b.occupiedBy));
+const occupiedCount = computed(() => props.branches.length - freeBranches.value.length);
+
+function openForm() {
+  formOpen.value = true;
+  fBranch.value = "";
+  fCreate.value = false;
+  fBase.value = "";
+  fDetach.value = false;
+  fPath.value = props.suggestFor("");
+  pathTouched.value = false;
+}
+function closeForm() {
+  formOpen.value = false;
+}
+// 分支 / 新建开关一变，默认目录跟着走（除非用户已经手填）
+watch([fBranch, fCreate], () => {
+  if (!pathTouched.value) fPath.value = props.suggestFor(fBranch.value.trim());
+});
+
+const canSubmit = computed(
+  () =>
+    !props.busy &&
+    fPath.value.trim().length > 0 &&
+    (fDetach.value || !fCreate.value || fBranch.value.trim().length > 0),
+);
+
+function submit() {
+  if (!canSubmit.value) return;
+  emit("add", {
+    path: fPath.value.trim(),
+    branch: fBranch.value.trim(),
+    create: fCreate.value,
+    base: fBase.value.trim(),
+    detach: fDetach.value,
+  });
+}
+
+async function browse() {
+  try {
+    const dir = await pickDirectory({ directory: true, multiple: false });
+    if (typeof dir === "string" && dir) {
+      fPath.value = dir;
+      pathTouched.value = true;
+    }
+  } catch {
+    /* 用户取消或对话框起不来：保持原值，不弹错误 */
+  }
 }
 </script>
 
@@ -54,18 +125,104 @@ function branchText(r: WorktreeRow) {
       aria-labelledby="dlg-worktree-title"
       @click.self="open = false"
     >
-      <div class="w-dlg-lg surface rounded-lg p-5 pop-in">
-        <div class="flex items-start justify-between gap-3">
-          <div id="dlg-worktree-title" class="text-base font-semibold">工作树</div>
-          <Button variant="ghost" size="sm" :disabled="loading" @click="emit('refresh')">
-            <Spinner v-if="loading" :size="12" />
-            刷新
-          </Button>
-        </div>
+      <div class="dialog-shell w-dlg-xl surface rounded-lg pop-in">
+        <header class="dialog-header flex flex-wrap items-start justify-between gap-3">
+          <div id="dlg-worktree-title" class="dialog-title">工作树</div>
+          <div class="flex items-center gap-1.5">
+            <Button variant="secondary" size="sm" :disabled="busy" @click="openForm">
+              <Plus class="size-3.5" />
+              新建
+            </Button>
+            <Button variant="ghost" size="sm" :disabled="loading || busy" @click="emit('refresh')">
+              <Spinner v-if="loading" :size="12" />
+              刷新
+            </Button>
+          </div>
+        </header>
+        <div class="dialog-body">
         <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
           同一个仓库的多个工作目录，各自检出不同分支、共用一份 <code>.git</code>。
           同一个分支不能同时在两个目录里检出 —— 这正是「切换分支时提示已被占用」的原因。
         </p>
+
+        <!-- 新建表单：展开在列表上方，不另开弹窗（同一件事不该分两个窗口） -->
+        <section v-if="formOpen" class="mt-3 rounded-md border border-border bg-muted/30 p-3">
+          <div class="mb-2 text-xs font-semibold text-foreground">新建工作树</div>
+
+          <div class="space-y-2">
+            <div class="dialog-field">
+              <label for="wt-path" class="text-xs text-muted-foreground">目标目录</label>
+              <div class="flex items-center gap-1.5">
+                <Input
+                  id="wt-path"
+                  v-model="fPath"
+                  class="min-w-0 flex-1 font-mono text-xs"
+                  placeholder="绝对路径，可落在仓库外"
+                  @input="pathTouched = true"
+                />
+                <Button variant="secondary" size="sm" class="shrink-0" :disabled="busy" @click="browse">
+                  选择…
+                </Button>
+              </div>
+            </div>
+
+            <div class="dialog-field">
+              <label for="wt-branch" class="text-xs text-muted-foreground">分支</label>
+              <Select
+                v-if="!fDetach && !fCreate"
+                id="wt-branch"
+                v-model="fBranch"
+                label="要在新目录里检出的分支"
+                :disabled="busy"
+                :options="[
+                  { value: '', label: '按目录名推断（不指定）' },
+                  ...freeBranches.map((b) => ({ value: b.name, label: b.name })),
+                ]"
+              />
+              <Input
+                v-else-if="fCreate && !fDetach"
+                id="wt-branch"
+                v-model="fBranch"
+                class="text-xs"
+                placeholder="新分支名，如 feat/login"
+                :disabled="busy"
+              />
+              <p v-if="occupiedCount" class="mt-1 text-2xs leading-relaxed text-muted-foreground">
+                另有 {{ occupiedCount }} 个分支已在别的目录检出，这里不列出 —— 同一个分支不能同时检出。
+              </p>
+            </div>
+
+            <div v-if="fCreate && !fDetach" class="dialog-field">
+              <label for="wt-base" class="text-xs text-muted-foreground">起点</label>
+              <Input
+                id="wt-base"
+                v-model="fBase"
+                class="text-xs"
+                placeholder="留空 = 当前分支的 HEAD"
+                :disabled="busy"
+              />
+            </div>
+
+            <div class="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+              <label class="flex cursor-pointer items-center gap-1.5">
+                <input v-model="fCreate" type="checkbox" :disabled="busy || fDetach" class="accent-[var(--primary)]" />
+                新建分支
+              </label>
+              <label class="flex cursor-pointer items-center gap-1.5">
+                <input v-model="fDetach" type="checkbox" :disabled="busy || fCreate" class="accent-[var(--primary)]" />
+                不检出分支（detached）
+              </label>
+            </div>
+          </div>
+
+          <div class="mt-3 flex justify-end gap-1.5">
+            <Button variant="ghost" size="sm" :disabled="busy" @click="closeForm">取消</Button>
+            <Button variant="default" size="sm" :disabled="!canSubmit" @click="submit">
+              <Spinner v-if="busy" :size="12" />
+              创建工作树
+            </Button>
+          </div>
+        </section>
 
         <div v-if="loading && !rows.length" class="grid h-28 place-items-center">
           <Spinner label="读取中…" />
@@ -77,12 +234,12 @@ function branchText(r: WorktreeRow) {
           没有可用的工作树记录
         </div>
 
-        <div v-else class="mt-3 max-h-80 overflow-y-auto rounded-md border border-border-soft bg-background/40 p-1">
+        <div v-else class="mt-3 space-y-1 rounded-md border border-border-soft bg-background/40 p-1">
           <div
             v-for="r in live"
             :key="r.path"
             class="group/wt flex items-center gap-2 rounded-sm px-2 py-1.5 transition-colors duration-fast"
-            :class="isCurrent(r) ? 'bg-hover' : 'hover:bg-hover'"
+            :class="isCurrent(r) ? 'bg-row-selected' : 'hover:bg-hover'"
           >
             <component
               :is="r.is_main ? FolderGit2 : GitBranch"
@@ -90,7 +247,7 @@ function branchText(r: WorktreeRow) {
               :class="isCurrent(r) ? 'text-primary' : 'text-muted-foreground'"
             />
             <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-1.5">
+              <div class="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span class="truncate text-xs font-medium">{{ r.name }}</span>
                 <Badge v-if="isCurrent(r)" variant="info" class="shrink-0">当前</Badge>
                 <Badge v-if="r.is_main" variant="muted" class="shrink-0">
@@ -103,10 +260,10 @@ function branchText(r: WorktreeRow) {
                   </Badge>
                 </Tooltip>
               </div>
-              <div class="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
+              <div class="mt-0.5 flex items-center gap-1.5 text-xs" :class="isCurrent(r) ? 'text-foreground' : 'text-muted-foreground'">
                 <span class="truncate font-mono" :title="r.path">{{ r.path }}</span>
               </div>
-              <div class="mt-0.5 flex items-center gap-2 text-2xs text-muted-foreground">
+              <div class="mt-0.5 flex items-center gap-2 text-xs" :class="isCurrent(r) ? 'text-foreground' : 'text-muted-foreground'">
                 <span class="truncate" :class="r.occupiedBranch ? '' : 'italic'">
                   {{ branchText(r) }}
                 </span>
@@ -117,21 +274,37 @@ function branchText(r: WorktreeRow) {
               v-if="!isCurrent(r)"
               variant="secondary"
               size="sm"
-              class="shrink-0 opacity-0 transition-opacity duration-fast group-hover/wt:opacity-100 focus-visible:opacity-100"
+              class="shrink-0"
               @click="emit('open-worktree', r.path)"
             >
               {{ openedPaths.has(r.path) ? "切到" : "打开" }}
             </Button>
+            <!-- 主工作树与当前目录不给移除按钮：git 一定拒绝，按钮存在只会让人白点 -->
+            <Tooltip
+              v-if="!isMain(r) && !isCurrent(r)"
+              :text="r.locked ? '已锁定，先解锁才能移除' : '移除这个工作树（目录会被删除）'"
+            >
+              <Button
+                variant="quiet"
+                size="icon"
+                class="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+                :aria-label="`移除工作树 ${r.name}`"
+                :disabled="busy || r.locked"
+                @click="emit('remove', r.path)"
+              >
+                <Trash2 class="size-3.5" />
+              </Button>
+            </Tooltip>
           </div>
         </div>
 
         <!-- 失效记录单独一栏：它们点不动，但必须让用户看见，否则「为什么分支还被占用」永远无解 -->
         <div v-if="broken.length" class="mt-3">
-          <div class="flex items-center gap-1.5 text-xs font-medium text-[var(--badge-warning-fg)]">
+          <div class="flex items-center gap-1.5 text-xs font-medium text-foreground">
             <AlertTriangle class="size-3.5" />
             失效记录
           </div>
-          <div class="mt-1 max-h-32 overflow-y-auto rounded-md border border-border-soft bg-background/40 p-1">
+          <div class="mt-1 space-y-1 rounded-md border border-border-soft bg-background/40 p-1">
             <div
               v-for="r in broken"
               :key="r.path"
@@ -147,17 +320,23 @@ function branchText(r: WorktreeRow) {
               </div>
             </div>
           </div>
-          <p class="mt-1 text-2xs text-muted-foreground">
-            清理失效记录（<code>git worktree prune</code>）还没做，需要时请在终端执行。
-          </p>
+          <div class="mt-1.5 flex items-center gap-2">
+            <p class="min-w-0 flex-1 text-2xs text-muted-foreground">
+              清理只是删掉这些失效记录，不动任何目录与分支。
+            </p>
+            <Button variant="secondary" size="sm" class="shrink-0" :disabled="busy" @click="emit('prune')">
+              清理记录
+            </Button>
+          </div>
         </div>
 
-        <div class="mt-5 flex items-center justify-between gap-2">
-          <span class="text-2xs text-muted-foreground">
-            共 {{ rows.length }} 个工作树 · 本期只支持查看与切换
+        </div>
+        <footer class="dialog-footer">
+          <span class="mr-auto min-w-0 flex-1 text-xs text-muted-foreground">
+            共 {{ rows.length }} 个工作树
           </span>
           <Button variant="ghost" size="sm" @click="open = false">关闭</Button>
-        </div>
+        </footer>
       </div>
     </div>
   </Transition>

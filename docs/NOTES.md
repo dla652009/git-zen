@@ -569,6 +569,46 @@ Windows(WebView2) / macOS(WKWebView) / Linux(WebKitGTK) 三端。
    正是用户上一轮否定的大地色系 —— 它只因为不在浅色主题里而逃过了那一轮。
    **同一个语义色在多套主题里要一起看，不然会漏。**
 
+### 选中态统一走 --row-selected-*，文字回到前景色
+
+列表行 / 分支行 / 文件行原先各自写 `bg-primary/10`、`bg-primary/15`、`bg-primary-soft`，
+深浅不一；更麻烦的是选中时常用 `text-primary`，而主色文字压在 16% 主色底上，
+在 light / latte / xp 上只有 3.7–4.2:1 —— 选中反而比未选中更难读。
+
+现在的规则只有两条：
+
+1. **底色走 `--row-selected-bg`（弱选中）/ `--row-selected-strong`（多选强选中）。**
+   弱档直接引用 `--primary-soft`，Win7 / XP 在各自 token 块里把它覆盖成 Aero / Luna 的淡蓝，
+   因此选中色自动跟随皮肤，不需要任何 `[data-theme]` 专用选择器。
+2. **选中文字用 `--foreground`，主色只留给图标、左侧条、顶部条。**
+   层级靠字号与字重表达，不拿对比度换；`check-contrast.mjs` 已按合成后的选中底色
+   检查前景色 ≥4.5:1。
+
+改选中态时先 `grep` 旧的 `bg-primary/xx` / `text-primary` 组合，别只改当前组件；
+同一语义在不同弹窗里各写一套，迟早漏掉某个浅色主题。
+
+### 选中底色不能盖住泳道，嵌套辅助文字也要跟随选中状态
+
+历史行的点击区域可以覆盖整行，底色只能从泳道右侧开始。SVG 在行元素之前绘制，
+直接给整行加背景会把连线一起染色；Win7 / XP 的不透明选中底甚至会完全遮掉泳道。
+现在用独立背景层限定绘制范围，整行鼠标命中与原来的内容起点均保留。
+
+此前对比度检查只测前景色与选中背景，没有覆盖绘制顺序，也漏了重命名旧名称这样的
+嵌套 muted 文案。旧名称选中时改用前景色，删除线仍表达旧文件身份；检查扩充到
+画布、卡片、浮层三类选中底。该静态检查不覆盖实际绘制，应保留以下人工复现步骤：
+Win7 / XP 选中历史行确认节点与连线不断裂；light 选中重命名行确认旧名称仍清楚。
+
+历史元信息不能固定挤占主题宽度：限制在行宽的 35%，按历史区容器宽度在窄栏收起
+hash，仅保留作者与时间；标题、完整 hash 和完整日期仍可通过原生 title 查看。
+
+### 减少动态效果时，保留「状态反馈」但去掉位移与延迟
+
+`prefers-reduced-motion: reduce` 下全局把 transition / animation 压到 0.01ms，
+但仓库切换的三栏入场如果连淡入都没了，用户会失去「已经切过去了」的反馈。
+所以单独把 `.repo-in-*` 的 `animation-duration` 放回 `--dur-fast`，只保留透明度；
+stagger 延迟归零，位移改走 `repo-in-fade`，按钮按压缩放也一并取消。
+**「减少动态效果」不等于「什么都不能动」，它针对的是位移、缩放和延迟，不是状态变化本身。**
+
 ### PowerShell 的 `.Split()` 是按字符切，不是按子串切
 
 `"...--c-conf: #8f5300;...".Split("--c-conf: #8f5300;")` 会按 `-`、`c`、`o`… 每个**字符**切开，
@@ -1710,3 +1750,207 @@ RepoBar 用的是 `v-model:bar-order`，Sortable 直接读写这个数组。所�
 各平台 URL 预填指派人的支持都很差（GitHub 官方明确没有 assignee 参数；
 GitLab 要数字 ID）。要么接 API，要么只能复制到剪贴板 + 提示 —— 都留到接了
 API 之后再说。
+
+## 外观设置：点击即预览，保存才生效
+
+主题 / 字体 / 字号改动立刻画到 DOM，但**不写 `settings`**。
+
+为什么不能直接写 `settings`：它挂着一个 deep watch，任何字段变更都会
+`persist()` + `applySettings()` —— 点错一个主题就进了 localStorage，取消也回不去。
+
+所以拆成两个函数（`settings.ts`）：
+- `previewAppearance({theme, fontFamily, fontSize})` —— 只改 `documentElement` 的
+  `dataset.theme` / `style.fontFamily` / `style.fontSize`
+- `restoreSettings()` —— 用已保存的 `settings` 覆盖回去
+
+预览的 `theme` 判定要和 `resolvedTheme()` 一致：`system` 与「不认识的 id」都取
+`matchMedia("(prefers-color-scheme: dark)")` 的结果。
+
+### 关闭的三条路都得还原
+
+取消按钮、右上角 X、点遮罩 → 组件内统一走 `closeWithoutSaving()`。
+**Esc 走的是 App 的 overlay 链**，不经过组件，所以在 `overlayLayers.settings.close`
+里也调 `restoreSettings()` —— 漏了这一条，按 Esc 会留下一个不会被持久化的样式，
+看起来像「改了又自己变回去」。
+
+### 保存时再画一次
+
+`Object.assign(settings, draft)` 之后显式 `restoreSettings()`：settings 的 watcher 只在
+「值真的变了」时触发，而预览场景下它可能认为没变（预览成 A → 点回 B → 保存时
+`settings` 本来就是 B，watcher 不触发，但 DOM 上还留着 A 的痕迹）。
+
+## 外观：主题拆成「模式 × 配色方案」两维
+
+原来是 6 个平铺选项（浅色/深色/Catppuccin×2/Win7/XP），用户得在混排里找「那个深色的」。
+改成两维，与挑主题的实际动作一致：**先定深浅，再挑风格**。卡片上画 6 个核心色块
+（画布/卡片/主色/前景/成功/修改），因为选主题本来就是看颜色决定的。
+
+### 数据模型
+
+`theme: string` → `themeMode: "light"|"dark"|"system"` + `themeScheme: string`。
+
+拆开的原因：`theme` 一个字符串没法表达「跟随系统，但用 Mocha」。
+迁移逻辑在 `load()` 里：旧 `theme` 能对上方案就按它的 `mode` 归位，认不出就整组退回默认。
+
+### 两个必须有的兜底
+
+1. **`resolveScheme(mode, id)`**：存的方案若不属于生效模式（选了 XP 又切深色），
+   退回该模式第一个方案。不做这层，深色界面会用 XP 的浅色令牌渲染 —— 对比度全崩。
+2. **切模式时顺手换方案**（`pickMode`）：让选中态与真实生效的方案一致，
+   而不是靠 `resolveScheme` 在运行时默默兜底、卡片上却没有任何一张高亮。
+
+「跟随系统」保留用户原来选的方案，运行时按系统明暗解析。
+
+### 色块必须与 CSS 一致（已加自动校验）
+
+`check-contrast.mjs` 新增一条：解析 `THEME_SCHEMES` 的 `swatches`，与 `style.css` 里
+该主题的真实变量逐个比对。不一致就报「卡片与真实主题不一致」。
+这条不能靠肉眼 —— 卡片画错只会让用户困惑「为什么选中后变了」，不会报任何错。
+（实测：故意把 light 的 background 改成 #000000，脚本立刻点名报错。）
+
+## 游离 HEAD 事故：`heads/feature/0.1` 那层多余嵌套
+
+症状：分支树里出现 `HEAD (detached at refs 1) → heads 1 → feature 1 → 0.1`，
+分支短名从 `feature/0.1` 变成 `heads/feature/0.1`，HEAD 不在任何分支上。
+
+### 两个叠加的成因
+
+1. **`workflow_dispatch` 会留下与分支同名的 tag**。手动触发 Release workflow 时
+   `github.ref_name` 是分支名（`feature/0.1`），而 `tauri-action` 拿它当 `tagName`
+   去建 Release —— 本地就有了 `refs/tags/feature/0.1`，与 `refs/heads/feature/0.1` 同名。
+   于是 `git checkout feature/0.1` 报 `refname is ambiguous`，解析到错误对象就可能游离。
+2. **完整引用名 checkout**。`git checkout refs/heads/feat/x` 不会切到分支，
+   而是把 HEAD 指向那个提交（游离）。之后 `git branch --format=%(refname:short)`
+   把它显示成 `heads/feat/x`，按 `/` 切就多一层。
+
+### 修复（三处）
+
+- 本地删掉同名垃圾 tag，`git checkout feature/0.1` 恢复符号引用
+- **workflow 去掉 `workflow_dispatch`**：只认 tag 推送。手动触发的代价（留下同名 tag
+  并引发歧义）远大于「先验证一遍流程」的便利
+- **Rust 侧 `reject_full_ref()`**：`git_checkout` 拒绝 `refs/` 开头的输入，
+  并提示改用短名。这类输入只可能来自脚本或手滑粘贴
+
+## 安装包：中文界面 + 应用图标
+
+`bundle.windows.nsis` 原本没有任何配置，走的是 Tauri 默认值 —— 语言只有 English。
+
+```json
+"windows": {
+  "nsis": {
+    "languages": ["SimpChinese"],
+    "displayLanguageSelector": false,
+    "installerIcon": "icons/icon.ico",
+    "uninstallerIcon": "icons/icon.ico"
+  }
+}
+```
+
+三点说明：
+
+- **不用自己写翻译**。Tauri 自带 `SimpChinese.nsh`（含「已安装」「选择你想要安装的方式」等
+  自定义文案），bundler 会按 `languages` 自动 include。
+- **`displayLanguageSelector: false`**：只有一种语言时不弹选择框。实测生成的
+  `installer.nsi` 里 `DISPLAYLANGUAGESELECTOR "false"`，`MUI_LANGDLL_DISPLAY` 被 `!if` 包住不生效。
+- **图标**：`installerIcon` / `uninstallerIcon` 指到同一个 `icon.ico`（内含 16→256 共 7 档），
+  NSIS 会挑合适尺寸。安装包 exe 自身的图标与安装器窗口图标都用它。
+
+验证方式：本地跑 `tauri build --bundles nsis`，然后检查 bundler 产出的
+`target/release/nsis/x64/installer.nsi`（这才是真正交给 makensis 的脚本）——
+看 `MUI_LANGUAGE` 只 insert 了 SimpChinese、`MUI_ICON` 指对路径。
+直接 grep exe 二进制找不到字符串，NSIS 的字符串段是压缩的。
+
+## Release 说明的两处细节（0.5.2 踩到）
+
+### 重复标题
+
+发布说明首行是 `# git-zen 0.5.2`，剥掉井号后变成 `git-zen 0.5.2`，
+而更新弹窗的标题已经显示版本号 —— 正文再重复一遍很啰嗦。
+
+删它有个顺序要求：**必须先剥井号，再判断首行**。反过来 awk 匹配 `^git-zen`
+永远不命中（原文开头是 `#`）。处理的管道是：
+
+    sed 剥标记 → awk 跳过重复首行 → cat -s 压空行 → sed 去前导空行
+
+最后那步不能省：awk `next` 掉首行后会留下一个空行开头，`cat -s` 只压连续空行，
+管不到开头这一个。
+
+### 垃圾 tag 会从远程复活
+
+本地 `git tag -d feature/0.1` 删掉后，下次 `git fetch --tags` 又会拉回来 ——
+因为 0.5.0 那次 `workflow_dispatch` 产生的 tag 早已推到远程了。
+彻底清除要连远程一起删（API `DELETE /git/refs/tags/<name>`），否则它会一直
+让 `feature/0.1` 这个 refname 歧义。
+
+## 禁用 WebView 默认右键菜单
+
+桌面应用弹出「重新加载 / 检查元素 / 另存为」是明显的浏览器感。
+
+Tauri 2.12 没有把这个开关透出来（`wry` 有 `with_default_context_menus`，
+但 `tauri` crate 里搜不到对应字段），所以只能在 `main.ts` 里全局拦。
+
+### 必须放行输入框
+
+无条件 `preventDefault` 会让提交信息框、搜索框、设置里的输入项全部失去
+剪切/复制/粘贴/全选 —— 尤其**右键粘贴**是很多人的习惯操作。
+所以按 `composedPath()` 判断链路上有没有 `input` / `textarea` / `contenteditable`，
+命中就放行，保留原生编辑菜单。
+
+用 `composedPath()` 而非 `e.target`：元素在 Shadow DOM 里时 `target` 会被重定向到宿主，
+拿不到真实的焦点元素。
+
+### 不影响应用自己的右键菜单
+
+在 `window` 上用 `{ capture: true }` 拦，但 `preventDefault()` **不阻止事件继续传播** ——
+组件上的 `@contextmenu.prevent="openMenu()"` 照样会执行（冒泡阶段）。
+实测顺序：`window捕获: preventDefault → 组件处理: 打开自定义菜单`。
+
+验证用一个同构页面跑真实事件（普通 div / input / textarea / contenteditable / body），
+五种目标的结果与预期一致。
+
+## 改图标后 `tauri dev` 不生效（已修）
+
+`tauri-build` 只把 `tauri.conf.json` 登记成重编触发条件，**图标文件本身不会**。
+换掉 `icons/icon.ico` 之后 cargo 认为什么都没变，压根不重编 ——
+`tauri dev` 跑的还是旧 exe，图标自然没变（debug exe 里还是旧资源）。
+
+`build.rs` 里补上声明即可：
+
+```rust
+println!("cargo:rerun-if-changed=icons/icon.ico");
+println!("cargo:rerun-if-changed=tauri.conf.json");
+```
+
+验证方式：`touch icons/icon.ico` 后跑 `cargo build`，应当看到 `Compiling git-zen`
+而不是直接 `Finished`；再从 debug exe 的 `.rsrc` 段里逐档比对图标字节。
+
+另外 Windows 有图标缓存，换图标后任务栏可能仍显示旧的。清缓存：
+停 explorer → 删 `%LOCALAPPDATA%\IconCache.db` 与 `Microsoft\Windows\Explorer\iconcache_*.db`
+→ 重启 explorer。
+
+## 逐块暂存：补丁只由后端生成（2026-12-02）
+
+客户端不传补丁，只传 hunk 下标和预览指纹。后端每次重新跑 `git diff`，校验指纹后
+用同一份字节拼出「文件头 + 所选 hunk」，交给 `git apply --cached --whitespace=nowarn`。
+这样工作区不动、同文件既有暂存保留，预览过期或 apply 失败时索引也不会变成半成品。
+
+- 全程按**字节**拆 hunk：非 UTF-8 文本（GBK 等）先经 `String::from_utf8_lossy`
+  再写回，会把 U+FFFD 落进补丁，必然对不上。
+- 指纹只用于过期检测，不是安全边界；安全性来自「补丁内容永远由本次 git 输出组装」。
+- `git diff` 是相对索引算的，所以工作区 diff 天然只含未暂存块；同文件 `MM` 状态正常。
+- 不支持：未跟踪、已暂存视图、重命名、二进制（含 NUL 探测）、冲突、子模块、整文件新增/删除。
+- 传目录一律拒绝：`git diff -- <dir>` 会返回多个文件，文件头与所选 hunk 对不上。
+
+## 远程地址：空值与非选项保护（2026-12-02）
+
+`git remote set-url origin ''` **退出码 0**，会把 URL 写成字面量 `origin`；`origin` 已存在时
+`remote add` 同理不会纠正。因此空地址必须在进 git 之前拒绝。
+
+`--end-of-options` 也不能保护以 `-` 开头的 URL（它会被当成选项）。`git_remote_set` 在
+调用前自行拒绝空值、前导 `-`、控制字符与超长地址；只写 origin，不改上游跟踪。
+
+## 外部打开仓库内文件（2026-12-02）
+
+冲突文件用系统默认应用打开时，路径要过两层：`check_repo_path` 挡绝对路径与 `..`，
+`canonicalize` 后必须仍在仓库根内（挡指向仓库外的符号链接），且最终必须是文件。
+失败给「文件已被删除 / 不能打开目录 / 只能打开当前仓库内的文件」这类可操作提示。

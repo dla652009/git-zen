@@ -1,10 +1,12 @@
 # 工作树（worktree）支持（设计）
 
-> 状态：**第一批已实现，其余仍待做**。
-> - 已完成：`git_worktree_list` + 标签栏/顶栏的身份标识（区分主工作树与从属工作树，0.4.0）
-> - 未实现：新建 / 删除 worktree、切换分支被占用时的引导、`worktreeOf` 归属字段的完整使用
+> 状态：**S1–S4 全部实现（2026-12-02）**。
+> - S1/S2（0.4.0）：`git_worktree_list` + 标签栏/顶栏身份标识 + 只读列表 + 切到该目录
+> - S3（2026-12-02）：`git_worktree_add` / `remove` / `prune` + `suggestWorktreePath` + 新建表单与移除确认
+> - S4（2026-12-02）：`branchOwners` 接入分支树标识 + `switchBranch` 前置引导 + `lib/errors.ts` 文案纠偏
 >
-> 任务拆解见 `docs/TASKS.md` 的 M28。
+> 实施与验证记录见 `docs/TASKS.md` 的 M28；仍未做的只有真实桌面冒烟（每个仓库各自
+> commit / stash / push 不串台）。
 
 ## 为什么
 

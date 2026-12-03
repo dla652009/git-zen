@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -59,9 +59,30 @@ fn spawn_reader<R: Read + Send + 'static>(
 /// 关键点：**两个管道必须并发读**。等进程退出再读，输出一旦超过管道缓冲区（约 64KB）
 /// 子进程就会阻塞在写、我们阻塞在读 → 死锁。std 的 `output()` 内部也是这么做的，
 /// 这里只是补上超时。
-fn output_with_timeout(mut cmd: Command, limit: Duration) -> Result<Output, String> {
+fn output_with_timeout(cmd: Command, limit: Duration) -> Result<Output, String> {
+    output_with_timeout_stdin(cmd, limit, None)
+}
+
+/// 同 `output_with_timeout`，但可向子进程 stdin 写入一段字节。
+/// 写入放在独立线程：补丁可能有几 MB，`git apply` 边读边处理时若主线程先写满管道再等输出，
+/// 两边就会互相阻塞。写失败（超时 kill 后管道关闭）直接忽略。
+fn output_with_timeout_stdin(
+    mut cmd: Command,
+    limit: Duration,
+    input: Option<Vec<u8>>,
+) -> Result<Output, String> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if input.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
     let mut child = cmd.spawn().map_err(|e| format!("无法启动 git: {e}"))?;
+    if let Some(data) = input {
+        if let Some(mut si) = child.stdin.take() {
+            std::thread::spawn(move || {
+                let _ = si.write_all(&data);
+            });
+        }
+    }
 
     // 读线程把结果送回主线程，而不是靠 join() 等待。
     // 原因：kill 只杀得掉直接子进程。git 常派生孙进程（git-remote-https / ssh /
@@ -120,7 +141,9 @@ fn output_with_timeout(mut cmd: Command, limit: Duration) -> Result<Output, Stri
     Ok(Output { status, stdout, stderr })
 }
 
-fn run(repo: &str, args: &[&str]) -> Result<String, String> {
+/// 统一的 git 子进程构造：路径不转义、快速失败、Windows 不弹黑框。
+/// 返回 String 的 run 与需要原始字节的 diff/apply 共用同一份环境设置。
+fn git_command(repo: &str, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(repo)
         // 中文等非 ASCII 路径不转成八进制转义，否则展示和回传 pathspec 都会坏
@@ -137,24 +160,54 @@ fn run(repo: &str, args: &[&str]) -> Result<String, String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    cmd
+}
 
+/// 失败时的诊断文本。commit 无内容、merge 冲突这类诊断只写在 stdout，
+/// 只取 stderr 会让前端弹空白错误框。
+fn output_error(out: &Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr);
+    let err = err.trim();
+    if !err.is_empty() {
+        return err.to_string();
+    }
+    let sout = String::from_utf8_lossy(&out.stdout);
+    let sout = sout.trim();
+    if !sout.is_empty() {
+        return sout.to_string();
+    }
+    format!("git 退出码 {}", out.status.code().unwrap_or(-1))
+}
+
+fn run(repo: &str, args: &[&str]) -> Result<String, String> {
     let limit = if is_network(args) { TIMEOUT_NETWORK } else { TIMEOUT_LOCAL };
-    let out = output_with_timeout(cmd, limit)?;
+    let out = output_with_timeout(git_command(repo, args), limit)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        // commit 无内容、merge 冲突这类诊断只写在 stdout，只取 stderr 会让前端弹空白错误框
-        let err = String::from_utf8_lossy(&out.stderr);
-        let err = err.trim();
-        if !err.is_empty() {
-            return Err(err.to_string());
-        }
-        let sout = String::from_utf8_lossy(&out.stdout);
-        let sout = sout.trim();
-        if !sout.is_empty() {
-            return Err(sout.to_string());
-        }
-        Err(format!("git 退出码 {}", out.status.code().unwrap_or(-1)))
+        Err(output_error(&out))
+    }
+}
+
+/// 需要**原始字节**的执行（diff → apply）：UTF-8 lossy 会把非 UTF-8 文本文件
+/// 的 hunk 内容换成 U+FFFD，再喂给 `git apply` 必然对不上。暂存补丁全程走字节。
+fn run_bytes(repo: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let limit = if is_network(args) { TIMEOUT_NETWORK } else { TIMEOUT_LOCAL };
+    let out = output_with_timeout(git_command(repo, args), limit)?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(output_error(&out))
+    }
+}
+
+fn run_bytes_stdin(repo: &str, args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+    let limit = if is_network(args) { TIMEOUT_NETWORK } else { TIMEOUT_LOCAL };
+    let out = output_with_timeout_stdin(git_command(repo, args), limit, Some(input.to_vec()))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(output_error(&out))
     }
 }
 
@@ -472,6 +525,223 @@ pub async fn git_diff(repo: String, paths: Vec<String>, cached: bool) -> Result<
     .await
 }
 
+// ---------- 逐块暂存：工作区 diff → 只把选中的完整 hunk 应用到暂存区 ----------
+
+/// 逐块暂存的预览。`text` 给界面展示，`token` 是这份 diff 的指纹（工作区 + 暂存区共同决定），
+/// 点「暂存此块」时原样带回；后端会重新取 diff 比对，过期就拒绝。
+/// `headers` 是各 hunk 的 `@@ … @@` 原行，界面据此把按钮挂到对应的 hunk 标题上。
+#[derive(Serialize)]
+pub struct HunkPreview {
+    text: String,
+    token: String,
+    stageable: bool,
+    /// 不可按块暂存的原因（stageable=false 时给界面一行说明）
+    reason: String,
+    headers: Vec<String>,
+}
+
+struct Hunk {
+    header: String,
+    bytes: Vec<u8>,
+}
+
+/// pathspec 默认把 `[ ] * ?` 当通配符，而它们在 Windows 文件名里完全合法。
+/// 必须显式按字面匹配，否则 `report[1].txt` 会连带 `report1.txt` 一起进 diff。
+fn literal_pathspec(path: &str) -> String {
+    format!(":(literal){path}")
+}
+
+/// diff 里实际包含几个文件。逐块暂存的补丁头与 hunk 下标都只按单文件设计，
+/// 多文件时不能让用户点「暂存此块」——那会把别的文件一起带进索引。
+fn diff_file_count(diff: &[u8]) -> usize {
+    diff.split_inclusive(|b| *b == b'\n')
+        .filter(|line| line.starts_with(b"diff --git ") || line.starts_with(b"diff --cc "))
+        .count()
+}
+
+/// 文件模式变化没有对应的 hunk，无法单独勾选。拼补丁时去掉 mode 行，
+/// 暂存内容块就不会顺手把未选的模式变化写进索引。
+fn without_mode_change(header: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(header.len());
+    for line in header.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"old mode ") || line.starts_with(b"new mode ") {
+            continue;
+        }
+        out.extend_from_slice(line);
+    }
+    out
+}
+
+/// 把 unified diff 拆成「文件头 + 各个完整 hunk」。按字节处理，不经过 UTF-8 解码——
+/// 非 UTF-8 文本（GBK 等）解成 U+FFFD 后再交给 git apply 必然对不上。
+fn split_hunks(diff: &[u8]) -> (Vec<u8>, Vec<Hunk>) {
+    let mut header = Vec::new();
+    let mut hunks: Vec<Hunk> = Vec::new();
+    for line in diff.split_inclusive(|b| *b == b'\n') {
+        // 未匹配的 `@@` 行（比如未跟踪文件合成预览的「@@ 新文件 @@」）不会走到这里：
+        // 这个命令只用于 `git diff` 的真实 unified 输出
+        if line.starts_with(b"@@ ") {
+            hunks.push(Hunk {
+                header: String::from_utf8_lossy(line).trim_end().to_string(),
+                bytes: line.to_vec(),
+            });
+        } else if let Some(last) = hunks.last_mut() {
+            last.bytes.extend_from_slice(line);
+        } else {
+            header.extend_from_slice(line);
+        }
+    }
+    (header, hunks)
+}
+
+/// 用 FNV-1a 64 + 长度做 diff 指纹。这里只用于「预览是否过期」，
+/// 不是安全边界：补丁内容始终由后端重新生成的 diff 组装，客户端无法注入任意补丁。
+fn diff_token(bytes: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}:{}", bytes.len())
+}
+
+fn file_has_nul(p: &std::path::Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(p) else {
+        return false;
+    };
+    let mut buf = [0u8; 8192];
+    let n = f.read(&mut buf).unwrap_or(0);
+    buf[..n].contains(&0)
+}
+
+fn worktree_preview_impl(repo: &str, path: &str) -> Result<(Vec<u8>, HunkPreview), String> {
+    check_repo_path(path)?;
+    // 文件名里的 []*? 是字面字符，不是 pathspec 通配符
+    let spec = literal_pathspec(path);
+    let diff = run_bytes(
+        repo,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--",
+            &spec,
+        ],
+    )?;
+    let (_, hunks) = split_hunks(&diff);
+    let text = String::from_utf8_lossy(&diff).into_owned();
+
+    // 是否已跟踪 / 是否子模块 / 是否处于未合并多阶段
+    let ls = run(repo, &["ls-files", "--stage", "--", &spec]).unwrap_or_default();
+    let (mut tracked, mut submodule, mut unmerged) = (false, false, false);
+    for line in ls.lines() {
+        let mut it = line.split_whitespace();
+        let Some(mode) = it.next() else { continue };
+        let _ = it.next(); // object hash
+        let stage = it.next().unwrap_or("0");
+        tracked = true;
+        if mode == "160000" {
+            submodule = true;
+        }
+        if stage != "0" {
+            unmerged = true;
+        }
+    }
+
+    let reason = if !tracked {
+        "未跟踪文件请整文件暂存".to_string()
+    } else if diff.is_empty() {
+        "没有未暂存的改动".to_string()
+    } else if unmerged || text.contains("diff --cc ") || text.contains("* Unmerged path") {
+        "合并冲突文件暂不支持逐块暂存".to_string()
+    } else if (std::path::Path::new(repo).join(path).is_dir() && !submodule)
+        || diff_file_count(&diff) != 1
+    {
+        // 传目录或 pathspec 意外匹配多个文件时，补丁头与所选 hunk 对不上，直接拒绝
+        "逐块暂存只支持单个文件".to_string()
+    } else if text.contains("rename from ") || text.contains("copy from ") {
+        "重命名或复制文件暂不支持逐块暂存".to_string()
+    } else if submodule || text.contains("Subproject commit") {
+        "子模块变更暂不支持逐块暂存".to_string()
+    } else if text.contains("Binary files ")
+        || text.contains("GIT binary patch")
+        || file_has_nul(&std::path::Path::new(repo).join(path))
+    {
+        "二进制文件暂不支持逐块暂存".to_string()
+    } else if text.contains("new file mode ") {
+        "新增文件请整文件暂存".to_string()
+    } else if text.contains("deleted file mode ") {
+        "删除文件请整文件暂存".to_string()
+    } else if hunks.is_empty() {
+        "只有文件模式变化，没有可按块暂存的改动".to_string()
+    } else {
+        String::new()
+    };
+
+    let preview = HunkPreview {
+        text,
+        token: diff_token(&diff),
+        stageable: reason.is_empty(),
+        reason,
+        headers: hunks.into_iter().map(|h| h.header).collect(),
+    };
+    Ok((diff, preview))
+}
+
+/// 工作区 diff 预览 + 指纹 + 可暂存的 hunk 标题。已暂存视图、commit 视图不走这里。
+#[tauri::command]
+pub async fn git_worktree_preview(repo: String, path: String) -> Result<HunkPreview, String> {
+    offload(move || worktree_preview_impl(&repo, &path).map(|(_, p)| p)).await
+}
+
+/// 只暂存选中的完整 hunk。`indices` 是 `headers` 的下标，`token` 来自预览。
+///
+/// 安全性：客户端不传补丁，只传「哪几块」。后端重新取 diff、校验 token 与下标，
+/// 用 git 本次生成的字节拼出补丁，再 `git apply --cached`。因此：
+/// - 工作区不动（--cached 只写索引）；
+/// - 同文件已暂存的内容保留（diff 本来就是相对索引算的）；
+/// - 预览过期 / 应用失败时索引不变。
+#[tauri::command]
+pub async fn git_stage_hunks(
+    repo: String,
+    path: String,
+    indices: Vec<u32>,
+    token: String,
+) -> Result<(), String> {
+    offload(move || {
+        let (diff, preview) = worktree_preview_impl(&repo, &path)?;
+        if !preview.stageable {
+            return Err(format!("这个文件不支持逐块暂存：{}", preview.reason));
+        }
+        if token != preview.token {
+            return Err("预览已过期：文件或暂存区已变化，暂存区未改变。请刷新后重试。".into());
+        }
+        let (header, hunks) = split_hunks(&diff);
+        let mut sel: Vec<usize> = indices.iter().map(|&i| i as usize).collect();
+        sel.sort_unstable();
+        sel.dedup();
+        if sel.is_empty() {
+            return Err("没有选择要暂存的块".into());
+        }
+        if sel.iter().any(|&i| i >= hunks.len()) {
+            return Err("预览已过期：块编号超出范围，暂存区未改变。请刷新后重试。".into());
+        }
+        let mut patch = without_mode_change(&header);
+        for i in sel {
+            patch.extend_from_slice(&hunks[i].bytes);
+        }
+        run_bytes_stdin(
+            &repo,
+            &["apply", "--cached", "--whitespace=nowarn"],
+            &patch,
+        )
+        .map(|_| ())
+        .map_err(|e| format!("暂存失败，暂存区未改变：{e}。请刷新预览后重试。"))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn git_fetch(repo: String) -> Result<(), String> {
     offload(move || run(&repo, &["fetch", "--all"]).map(|_| ())).await
@@ -505,10 +775,9 @@ const MAX_PREVIEW: u64 = 1024 * 1024;
 
 /// 只读文件前 MAX_PREVIEW 字节；调用方据此预览。
 fn read_preview(p: &std::path::Path) -> Result<Vec<u8>, String> {
-    let mut f = std::fs::File::open(p).map_err(|e| format!("读取文件失败: {e}"))?;
+    let f = std::fs::File::open(p).map_err(|e| format!("读取文件失败: {e}"))?;
     let mut bytes = Vec::new();
-    f.by_ref()
-        .take(MAX_PREVIEW)
+    f.take(MAX_PREVIEW)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("读取文件失败: {e}"))?;
     Ok(bytes)
@@ -801,6 +1070,87 @@ pub async fn git_remote_url(repo: String) -> Result<String, String> {
     .await
 }
 
+/// 添加 origin 或修改它的地址。只写 git 配置，不联网、不碰上游跟踪设置。
+/// 空地址与以 `-` 开头的地址在进 git 之前就拒绝 —— 实测 `git remote set-url origin ''`
+/// 会把 URL 写成字面量 `origin`，而 `-` 开头会被当成选项（即使带 --end-of-options）。
+#[tauri::command]
+pub async fn git_remote_set(repo: String, url: String) -> Result<(), String> {
+    offload(move || {
+        let u = url.trim();
+        if u.is_empty() {
+            return Err("远程地址不能为空".into());
+        }
+        if u.starts_with('-') {
+            return Err("远程地址不能以 - 开头".into());
+        }
+        if u.chars().any(char::is_control) {
+            return Err("远程地址不能包含换行或控制字符".into());
+        }
+        if u.chars().count() > 4096 {
+            return Err("远程地址过长".into());
+        }
+        let has_origin = run(&repo, &["remote", "get-url", "origin"]).is_ok();
+        if has_origin {
+            return run(&repo, &["remote", "set-url", "--end-of-options", "origin", u]).map(|_| ());
+        }
+        match run(&repo, &["remote", "add", "--end-of-options", "origin", u]) {
+            Ok(_) => Ok(()),
+            // 读与写之间别处刚建了 origin：退回到 set-url，而不是让用户看到 already exists
+            Err(e) if e.contains("already exists") => {
+                run(&repo, &["remote", "set-url", "--end-of-options", "origin", u]).map(|_| ())
+            }
+            Err(e) => Err(e),
+        }
+    })
+    .await
+}
+
+/// 解析「用默认应用打开」的目标：必须是仓库内、确实存在的普通文件。
+/// 单独抽出来是为了能脱离 AppHandle 做单测。
+fn resolve_open_target(repo: &str, path: &str) -> Result<std::path::PathBuf, String> {
+    check_repo_path(path)?;
+    let abs = std::path::Path::new(repo).join(path);
+    let meta = std::fs::symlink_metadata(&abs)
+        .map_err(|_| format!("文件「{path}」不存在：可能已被删除。请先在工作区里恢复或创建它"))?;
+    if meta.is_dir() {
+        return Err("只能打开文件，不能打开目录".into());
+    }
+    let root = std::fs::canonicalize(repo).map_err(|e| format!("无法定位当前仓库目录：{e}"))?;
+    let target = std::fs::canonicalize(&abs).map_err(|e| format!("无法定位文件「{path}」：{e}"))?;
+    if !target.starts_with(&root) {
+        return Err("只能打开当前仓库内的文件".into());
+    }
+    if !target.is_file() {
+        return Err("只能打开文件，不能打开目录".into());
+    }
+    Ok(target)
+}
+
+/// 用系统默认关联应用打开仓库内的文件（冲突文件等）。
+///
+/// 路径校验做了两层：`check_repo_path` 挡 `..` / 绝对路径，canonicalize 再挡
+/// 「仓库内的符号链接指向仓库外」。文件不存在时给出可操作的方向，而不是把
+/// 平台原生的 “No such file” 直接抛给用户。
+#[tauri::command]
+pub async fn git_open_path(
+    app: tauri::AppHandle,
+    repo: String,
+    path: String,
+) -> Result<(), String> {
+    offload(move || {
+        let target = resolve_open_target(&repo, &path)?;
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_path(target.to_string_lossy().into_owned(), None::<&str>)
+            .map_err(|e| {
+                format!(
+                    "无法用系统默认应用打开「{path}」：{e}。请先为该类型设置默认应用，或在编辑器里手动打开"
+                )
+            })
+    })
+    .await
+}
+
 // ---------- actions ----------
 
 #[tauri::command]
@@ -886,12 +1236,28 @@ pub async fn git_pull(repo: String) -> Result<(), String> {
     offload(move || run(&repo, &["pull", "--no-edit"]).map(|_| ())).await
 }
 
+/// 拒绝以 `refs/` 开头的完整引用名。
+///
+/// `git checkout refs/heads/feat/x` 不会切到分支，而是把 HEAD 弄成**游离状态**
+/// （直接指向那个提交）。更麻烦的是之后 `git branch --format=%(refname:short)`
+/// 会把它显示成 `heads/feat/x` —— 分支树里凭空多一层嵌套，用户会以为分支坏了。
+/// 这类名字只可能来自脚本或手滑粘贴，界面上永远给的是短名。
+fn reject_full_ref(what: &str, s: &str) -> Result<(), String> {
+    if s.starts_with("refs/") {
+        return Err(format!(
+            "{what}「{s}」是完整引用名，直接检出会让仓库进入游离 HEAD 状态。请改用短名（去掉 refs/heads/ 前缀）"
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn git_checkout(repo: String, name: String) -> Result<(), String> {
     offload(move || {
         // checkout 支持 --end-of-options：-f 之类会被当成分支名而不是选项（实测 2.47）
         let name = name.trim();
         check_positional("分支名", name)?;
+        reject_full_ref("分支名", name)?;
         run(&repo, &["checkout", "--end-of-options", name]).map(|_| ())
     })
     .await
@@ -2412,7 +2778,7 @@ pub async fn git_op_state(repo: String) -> Result<OpState, String> {
 // ---------- 工作树（worktree）：只读 ----------
 //
 // 第一期只读：不建目录、不删目录、不动分支。前端拿到列表后只做展示与「切到该目录」，
-// 所以这里只有 list 一个 command；add / remove / prune 见 docs/DESIGN-WORKTREE.md 的 S3。
+// 所以这里只有 list 一个 command；add / remove / prune 见 docs/design/DESIGN-WORKTREE.md 的 S3。
 
 #[derive(Serialize)]
 pub struct WorktreeEntry {
@@ -2541,6 +2907,178 @@ pub async fn git_worktree_list(repo: String) -> Result<Vec<WorktreeEntry>, Strin
         Ok(entries)
     })
     .await
+}
+
+/// 路径比较：Windows 不区分大小写，git 输出的分隔符也不一定是哪种。
+/// 只用于「用户传来的路径是不是已知工作树」这类判断，不做真实路径解析。
+fn same_path_ci(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> String {
+        s.replace('\\', "/").trim_end_matches('/').to_lowercase()
+    }
+    norm(a) == norm(b)
+}
+
+/// 校验工作树的目标目录。
+///
+/// **不能复用 `check_repo_path`** —— 那个要求「仓库内的相对路径」，正好是这里的反面：
+/// 工作树可以落在仓库外、必须是绝对路径。
+fn check_worktree_target(p: &str) -> Result<(), String> {
+    if p.trim().is_empty() {
+        return Err("工作树目录不能为空".into());
+    }
+    if p.chars().any(char::is_control) {
+        return Err("非法目录：不能包含控制字符".into());
+    }
+    let path = std::path::Path::new(p);
+    if !path.is_absolute() {
+        return Err("工作树目录必须是绝对路径".into());
+    }
+    if path.exists() {
+        if !path.is_dir() {
+            return Err("这个路径已经存在，而且不是目录".into());
+        }
+        // git 只接受空目录；非空的提前拦住，能给出比 git 更清楚的话
+        let mut it = std::fs::read_dir(path).map_err(|_| "目标目录无法访问".to_string())?;
+        if it.next().is_some() {
+            return Err("目标目录已存在且非空：换一个目录名，或者先清空它".into());
+        }
+        return Ok(());
+    }
+    // 目录还不存在：git 会自己建最后一级，但上级必须已经存在
+    let parent = path
+        .parent()
+        .filter(|x| !x.as_os_str().is_empty())
+        .ok_or_else(|| "工作树目录不能是盘符根目录".to_string())?;
+    if !parent.is_dir() {
+        return Err(format!("上级目录不存在：{}", parent.display()));
+    }
+    Ok(())
+}
+
+/// 新建工作树。
+///
+/// 参数互斥（`create` / `detach` / `branch`）全部在进 git 之前校验 —— 让 git 报错的
+/// 话用户看到的是一串英文，而且**已经产生了副作用**。
+#[tauri::command]
+pub async fn git_worktree_add(
+    repo: String,
+    path: String,
+    branch: String,
+    create: bool,
+    base: String,
+    detach: bool,
+) -> Result<(), String> {
+    offload(move || {
+        let branch = branch.trim().to_string();
+        let base = base.trim().to_string();
+
+        if create && detach {
+            return Err("「新建分支」和「不检出分支」不能同时选".into());
+        }
+        if detach && !branch.is_empty() {
+            return Err("选了「不检出分支」就不该再指定分支名".into());
+        }
+        if create && branch.is_empty() {
+            return Err("新建分支需要填写分支名".into());
+        }
+        if !branch.is_empty() {
+            check_positional("分支名", &branch)?;
+        }
+        if !base.is_empty() {
+            check_positional("起点", &base)?;
+        }
+        check_worktree_target(&path)?;
+
+        let mut args: Vec<String> = vec!["worktree".into(), "add".into()];
+        let creating = create && !branch.is_empty();
+        if detach {
+            args.push("--detach".into());
+            args.push(path.clone());
+            if !base.is_empty() {
+                args.push(base.clone());
+            }
+        } else if creating {
+            // 孤儿分支自愈：`add -b <新分支> <已存在目录>` 会**先建分支再失败**，
+            // 报错后分支就留在列表里了，用户看到一条来路不明的分支。
+            // 先自己判存在性，不给 git 制造残留的机会。
+            if run(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}" )]).is_ok() {
+                return Err(format!("分支 {branch} 已经存在：换个名字，或者直接检出它"));
+            }
+            args.push("-b".into());
+            args.push(branch.clone());
+            args.push(path.clone());
+            if !base.is_empty() {
+                args.push(base.clone());
+            }
+        } else {
+            args.push(path.clone());
+            if !branch.is_empty() {
+                args.push(branch.clone());
+            }
+        }
+
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        match run(&repo, &refs) {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                // 兜底回收：万一分支已经建好了才失败（磁盘写满之类）。
+                // 用 -d 而不是 -D：实测 git 2.4x 在起点无效时**不会**先建分支，
+                // 这条路径本来就极少走到；真走到时如果那个分支上恰好有别处的提交，
+                // -d 会拒绝删除（合并不进去），比 -D 强删安全。
+                if creating {
+                    let _ = run(&repo, &["branch", "-d", &branch]);
+                }
+                Err(e)
+            }
+        }
+    })
+    .await
+}
+
+/// 移除工作树。
+///
+/// 先确认 path 确实是注册过的工作树 —— 否则这个命令就成了「传任意路径给 git」的入口。
+#[tauri::command]
+pub async fn git_worktree_remove(repo: String, path: String, force: bool) -> Result<(), String> {
+    offload(move || {
+        let out = run(&repo, &["worktree", "list", "--porcelain"])?;
+        let entries = parse_worktree_list(&out);
+        let target = entries
+            .iter()
+            .find(|e| same_path_ci(&e.path, &path))
+            .ok_or_else(|| "这个目录不是已知的工作树".to_string())?;
+
+        if target.is_main {
+            return Err("这是主工作目录，不能移除 —— 它就是这个仓库本身".into());
+        }
+        // 删自己：Windows 上表现为 Permission denied，用户完全看不懂
+        let self_top = run(&repo, &["rev-parse", "--show-toplevel"]).unwrap_or_default();
+        if same_path_ci(self_top.trim(), &path) {
+            return Err("这是你当前正在浏览的目录，不能移除：先切到别的工作树".into());
+        }
+        if target.locked {
+            let why = if target.lock_reason.is_empty() {
+                String::new()
+            } else {
+                format!("（原因：{}）", target.lock_reason)
+            };
+            return Err(format!("这个工作树被锁定了{why}，先解锁再移除"));
+        }
+
+        let mut args = vec!["worktree", "remove"];
+        if force {
+            args.push("--force");
+        }
+        args.push(&path);
+        run(&repo, &args).map(|_| ())
+    })
+    .await
+}
+
+/// 清理记录：目录已经被外部删掉时，去掉 `.git/worktrees` 里的残留。
+#[tauri::command]
+pub async fn git_worktree_prune(repo: String) -> Result<(), String> {
+    offload(move || run(&repo, &["worktree", "prune"]).map(|_| ())).await
 }
 
 /// 继续完成 merge / cherry-pick / revert。
@@ -2735,6 +3273,48 @@ prunable gitdir file points to non-existent location
         assert_eq!(e[0].lock_reason, "");
     }
 
+    #[test]
+    fn worktree_target_validation_rejects_non_absolute_and_control_chars() {
+        for bad in ["", "   ", "relative/dir", "a\nb"] {
+            assert!(check_worktree_target(bad).is_err(), "{bad:?} 应被拒绝");
+        }
+    }
+
+    #[test]
+    fn worktree_target_accepts_absent_dir_under_existing_parent() {
+        // 目标不存在、上级存在 → 合法（git 会自己建最后一级）
+        let base = std::env::temp_dir().join(format!("gz-wt-target-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("not-yet-created");
+        let s = target.to_string_lossy().to_string();
+        assert!(check_worktree_target(&s).is_ok(), "{s} 应被接受");
+        // 上级也不存在 → 拒绝，并指名缺哪一级
+        let deep = base.join("nope").join("deeper");
+        assert!(check_worktree_target(&deep.to_string_lossy()).is_err());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn worktree_target_rejects_non_empty_dir_but_allows_empty() {
+        let dir = std::env::temp_dir().join(format!("gz-wt-nonempty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = dir.to_string_lossy().to_string();
+        // 空目录合法
+        assert!(check_worktree_target(&s).is_ok(), "空目录应被接受");
+        // 放一个文件进去 → 拒绝（git 只接受空目录，提前拦住给出更清楚的话）
+        std::fs::write(dir.join("x.txt"), b"x").unwrap();
+        let err = check_worktree_target(&s).unwrap_err();
+        assert!(err.contains("非空"), "实际错误：{err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn same_path_ci_ignores_separator_and_case() {
+        assert!(same_path_ci("C:/Work/Main", "c:\\work\\main"));
+        assert!(same_path_ci("C:/work/main/", "C:/work/main"));
+        assert!(!same_path_ci("C:/work/main", "C:/work/main-fix"));
+    }
+
     // ---------- 纯函数 ----------
 
     #[test]
@@ -2796,6 +3376,18 @@ prunable gitdir file points to non-existent location
         }
         for ok in ["feature/x", "中文分支", "release-1.0"] {
             assert!(check_positional("分支名", ok).is_ok(), "不应拒绝: {ok:?}");
+        }
+    }
+
+    #[test]
+    fn reject_full_ref_blocks_literal_refs() {
+        // 完整引用名 checkout 会让 HEAD 游离，且短名会变成 heads/xxx
+        for bad in ["refs/heads/feature/0.1", "refs/remotes/origin/main", "refs/tags/v1"] {
+            assert!(reject_full_ref("分支名", bad).is_err(), "应当拒绝: {bad:?}");
+        }
+        // 短名必须放行（含看起来像路径的、含点号的）
+        for ok in ["feature/0.1", "origin/main", "release-1.0", "main"] {
+            assert!(reject_full_ref("分支名", ok).is_ok(), "不应拒绝: {ok:?}");
         }
     }
 
@@ -3223,6 +3815,498 @@ prunable gitdir file points to non-existent location
         );
         let st = porcelain(&repo);
         assert!(!st.contains("DU"), "冲突状态应被清除，实际: {st:?}");
+    }
+
+    // ---------- 逐块暂存 ----------
+
+    fn preview(repo: &TempRepo, path: &str) -> Result<HunkPreview, String> {
+        tauri::async_runtime::block_on(git_worktree_preview(
+            repo.path().to_string(),
+            path.to_string(),
+        ))
+    }
+
+    fn stage_hunks(
+        repo: &TempRepo,
+        path: &str,
+        indices: &[u32],
+        token: &str,
+    ) -> Result<(), String> {
+        tauri::async_runtime::block_on(git_stage_hunks(
+            repo.path().to_string(),
+            path.to_string(),
+            indices.to_vec(),
+            token.to_string(),
+        ))
+    }
+
+    fn cached_diff(repo: &TempRepo, path: &str) -> String {
+        run(
+            repo.path(),
+            &["diff", "--cached", "--", &literal_pathspec(path)],
+        )
+        .unwrap()
+    }
+
+    fn worktree_diff(repo: &TempRepo, path: &str) -> String {
+        run(repo.path(), &["diff", "--", &literal_pathspec(path)]).unwrap()
+    }
+
+    fn numbered_lines(n: usize) -> String {
+        (1..=n).map(|i| format!("L{i}\n")).collect()
+    }
+
+    #[test]
+    fn split_hunks_keeps_header_and_full_bytes() {
+        let diff = b"diff --git a/f.txt b/f.txt\nindex 1..2 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n@@ -10,2 +10,2 @@\n x\n-y\n+Y\n";
+        let (header, hunks) = split_hunks(diff);
+        assert_eq!(
+            header,
+            b"diff --git a/f.txt b/f.txt\nindex 1..2 100644\n--- a/f.txt\n+++ b/f.txt\n".to_vec()
+        );
+        assert_eq!(hunks.len(), 2);
+        assert_eq!(hunks[0].header, "@@ -1,3 +1,3 @@");
+        assert!(hunks[0].bytes.ends_with(b" c\n"), "第一块应包含完整上下文");
+        assert_eq!(hunks[1].header, "@@ -10,2 +10,2 @@");
+        assert!(hunks[1].bytes.ends_with(b"+Y\n"));
+        // 空 diff 不产生块
+        assert!(split_hunks(b"").1.is_empty());
+    }
+
+    /// 两个可选 hunk：只暂存第一块，工作区保持两处改动，第二次再暂存剩下的那块。
+    #[test]
+    fn stage_hunks_only_selected_block_and_repeat() {
+        let repo = TempRepo::new("hunks");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40).replace("L3\n", "L3X\n").replace("L30\n", "L30X\n"),
+        );
+
+        let p = preview(&repo, "f.txt").expect("预览应成功");
+        assert!(p.stageable, "普通文本文件应可逐块暂存: {}", p.reason);
+        assert_eq!(p.headers.len(), 2, "两处相隔较远应产生两个 hunk");
+
+        stage_hunks(&repo, "f.txt", &[0], &p.token).expect("暂存第一块应成功");
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L3X"), "第一块应进入暂存区: {cached}");
+        assert!(!cached.contains("+L30X"), "未选的第二块不能进暂存区: {cached}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(wt.contains("+L30X") && !wt.contains("+L3X"), "工作区应只剩未选块: {wt}");
+        let body = read_file(&repo, "f.txt").unwrap();
+        assert!(body.contains("L3X") && body.contains("L30X"), "工作区文件内容不能被改写");
+        assert!(porcelain(&repo).starts_with("MM"), "同文件应同时有暂存与未暂存改动");
+
+        // 用刷新后的预览暂存剩余块
+        let p2 = preview(&repo, "f.txt").expect("第二次预览应成功");
+        assert_eq!(p2.headers.len(), 1);
+        stage_hunks(&repo, "f.txt", &[0], &p2.token).expect("暂存剩余块应成功");
+        let cached2 = cached_diff(&repo, "f.txt");
+        assert!(cached2.contains("+L3X") && cached2.contains("+L30X"));
+        assert_eq!(worktree_diff(&repo, "f.txt").trim(), "", "全部暂存后工作区 diff 应为空");
+        assert_eq!(read_file(&repo, "f.txt").unwrap(), numbered_lines(40).replace("L3\n", "L3X\n").replace("L30\n", "L30X\n"));
+    }
+
+    /// 同文件已有暂存内容时必须保留：git diff 是相对索引算的，apply --cached 只叠所选块。
+    #[test]
+    fn stage_hunks_preserves_existing_index_changes() {
+        let repo = TempRepo::new("hunksidx");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+
+        write_file(&repo, "f.txt", &numbered_lines(40).replace("L10\n", "L10S\n"));
+        run(repo.path(), &["add", "f.txt"]).unwrap(); // 先暂存 L10
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40)
+                .replace("L3\n", "L3X\n")
+                .replace("L10\n", "L10S\n")
+                .replace("L30\n", "L30X\n"),
+        );
+
+        let p = preview(&repo, "f.txt").expect("预览应成功");
+        assert_eq!(p.headers.len(), 2, "工作区相对索引应有两个块");
+        stage_hunks(&repo, "f.txt", &[0], &p.token).expect("暂存应成功");
+
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L3X"), "新选块应进暂存区: {cached}");
+        assert!(cached.contains("+L10S"), "原有暂存内容不能被冲掉: {cached}");
+        assert!(!cached.contains("+L30X"), "未选块不能进暂存区: {cached}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(wt.contains("+L30X") && !wt.contains("+L3X") && !wt.contains("+L10S"), "工作区应只剩未选块: {wt}");
+    }
+
+    /// 预览过期（工作区或索引变了）必须拒绝，且索引保持原样。
+    #[test]
+    fn stage_hunks_rejects_stale_preview_without_touching_index() {
+        let repo = TempRepo::new("hunksstale");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(&repo, "f.txt", &numbered_lines(40).replace("L3\n", "L3X\n"));
+        let p = preview(&repo, "f.txt").expect("预览应成功");
+
+        // 预览之后又改了同一个文件：旧 token 必须失效
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40).replace("L3\n", "L3X\n").replace("L30\n", "L30X\n"),
+        );
+        let err = stage_hunks(&repo, "f.txt", &[0], &p.token).unwrap_err();
+        assert!(err.contains("预览已过期"), "应提示预览过期，实际: {err}");
+        assert_eq!(cached_diff(&repo, "f.txt").trim(), "", "过期时索引不能改变");
+    }
+
+    /// 写入失败（index.lock 被占用）不能让索引变成半成品。
+    #[test]
+    fn stage_hunks_write_failure_leaves_index_unchanged() {
+        let repo = TempRepo::new("hunksfail");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(&repo, "f.txt", &numbered_lines(40).replace("L3\n", "L3X\n"));
+        let p = preview(&repo, "f.txt").expect("预览应成功");
+
+        let lock = repo.0.join(".git").join("index.lock");
+        std::fs::write(&lock, b"").unwrap();
+        let err = stage_hunks(&repo, "f.txt", &[0], &p.token).expect_err("index 被锁时应失败");
+        std::fs::remove_file(&lock).unwrap();
+
+        assert!(err.contains("暂存失败"), "应给出暂存失败的上下文，实际: {err}");
+        assert_eq!(cached_diff(&repo, "f.txt").trim(), "", "失败时索引必须保持原样");
+    }
+
+    /// CRLF：工作区是 CRLF、索引是 LF 时，补丁按字节原样来回，不能把文件写坏或暂存错行。
+    #[test]
+    fn stage_hunks_handles_crlf_worktree() {
+        let repo = TempRepo::new("hunkscrlf");
+        run(repo.path(), &["config", "core.autocrlf", "true"]).unwrap();
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        std::fs::remove_file(repo.0.join("f.txt")).unwrap();
+        run(repo.path(), &["checkout", "--", "f.txt"]).unwrap();
+        let crlf = std::fs::read_to_string(repo.0.join("f.txt")).unwrap();
+        assert!(crlf.contains("\r\n"), "checkout 后工作区应为 CRLF，实际: {crlf:?}");
+
+        let edited = crlf.replace("L3\r\n", "L3X\r\n").replace("L30\r\n", "L30X\r\n");
+        std::fs::write(repo.0.join("f.txt"), &edited).unwrap();
+
+        let p = preview(&repo, "f.txt").expect("预览应成功");
+        assert!(p.stageable, "CRLF 文本仍应可逐块暂存: {}", p.reason);
+        assert_eq!(p.headers.len(), 2);
+        stage_hunks(&repo, "f.txt", &[0], &p.token).expect("暂存应成功");
+
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L3X") && !cached.contains("+L30X"), "只应暂存所选块: {cached}");
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("f.txt")).unwrap(),
+            edited,
+            "工作区文件必须原样保留"
+        );
+    }
+
+    /// 路径含中文、空格、子目录时，补丁头与 pathspec 都要能对上。
+    #[test]
+    fn stage_hunks_handles_chinese_path_with_spaces() {
+        let repo = TempRepo::new("hunkspath");
+        let path = "目录/文件 名.txt";
+        commit_files(&repo, &[(path, &numbered_lines(40))], "init");
+        write_file(
+            &repo,
+            path,
+            &numbered_lines(40).replace("L3\n", "L3X\n").replace("L30\n", "L30X\n"),
+        );
+
+        let p = preview(&repo, path).expect("预览应成功");
+        stage_hunks(&repo, path, &[1], &p.token).expect("暂存第二块应成功");
+        let cached = cached_diff(&repo, path);
+        assert!(cached.contains("+L30X") && !cached.contains("+L3X"), "路径含空格/中文时也要只暂存所选块: {cached}");
+    }
+
+    /// 文件名里的 `[]` 在 pathspec 中是通配符：只改 report[1].txt 时不能把 report1.txt
+    /// 一起带进 diff / 索引。前端只能看到单文件预览，后端必须保证真的是单文件。
+    #[test]
+    fn stage_hunks_treats_bracket_paths_literally() {
+        let repo = TempRepo::new("hunksglob");
+        let other: String = (1..=40).map(|i| format!("R{i}\n")).collect();
+        commit_files(
+            &repo,
+            &[
+                ("report[1].txt", &numbered_lines(40)),
+                ("report1.txt", &other),
+            ],
+            "init",
+        );
+        write_file(
+            &repo,
+            "report[1].txt",
+            &numbered_lines(40).replace("L3\n", "L3X\n").replace("L30\n", "L30X\n"),
+        );
+        write_file(&repo, "report1.txt", &other.replace("R3\n", "R3X\n"));
+
+        let p = preview(&repo, "report[1].txt").expect("预览应成功");
+        assert!(p.stageable, "普通文本应可逐块暂存: {}", p.reason);
+        assert_eq!(p.headers.len(), 2, "只应看到所选文件的两个 hunk");
+        assert_eq!(
+            p.text.matches("diff --git ").count(),
+            1,
+            "通配符不能把 report1.txt 带进预览: {}",
+            p.text
+        );
+
+        stage_hunks(&repo, "report[1].txt", &[0], &p.token).expect("暂存应成功");
+        let cached = cached_diff(&repo, "report[1].txt");
+        assert!(cached.contains("+L3X") && !cached.contains("+L30X"), "{cached}");
+        let names = run(repo.path(), &["diff", "--cached", "--name-only"]).unwrap();
+        assert_eq!(names.trim(), "report[1].txt", "只能暂存所选文件");
+        let other_wt = worktree_diff(&repo, "report1.txt");
+        assert!(other_wt.contains("+R3X"), "未选文件必须保持未暂存: {other_wt}");
+    }
+
+    /// 文件模式变化没有独立的 hunk：暂存内容块时不能把 mode change 一起写进索引。
+    #[test]
+    fn stage_hunks_does_not_stage_mode_change() {
+        let repo = TempRepo::new("hunksmode");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        // 让索引是 755、工作区是 644，工作区 diff 就会混出 old/new mode 两行
+        run(repo.path(), &["config", "core.filemode", "true"]).unwrap();
+        run(repo.path(), &["update-index", "--chmod=+x", "f.txt"]).unwrap();
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40).replace("L3\n", "L3X\n").replace("L30\n", "L30X\n"),
+        );
+
+        let p = preview(&repo, "f.txt").expect("预览应成功");
+        assert!(p.stageable, "模式变化叠加内容变化仍应可逐块暂存: {}", p.reason);
+        assert_eq!(p.headers.len(), 2);
+        assert!(p.text.contains("old mode 100755") && p.text.contains("new mode 100644"));
+
+        stage_hunks(&repo, "f.txt", &[0], &p.token).expect("暂存应成功");
+        let staged = run(repo.path(), &["ls-files", "--stage", "--", "f.txt"]).unwrap();
+        assert!(staged.starts_with("100755 "), "未选的模式变化不能进索引: {staged}");
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L3X") && !cached.contains("+L30X"), "{cached}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(
+            wt.contains("old mode 100755") && wt.contains("new mode 100644"),
+            "模式变化应留在工作区: {wt}"
+        );
+    }
+
+    /// 不支持的形态不给按钮：未跟踪、二进制、冲突都在预览里明确说明。
+    #[test]
+    fn preview_refuses_unsupported_diffs() {
+        let repo = TempRepo::new("hunksgate");
+        commit_files(&repo, &[("bin.dat", "\0old"), ("c.txt", "base")], "init");
+
+        // 目录（或子模块）不能当单文件传进来：多个文件的 diff 与所选 hunk 对不上
+        commit_files(&repo, &[("d/a.txt", "a"), ("d/b.txt", "b")], "dir");
+        write_file(&repo, "d/a.txt", "a2");
+        write_file(&repo, "d/b.txt", "b2");
+        let p = preview(&repo, "d").unwrap();
+        assert!(!p.stageable && p.reason.contains("单个文件"), "{:?}", p.reason);
+
+        // 未跟踪
+        write_file(&repo, "loose.txt", "u\n");
+        let p = preview(&repo, "loose.txt").unwrap();
+        assert!(!p.stageable && p.reason.contains("未跟踪"), "{:?}", p.reason);
+
+        // 二进制
+        std::fs::write(repo.0.join("bin.dat"), b"\0new").unwrap();
+        let p = preview(&repo, "bin.dat").unwrap();
+        assert!(!p.stageable && p.reason.contains("二进制"), "{:?}", p.reason);
+
+        // 合并冲突
+        let base = branch_name(&repo);
+        run(repo.path(), &["checkout", "-q", "-b", "side"]).unwrap();
+        commit_files(&repo, &[("c.txt", "side")], "side");
+        run(repo.path(), &["checkout", "-q", &base]).unwrap();
+        commit_files(&repo, &[("c.txt", "base2")], "base2");
+        run(repo.path(), &["merge", "--no-edit", "side"]).expect_err("应当冲突");
+        let p = preview(&repo, "c.txt").unwrap();
+        assert!(!p.stageable && p.reason.contains("冲突"), "{:?}", p.reason);
+        let err = stage_hunks(&repo, "c.txt", &[0], &p.token).unwrap_err();
+        assert!(err.contains("不支持逐块暂存"), "{err}");
+    }
+
+    // ---------- 远程地址 ----------
+
+    #[test]
+    fn remote_set_adds_then_updates_origin() {
+        let repo = TempRepo::new("remoteset");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+
+        tauri::async_runtime::block_on(git_remote_set(
+            repo.path().to_string(),
+            "https://example.com/u/r.git".into(),
+        ))
+        .expect("没有 origin 时应添加");
+        let got = run(repo.path(), &["remote", "get-url", "origin"]).unwrap();
+        assert_eq!(got.trim(), "https://example.com/u/r.git");
+
+        tauri::async_runtime::block_on(git_remote_set(
+            repo.path().to_string(),
+            "git@example.com:u/r.git".into(),
+        ))
+        .expect("已有 origin 时应修改");
+        let got = run(repo.path(), &["remote", "get-url", "origin"]).unwrap();
+        assert_eq!(got.trim(), "git@example.com:u/r.git");
+    }
+
+    #[test]
+    fn remote_set_keeps_existing_upstream() {
+        let repo = TempRepo::new("remoteup");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        let branch = branch_name(&repo);
+        let bare = std::env::temp_dir().join(format!("gz-test-bare-{}.git", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        run(repo.path(), &["init", "--bare", bare.to_str().unwrap()]).unwrap();
+        run(
+            repo.path(),
+            &["remote", "add", "origin", bare.to_str().unwrap()],
+        )
+        .unwrap();
+        run(repo.path(), &["push", "-u", "origin", &branch]).unwrap();
+
+        let upstream_before = run(
+            repo.path(),
+            &["config", "--get", &format!("branch.{branch}.remote")],
+        )
+        .unwrap();
+        assert_eq!(upstream_before.trim(), "origin");
+
+        tauri::async_runtime::block_on(git_remote_set(
+            repo.path().to_string(),
+            "https://example.com/new.git".into(),
+        ))
+        .expect("修改地址应成功");
+
+        let url = run(repo.path(), &["remote", "get-url", "origin"]).unwrap();
+        assert_eq!(url.trim(), "https://example.com/new.git");
+        let upstream_after = run(
+            repo.path(),
+            &["config", "--get", &format!("branch.{branch}.remote")],
+        )
+        .unwrap();
+        assert_eq!(upstream_after, upstream_before, "改地址不能动上游跟踪配置");
+        let merge = run(
+            repo.path(),
+            &["config", "--get", &format!("branch.{branch}.merge")],
+        )
+        .unwrap();
+        assert_eq!(merge.trim(), format!("refs/heads/{branch}"));
+
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    /// 首次推送：没有上游时后端自动 `push -u origin`，并建立跟踪。
+    #[test]
+    fn push_first_time_creates_upstream_on_origin() {
+        let repo = TempRepo::new("pushfirst");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        let branch = branch_name(&repo);
+        let bare = std::env::temp_dir().join(format!("gz-test-pushfirst-{}.git", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        run(repo.path(), &["init", "--bare", bare.to_str().unwrap()]).unwrap();
+        run(
+            repo.path(),
+            &["remote", "add", "origin", bare.to_str().unwrap()],
+        )
+        .unwrap();
+
+        tauri::async_runtime::block_on(git_push(repo.path().to_string(), branch.clone()))
+            .expect("首次推送应成功");
+
+        let upstream = run(
+            repo.path(),
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+        )
+        .unwrap();
+        assert_eq!(upstream.trim(), format!("origin/{branch}"));
+        let remote_head = run(bare.to_str().unwrap(), &["rev-parse", &format!("refs/heads/{branch}")]).unwrap();
+        let local_head = run(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(remote_head.trim(), local_head.trim(), "裸仓库应收到这次推送");
+
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    /// 只有非 origin 远程、但分支已有有效上游时，原生 `git push` 可以直接路由，
+    /// 不能因为「没有 origin」就在前端拦去配置 origin。
+    #[test]
+    fn push_uses_non_origin_upstream_without_origin() {
+        let repo = TempRepo::new("pushupstream");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        let branch = branch_name(&repo);
+        let bare = std::env::temp_dir().join(format!("gz-test-pushup-{}.git", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        run(repo.path(), &["init", "--bare", bare.to_str().unwrap()]).unwrap();
+        run(
+            repo.path(),
+            &["remote", "add", "upstream", bare.to_str().unwrap()],
+        )
+        .unwrap();
+        run(repo.path(), &["push", "-u", "upstream", &branch]).unwrap();
+        assert!(
+            run(repo.path(), &["remote", "get-url", "origin"]).is_err(),
+            "这个场景刻意不配置 origin"
+        );
+
+        commit_files(&repo, &[("a.txt", "b")], "next");
+        tauri::async_runtime::block_on(git_push(repo.path().to_string(), branch.clone()))
+            .expect("有非 origin 上游时应直接推送成功");
+
+        let remote_head = run(bare.to_str().unwrap(), &["rev-parse", &format!("refs/heads/{branch}")]).unwrap();
+        let local_head = run(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(remote_head.trim(), local_head.trim(), "新提交应推到 upstream");
+        let remote_name = run(
+            repo.path(),
+            &["config", "--get", &format!("branch.{branch}.remote")],
+        )
+        .unwrap();
+        assert_eq!(remote_name.trim(), "upstream", "上游不能被改写成 origin");
+
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    #[test]
+    fn remote_set_rejects_empty_and_option_like_urls() {
+        let repo = TempRepo::new("remotebad");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+
+        let err = tauri::async_runtime::block_on(git_remote_set(
+            repo.path().to_string(),
+            "   ".into(),
+        ))
+        .unwrap_err();
+        assert!(err.contains("不能为空"), "{err}");
+
+        let err = tauri::async_runtime::block_on(git_remote_set(
+            repo.path().to_string(),
+            "--upload-pack=evil".into(),
+        ))
+        .unwrap_err();
+        assert!(err.contains("不能以 - 开头"), "{err}");
+
+        // 失败的两个都没有创建 origin
+        assert!(run(repo.path(), &["remote", "get-url", "origin"]).is_err());
+    }
+
+    // ---------- 打开仓库内文件 ----------
+
+    #[test]
+    fn open_target_only_accepts_existing_files_inside_repo() {
+        let repo = TempRepo::new("opentarget");
+        commit_files(&repo, &[("dir/a.txt", "a")], "init");
+        std::fs::create_dir_all(repo.0.join("emptydir")).unwrap();
+
+        let ok = resolve_open_target(repo.path(), "dir/a.txt").expect("存在的仓库内文件应通过");
+        assert!(ok.is_file());
+
+        let err = resolve_open_target(repo.path(), "dir").unwrap_err();
+        assert!(err.contains("不能打开目录"), "{err}");
+
+        let err = resolve_open_target(repo.path(), "missing.txt").unwrap_err();
+        assert!(err.contains("不存在"), "{err}");
+
+        let err = resolve_open_target(repo.path(), "../outside.txt").unwrap_err();
+        assert!(err.contains("非法路径"), "{err}");
     }
 
     /// 用户报的 bug（「合并冲突时不弹提示、界面不更新，要手动点刷新」）的后端前提：

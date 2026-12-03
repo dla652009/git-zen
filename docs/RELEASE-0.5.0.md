@@ -50,7 +50,7 @@
 ## 关于工作树
 
 这一版**只**做了身份标识（标签栏区分主工作树 / 从属工作树）。
-新建 / 删除工作树还没做，设计见 `docs/DESIGN-WORKTREE.md`。
+新建 / 删除工作树还没做，设计见 `docs/design/DESIGN-WORKTREE.md`。
 
 ## 安装
 

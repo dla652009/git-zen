@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -33,7 +33,7 @@ import {
 import * as api from "./gitApi";
 import { AI_PROMPTS, abortAi, aiComplete, aiUnavailableReason, clipForAI, isAbortError } from "./ai";
 import type { Status, LogEntry, Branch, TagEntry, ReflogEntry } from "./gitApi";
-import { parseBranchPrefixes, settings } from "./settings";
+import { parseBranchPrefixes, restoreSettings, settings } from "./settings";
 import { workflows } from "./workflowStore";
 import {
   Button,
@@ -82,10 +82,10 @@ import ReposOverviewModal from "./components/ReposOverviewModal.vue";
 import type { RepoOverviewRow } from "./components/ReposOverviewModal.vue";
 import OpenRepoDialog from "./components/OpenRepoDialog.vue";
 import TitleBar from "./components/TitleBar.vue";
-import { buildNodes } from "./branchTree";
+import { buildNodes, fullName, groupRemotes, matchBranches, remoteNodesOf } from "./branchTree";
 import type { BNode } from "./branchTree";
 import { closeTop, type OverlayLayer, type OverlayName } from "./lib/overlays";
-import { readJsonArray, readJsonObject } from "./lib/safeJson";
+import { readJsonObject } from "./lib/safeJson";
 import {
   buildMrUrl,
   mrPrefillToClipboard,
@@ -109,6 +109,9 @@ function showError(msg: string) {
   error.value = h.msg;
   errDetail.value = h.detail ?? "";
   retryFn.value = null; // 默认没有重试入口，只有 run() 失败时才挂上
+  retryOnError.value = null;
+  errorAction.value = null;
+  errorActionText.value = "";
 }
 
 // 失败后能就地重试：过去错误框只有一个「确认」，网络抖动导致 fetch 失败也得先关窗、
@@ -116,18 +119,32 @@ function showError(msg: string) {
 // 而 showError 直调的地方（校验失败等）重试没有意义。
 const retryFn = ref<null | (() => Promise<unknown>)>(null);
 const retryName = ref("");
+const retryOnError = ref<null | ((e: unknown) => void)>(null);
+// 有些错误有比「重试」更直接的出口（如推送缺 origin → 设置里的远程页）
+const errorActionText = ref("");
+const errorAction = ref<null | (() => void)>(null);
 
 function dismissError() {
   error.value = "";
   errDetail.value = "";
   retryFn.value = null;
+  retryOnError.value = null;
+  errorAction.value = null;
+  errorActionText.value = "";
+}
+
+function runErrorAction() {
+  const fn = errorAction.value;
+  dismissError();
+  fn?.();
 }
 
 function retryLast() {
   const fn = retryFn.value;
   const name = retryName.value;
+  const onError = retryOnError.value;
   dismissError();
-  if (fn) run(fn, name);
+  if (fn) run(fn, name, onError ?? undefined);
 }
 
 // open 留在 App（overlayLayers.error 指向 error）；关闭走原来的 dismissError
@@ -139,9 +156,12 @@ const errorOpen = computed({
 });
 
 // git stderr -> 人话；实现放在 src/lib/errors.ts，组件内联错误提示也用同一份规则
-import { humanize } from "./lib/errors";
+import { humanize, needsRemoteConfig, stripUrlCredentials } from "./lib/errors";
+import { relDateText } from "./lib/relDate";
 import { isUnmerged } from "./lib/conflict";
 import { useSidebarResize } from "./composables/useSidebarResize";
+import { useItemDrag } from "./composables/useItemDrag";
+import { useRepoTabs, type BarRepo } from "./composables/useRepoTabs";
 import { useRepoCache } from "./composables/useRepoCache";
 import { useSwitcher } from "./composables/useSwitcher";
 import { usePalette, type PaletteResult } from "./composables/usePalette";
@@ -149,7 +169,15 @@ import { useWorkflowRun } from "./composables/useWorkflowRun";
 import { useAiPanel } from "./composables/useAiPanel";
 import { useRepoSession } from "./composables/useRepoSession";
 import { useUpdater } from "./composables/useUpdater";
-import { branchOwners, findSelf, normPath, toRows } from "./lib/worktree";
+import {
+  branchOwners,
+  findSelf,
+  normPath,
+  samePath,
+  suggestWorktreePath,
+  tailName,
+  toRows,
+} from "./lib/worktree";
 import type { WorktreeEntry } from "./gitApi";
 
 // ---- 仓库数据 LRU 缓存：切回最近访问的仓库秒开，容量可在设置-个性化调节 ----
@@ -198,7 +226,7 @@ async function onManualCheckUpdate() {
   if (p.kind === "error") updateCheckResult.value = { ok: false, text: p.message };
 }
 
-// ---- 工作树（worktree）：只读表 + 切换。设计见 docs/DESIGN-WORKTREE.md ----
+// ---- 工作树（worktree）：只读表 + 切换。设计见 docs/design/DESIGN-WORKTREE.md ----
 // 数据由 useRepoSession 的 refresh/activate 统一拉（git worktree list 是纯本地读，与 status
 // 同级开销），这里只放空初值，注入 session 后用它派生弹窗行与「分支被谁占用」。
 const worktrees = ref<WorktreeEntry[]>([]);
@@ -258,9 +286,9 @@ watch([historyMode, historyFilePath], () => {
 
 // 远程网页链接：自定义优先，否则从 origin URL 推断（git@host:path → https://host/path）
 const remoteWebUrl = computed(() => {
-  const link = remoteLink.value.trim();
+  const link = stripUrlCredentials(remoteLink.value.trim());
   if (link) return link;
-  const u = remoteRaw.value;
+  const u = stripUrlCredentials(remoteRaw.value);
   if (!u) return "";
   let m = u.match(/^git@([^:]+):(.+?)(?:\.git)?$/);
   if (m) return `https://${m[1]}/${m[2]}`;
@@ -446,7 +474,11 @@ const remoteMenuItems = computed<MenuItem[]>(() => [
 const runningAction = ref("");
 
 let inflight = 0;
-async function run(fn: () => Promise<unknown>, name = "") {
+async function run(
+  fn: () => Promise<unknown>,
+  name = "",
+  onError?: (e: unknown) => void,
+) {
   // 两路并发（双重确认、重试按钮）时，忙态只由最后收尾的那一次复位。
   // 注意不能记「谁最后开始」——后开始的先完成时，先开始的那一路还在跑，
   // 界面就会提前解锁（正是这条要防的双跑）。所以数的是在飞的数量。
@@ -468,6 +500,10 @@ async function run(fn: () => Promise<unknown>, name = "") {
     // 挂上重试入口（放在 showError 之后，showError 会把它清掉）
     retryFn.value = fn;
     retryName.value = name;
+    retryOnError.value = onError ?? null;
+    // 错误出口由调用方按「这次操作属于哪个仓库 / 哪个远程」决定，
+    // 不能在这里用当前仓库的 remoteRaw 猜（推送期间可以切仓库）
+    onError?.(e);
   } finally {
     inflight -= 1;
     if (inflight === 0) {
@@ -503,16 +539,31 @@ function countDiffStat(diff: string): { add: number; del: number } {
 async function doPush() {
   const path = repo.value;
   if (!path) return;
+  // 只快照 origin 用于错误归类，不在推送前拦人：分支可能跟踪的是 upstream 等其他远程，
+  // 原生 `git push` 本来就能正确路由。真实失败后再决定是否引导配置 origin。
+  const originAtPush = remoteRaw.value;
   const branch = status.value?.branch ?? "";
   const ahead = status.value?.ahead ?? 0;
   const upstream =
     branchList.value.find((x) => x.current && !x.remote)?.upstream || "";
 
+  // 异步期间用户可能切仓库：错误出口只能操作这次推送所属的仓库
+  const onPushError = (e: unknown) => {
+    if (!needsRemoteConfig(e, originAtPush)) return;
+    errorActionText.value = "配置远程";
+    errorAction.value = () => {
+      if (repo.value !== path) {
+        toast("仓库已切换：请回到原仓库重新推送", "info");
+        return;
+      }
+      openRemoteSettings();
+    };
+  };
   const pushNow = () =>
     run(async () => {
       await api.push(path, branch);
       toast("已推送");
-    }, "push");
+    }, "push", onPushError);
 
   if (!settings.pushPreview || (ahead === 0 && upstream)) {
     pushNow();
@@ -545,10 +596,13 @@ async function doPush() {
     action: "push",
     body: upstream
       ? `${branch} → ${upstream}`
-      : `${branch} 还没有上游分支。推送会在 origin 上新建 origin/${branch} 并建立跟踪。`,
+      : originAtPush
+        ? `${branch} 还没有上游分支。推送会在 origin 上新建 origin/${branch} 并建立跟踪。`
+        : `${branch} 还没有上游分支。应用会先尝试在 origin 上建立跟踪；若你只配置了其他远程，取消后先在终端执行 git push -u <远程> <分支>。`,
     details,
     stats,
     note: "可在 设置 › 个性化 关闭推送前预览。",
+    onError: onPushError,
     ok: () => api.push(path, branch).then(() => toast("已推送")),
   });
 }
@@ -655,176 +709,36 @@ async function doClone() {
   }
 }
 
-// ---- 仓库选项卡：持久化所有导入过的仓库，支持重命名/删除/拖动排序 ----
-// group：可选分组名（Chrome 标签组风格），扁平存进 gz.repos，无该字段 = 未分组
-interface RepoTab {
-  path: string;
-  name: string;
-  group?: string;
-}
-// 读 localStorage 一律经 lib/safeJson：坏数据（手改坏 / 旧版本形状）不该让 setup 抛错白屏
-const repos = ref<RepoTab[]>(readJsonArray<RepoTab>("gz.repos"));
-watch(repos, (v) => localStorage.setItem("gz.repos", JSON.stringify(v)), { deep: true });
-
-// 启动时确保当前仓库在列表里
-if (repo.value && !repos.value.some((r) => r.path === repo.value)) {
-  repos.value.push({ path: repo.value, name: repo.value.split(/[\\/]/).pop() || repo.value });
-}
-
-// ---- 选项卡分组（书签文件夹模式）----
-// 分组以文件夹形式常驻标签栏，组内仓库只在点击文件夹弹出的下拉里出现；
-// 分组名录 gz.groups，标签栏顺序（文件夹+未分组仓库）存 gz.barOrder，管理集中在标签栏右侧按钮的弹窗
-const groupList = ref<string[]>(readJsonArray<string>("gz.groups"));
-watch(groupList, (v) => localStorage.setItem("gz.groups", JSON.stringify(v)));
-
-// 隐藏的分组：只影响**标签栏是否显示那个文件夹**，组本身和组内仓库都照旧存在。
-// 单独存一个列表而不并进 groupList 的结构，是为了让「顺序」这件事只有一份来源 ——
-// 分组的拖拽排序全按 groupList 走，加了隐藏标记只会让排序逻辑跟着复杂。
-// 与 groupList 求交集在读取时做：分组删掉后又新建同名时，旧标记不该诈尸。
-const hiddenGroupsRaw = ref<string[]>(readJsonArray<string>("gz.hiddenGroups"));
-watch(hiddenGroupsRaw, (v) => localStorage.setItem("gz.hiddenGroups", JSON.stringify(v)));
-const hiddenGroups = computed(() => {
-  const live = new Set(groupList.value);
-  return new Set(hiddenGroupsRaw.value.filter((g) => live.has(g)));
-});
-function toggleGroupHidden(name: string) {
-  if (hiddenGroups.value.has(name)) {
-    hiddenGroupsRaw.value = hiddenGroupsRaw.value.filter((g) => g !== name);
-    return;
-  }
-  hiddenGroupsRaw.value = [...hiddenGroupsRaw.value, name];
-  // 组内仓库不占标签栏（只有文件夹），所以隐藏文件夹 = 连当前仓库的入口一起没了。
-  // 不阻止（有人就是想收拾干净的标签栏），但必须说一句，否则像点坏了
-  const inside = repos.value.some((r) => r.group === name && r.path === repo.value);
-  if (inside) toast(`当前仓库在「${name}」里：标签栏已隐藏该分组，从分组管理点眼睛图标可恢复`, "info");
-}
-
-interface BarGroup {
-  kind: "group";
-  name: string;
-}
-interface BarRepo {
-  kind: "repo";
-  path: string;
-}
-type BarEntry = BarGroup | BarRepo;
-const barOrder = ref<BarEntry[]>(readJsonArray<BarEntry>("gz.barOrder"));
-watch(barOrder, (v) => localStorage.setItem("gz.barOrder", JSON.stringify(v)), { deep: true });
-
-/**
- * 标签栏实际渲染的条目：从 barOrder 里滤掉隐藏的分组。
- *
- * 为什么要过这一层而不是在 barOrder 里删掉隐藏项：barOrder 的顺序是用户拖出来的，
- * 删掉再补回只能靠猜（连续隐藏两个相邻分组后就再也猜不准原位）。
- * 所以 barOrder 保留全部条目、渲染时过滤，恢复后原位出现。
- *
- * 只有用户**拖动过**才会走 set（纯隐藏/恢复不动 barOrder，隐藏项待在原位）。
- * 拖过之后 barOrder 里的隐藏项已经和可见项错位，只能按 groupList 顺序重新安置它们。
- */
-const visibleBarOrder = computed<BarEntry[]>({
-  get: () => barOrder.value.filter((e) => e.kind !== "group" || !hiddenGroups.value.has(e.name)),
-  set: (list) => {
-    const hidden = new Set(
-      barOrder.value
-        .filter((e): e is BarGroup => e.kind === "group" && hiddenGroups.value.has(e.name))
-        .map((e) => e.name),
-    );
-    if (!hidden.size) {
-      barOrder.value = list;
-      return;
-    }
-    // 把隐藏的分组插回「它在 groupList 顺序里该在的位置」：
-    // 找拖拽结果里最后一个「在 groupList 中排在它前面、且可见」的分组，插到那之后。
-    // 找不到（它排在最前）就插到最前。
-    // 不按「原本在几个可见项之后」定位：那个算法在用户拖走锚点后会把它丢到很意外的
-    // 位置（实测隐藏 G2、把 R1 拖到最前，恢复后 G2 会跑到 R1 后面）。
-    const order = new Map(groupList.value.map((n, i) => [n, i]));
-    const next = [...list];
-    const restore = [...hidden].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
-    for (const name of restore) {
-      const self = order.get(name) ?? 0;
-      let at = 0; // 默认插到最前
-      for (let i = next.length - 1; i >= 0; i--) {
-        const e = next[i]!;
-        if (e.kind !== "group") continue;
-        const idx = order.get(e.name);
-        if (idx !== undefined && idx < self) {
-          at = i + 1;
-          break;
-        }
-      }
-      next.splice(at, 0, { kind: "group", name });
-    }
-    barOrder.value = next;
-  },
-});
-
-// 逐项比较，代替两次 JSON.stringify 全量序列化——syncBar 挂在 deep watcher 上，
-// 拖拽/重命名时会被反复触发，序列化整表在仓库多时是白白烧掉的
-function sameBar(a: BarEntry[], b: BarEntry[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((e, i) => {
-    const y = b[i];
-    return e.kind === "group"
-      ? y.kind === "group" && y.name === e.name
-      : y.kind === "repo" && y.path === e.path;
-  });
-}
-
-// 自愈同步：修剪已关闭仓库/已删除分组的条目，补上漏掉的新分组/新仓库（放末尾）。
-// barOrder 与渲染列表 1:1，拖拽映射始终成立
-function syncBar() {
-  const groups = new Set(groupList.value);
-  const byPath = new Map(repos.value.map((r) => [r.path, r]));
-  // !!e：拖拽库在极端时序下可能往数组里写入脏值，这里兜底过滤防模板读 kind 炸。
-  // **隐藏的分组仍然留在 barOrder 里**（渲染时才跳过）：位置是用户拖出来的，
-  // 从数据里删掉再补回只能靠猜，隐藏两个相邻分组后就再也猜不准了。
-  const next = barOrder.value.filter(
-    (e): e is BarEntry =>
-      !!e &&
-      (e.kind === "group" ? groups.has(e.name) : byPath.has(e.path) && !byPath.get(e.path)!.group),
-  );
-  for (const g of groupList.value) {
-    if (!next.some((e) => e.kind === "group" && e.name === g)) next.push({ kind: "group", name: g });
-  }
-  for (const r of repos.value) {
-    if (!r.group && !next.some((e) => e.kind === "repo" && e.path === r.path)) {
-      next.push({ kind: "repo", path: r.path });
-    }
-  }
-  if (!sameBar(next, barOrder.value)) barOrder.value = next;
-}
-// hiddenGroups 也要监听：隐藏/恢复后标签栏要立刻变
-watch([repos, groupList, hiddenGroups], syncBar, { deep: true });
-localStorage.removeItem("gz.tabGroupsCollapsed"); // 旧版折叠状态键，废弃
-syncBar();
-
-// 管理弹窗里拖完分组后，把 barOrder 里的文件夹条目按同一顺序原地回填。
-// 只改 groupList 是不够的：syncBar 会保留 barOrder 里已有的顺序，标签栏看不出任何变化。
-// 未分组仓库 tab 的位置不动，只有文件夹跟着新顺序排
-function syncGroupBarOrder(list: string[]) {
-  const order = new Map(list.map((n, i) => [n, i]));
-  const groups = barOrder.value
-    .filter((e): e is BarGroup => e.kind === "group")
-    .sort((a, b) => (order.get(a.name) ?? 0) - (order.get(b.name) ?? 0));
-  let k = 0;
-  const next = barOrder.value.map((e) => (e.kind === "group" ? groups[k++]! : e));
-  if (!sameBar(next, barOrder.value)) barOrder.value = next;
-}
-
-const repoByPath = computed(() => new Map(repos.value.map((r) => [r.path, r])));
-// 顶部只显示「父目录 › 仓库名」：整条路径太长会把右侧工具挤走，完整路径留给 tooltip
-const repoCrumb = computed(() => {
-  const p = repo.value;
-  if (!p) return null;
-  const parts = p.split(/[\\/]/).filter(Boolean);
-  return {
-    parent: parts.length > 1 ? parts[parts.length - 2] : "",
-    name: repoByPath.value.get(p)?.name ?? parts[parts.length - 1] ?? p,
-  };
-});
-const groupCount = (g: string) => repos.value.filter((r) => r.group === g).length;
-const isGroupActive = (g: string) => repos.value.some((r) => r.group === g && r.path === repo.value);
+// ---- 仓库选项卡与分组：状态、持久化、标签栏顺序、分组增删改 ----
+// 实现见 src/composables/useRepoTabs.ts。这里只取「数据层」：分组下拉、管理弹窗的
+// 显隐、拖拽高亮仍在本文件 —— 它们依赖 itemDrag 与 overlay 登记，留在一起更清楚。
+const {
+  repos,
+  groupList,
+  hiddenGroups,
+  barOrder,
+  visibleBarOrder,
+  repoByPath,
+  repoCrumb,
+  groupCount,
+  isGroupActive,
+  addRepo,
+  toggleGroupHidden,
+  syncGroupBarOrder,
+  deleteGroup,
+  addMember,
+  addMembers,
+  removeMember,
+  groupModal,
+  groupNameDraft,
+  groupModalErr,
+  groupPicks,
+  groupModalOpen,
+  groupModalMode,
+  openGroupCreate,
+  openGroupRename,
+  confirmGroupModal,
+} = useRepoTabs({ repo });
 
 // ---- 切换仓库选项卡的方向性入场动画 ----
 // 方向看标签栏里的可见顺序（与 Ctrl+Tab 同一套取法）：新仓库在旧仓库右边 → 内容从右滑入，
@@ -861,7 +775,7 @@ watch(repo, async (next, prev) => {
   await nextTick(); // 等「摘类」这次渲染落到 DOM，再挂回去才能重新触发
   if (seq !== repoAnimSeq) return;
   repoAnimOn.value = true;
-  // 170ms 时长 + 最大 60ms stagger，留一点余量后收掉 class，让元素回到无动画的常态
+  // 170ms 时长 + 最大 40ms stagger，留一点余量后收掉 class，让元素回到无动画的常态
   repoAnimTimer = window.setTimeout(() => {
     if (seq === repoAnimSeq) repoAnimOn.value = false;
   }, 260);
@@ -881,64 +795,11 @@ function folderUnderPointer(x: number, y: number): string {
 // 不用 HTML5 DnD（WebView2 里不可靠），也不用 Sortable（这两处没有排序语义）。
 // 标签栏那边的落点判定用元素矩形而不是 elementFromPoint：下拉浮层底下压着一层
 // fixed inset-0 的背板（职责是接住「点外面关闭」），elementFromPoint 只会拿到背板。
-const itemDrag = reactive({
-  on: false,
-  active: false,
-  path: "",
-  name: "",
-  from: "",
-  x: 0,
-  y: 0,
-  target: null as string | null,
+// 拖拽机本体在 composables/useItemDrag.ts：松手补 click 的抑制、
+// 5px 起拖阈值、拖拽中禁选文字都在那里，两个调用点共用一份。
+const { itemDrag, itemDragged, startItemDrag } = useItemDrag({
+  originOf: (path) => repoByPath.value.get(path)?.group ?? "",
 });
-// 松手后浏览器还会补一个 click：拖完不该顺手把仓库切走
-let dragJustEnded = false;
-function itemDragged() {
-  return dragJustEnded;
-}
-function startItemDrag(
-  e: MouseEvent,
-  path: string,
-  name: string,
-  hit: (x: number, y: number) => string | null,
-  commit: (path: string, target: string | null) => void,
-) {
-  if (e.button !== 0) return;
-  const x0 = e.clientX;
-  const y0 = e.clientY;
-  const s = itemDrag;
-  s.on = true;
-  s.active = false;
-  s.path = path;
-  s.name = name;
-  s.x = x0;
-  s.y = y0;
-  s.target = null;
-  s.from = repoByPath.value.get(path)?.group ?? "";
-  const onMove = (ev: MouseEvent) => {
-    // 先要求真的移动了才算拖拽，否则手一抖「点击打开」就变成「拖拽」
-    if (!s.active) {
-      if (Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) < 5) return;
-      s.active = true;
-    }
-    // 拖拽期间别顺手把行里的文字选中
-    ev.preventDefault();
-    s.x = ev.clientX;
-    s.y = ev.clientY;
-    s.target = hit(ev.clientX, ev.clientY);
-  };
-  const onUp = (ev: MouseEvent) => {
-    window.removeEventListener("mousemove", onMove);
-    window.removeEventListener("mouseup", onUp);
-    s.on = false;
-    if (!s.active) return;
-    dragJustEnded = true;
-    setTimeout(() => (dragJustEnded = false), 0);
-    commit(path, hit(ev.clientX, ev.clientY));
-  };
-  window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", onUp);
-}
 // 标签栏上的落点：分组名 / ""（落在标签栏空白处 = 移出分组）/ null（没落在标签栏）
 function folderAtPoint(x: number, y: number): string | null {
   const bar = document.querySelector("[data-tab-bar]");
@@ -1008,114 +869,6 @@ function onBarEnd(e: { item?: HTMLElement; originalEvent?: MouseEvent }) {
 }
 
 // ---- 分组 CRUD（管理弹窗调用；成员变动后 syncBar 自动修标签栏）----
-function createGroup(name: string): boolean {
-  const n = name.trim();
-  if (!n || groupList.value.includes(n)) return false;
-  groupList.value = [...groupList.value, n];
-  return true;
-}
-function renameGroup(from: string, to: string): boolean {
-  const n = to.trim();
-  if (!n || (n !== from && groupList.value.includes(n))) return false;
-  groupList.value = groupList.value.map((g) => (g === from ? n : g));
-  repos.value.forEach((r) => {
-    if (r.group === from) r.group = n;
-  });
-  const e = barOrder.value.find((x): x is BarGroup => x.kind === "group" && x.name === from);
-  if (e) e.name = n;
-  // 隐藏状态跟着走：正在隐藏的分组改名后不该突然现身（标记还挂在旧名字上就失效了）
-  if (hiddenGroupsRaw.value.includes(from)) {
-    hiddenGroupsRaw.value = hiddenGroupsRaw.value.map((g) => (g === from ? n : g));
-  }
-  return true;
-}
-function deleteGroup(name: string) {
-  groupList.value = groupList.value.filter((g) => g !== name);
-  // 隐藏标记一起清掉：否则以后新建同名分组时它会一出生就是隐藏的
-  // （hiddenGroups 虽然按 groupList 求了交集，但那只挡得住「无法命中」，
-  //  挡不住「删掉又新建同名」。）
-  hiddenGroupsRaw.value = hiddenGroupsRaw.value.filter((g) => g !== name);
-  repos.value.forEach((r) => {
-    if (r.group === name) r.group = undefined; // syncBar 把成员补回标签栏末尾
-  });
-}
-function addMember(group: string, path: string) {
-  const r = repoByPath.value.get(path);
-  if (r) r.group = group; // 一个仓库只属一个分组；syncBar 把它从标签栏移除
-  // 归组是「东西去哪儿了」的动作：标签栏上的仓库会立刻消失，得说一句它去了哪，
-  // 否则看起来就像点坏了。toast 放在这里而不是各调用点，几条入口才不会漏
-  if (r) toast(`已把「${r.name}」收进「${group}」`);
-}
-// 批量归组（分组管理弹窗的勾选提交）：逐个 addMember 会刷一串 toast，
-// 这里一次写完只报一条；从别的分组抢人时在文案里点名，别让用户以为原分组没少人
-function addMembers(group: string, paths: string[]) {
-  let moved = 0;
-  for (const path of paths) {
-    const r = repoByPath.value.get(path);
-    if (!r || r.group === group) continue;
-    if (r.group) moved += 1;
-    r.group = group;
-  }
-  const n = paths.length;
-  if (!n) return;
-  toast(
-    moved
-      ? `已把 ${n} 个仓库收进「${group}」（其中 ${moved} 个来自其它分组）`
-      : `已把 ${n} 个仓库收进「${group}」`,
-  );
-}
-// 移出分组：仓库本身不会丢，只是回到标签栏——同一个面板下方的「添加仓库」列表
-// 一次点击就能加回来，属于完全可逆操作，故意不加确认框（危险操作到处确认会让确认失去意义）
-function removeMember(path: string) {
-  const r = repoByPath.value.get(path);
-  if (r) r.group = undefined;
-  if (r) toast(`已把「${r.name}」移出分组`);
-}
-
-// 分组命名弹窗（新建 / 重命名共用）：渲染已拆到 GroupNameDialog，open 与草稿留在 App
-const groupModal = ref<{ mode: "create" } | { mode: "rename"; from: string } | null>(null);
-const groupNameDraft = ref("");
-const groupModalErr = ref("");
-// 新建时顺带归组的仓库：默认一个不选，免得「建了个空组，东西怎么全进去了」
-const groupPicks = ref<string[]>([]);
-// open 留在 App（overlayLayers.groupModal 指向 groupModal）；弹窗只关心是新建还是重命名
-const groupModalOpen = computed({
-  get: () => !!groupModal.value,
-  set: (v) => {
-    if (!v) groupModal.value = null;
-  },
-});
-const groupModalMode = computed<"create" | "rename">(() =>
-  groupModal.value?.mode === "rename" ? "rename" : "create",
-);
-function openGroupCreate() {
-  groupNameDraft.value = "";
-  groupModalErr.value = "";
-  groupPicks.value = [];
-  groupModal.value = { mode: "create" };
-}
-function openGroupRename(from: string) {
-  groupNameDraft.value = from;
-  groupModalErr.value = "";
-  groupPicks.value = [];
-  groupModal.value = { mode: "rename", from };
-}
-function confirmGroupModal() {
-  const name = groupNameDraft.value.trim();
-  const m = groupModal.value;
-  if (!m || !name) return;
-  const ok = m.mode === "create" ? createGroup(name) : renameGroup(m.from, name);
-  if (!ok) {
-    groupModalErr.value = "该分组名已存在";
-    return;
-  }
-  const picks = [...groupPicks.value];
-  groupModal.value = null;
-  groupPicks.value = [];
-  // 建组后把勾选的仓库逐个搬进来：addMember 自己会 toast，也顺带处理「原先在别的组」
-  if (m.mode === "create") for (const p of picks) addMember(name, p);
-}
-
 // 分组管理弹窗（渲染在 GroupManagerModal.vue）+ 文件夹下拉
 const showGroupMgr = ref(false);
 const folderDd = ref<{ x: number; y: number; group: string } | null>(null);
@@ -1181,12 +934,6 @@ function askDeleteGroup(g: string) {
       toast(`已删除分组「${g}」，组内仓库回到标签栏`);
     },
   });
-}
-
-function addRepo(path: string) {
-  if (!repos.value.some((r) => r.path === path)) {
-    repos.value.push({ path, name: path.split(/[\\/]/).pop() || path });
-  }
 }
 
 // ---- 快速切换器（Ctrl+P 切仓库 / Ctrl+B 切分支）----
@@ -1354,6 +1101,22 @@ type DiffState = { kind: "file"; target: DiffTarget } | { kind: "commit"; target
 const diffState = ref<DiffState | null>(null);
 const showSettings = ref(false);
 const showSettingsTab = ref<string | undefined>(undefined);
+function openRemoteSettings() {
+  showSettingsTab.value = "remote";
+  showSettings.value = true;
+}
+// 设置里保存了 origin：立即同步远程来源，再走统一刷新（上游/ahead 状态可能随之变化）。
+// 保存是异步的，期间用户可能切走仓库，旧仓库的地址不能写进当前仓库。
+function onRemoteChanged(savedRepo: string, url: string) {
+  if (savedRepo !== repo.value) return;
+  remoteRaw.value = url;
+  refresh();
+}
+// 冲突文件用系统默认应用打开：只读动作，不需要刷新，失败直接给人话和操作方向。
+// 用菜单所属仓库而不是当前仓库——切换选项卡后旧菜单仍可能残留。
+function openConflictFile(fromRepo: string, path: string) {
+  api.openRepoPath(fromRepo, path).catch((e) => showError(String(e)));
+}
 // per-repo 的远程链接 / MR 模板平时在 refresh 里读；设置保存后立刻同步一次，
 // 否则刚配好的链接要等下一次仓库刷新才生效。
 watch(showSettings, (open) => {
@@ -1514,31 +1277,21 @@ function toggleGroup(g: string) {
   else next.add(g);
   collapsedGroups.value = next;
 }
-// 分支模糊搜索：过滤后建树（匹配叶子保留，祖先自动带上）
+// 分支模糊搜索：过滤后建树（匹配叶子保留，祖先自动带上）。
+// 建树与分组都是纯函数，实现与自检在 branchTree.ts，这里只接状态。
 const branchFilter = ref("");
-function matchBranches(list: Branch[]): Branch[] {
-  const q = branchFilter.value.trim().toLowerCase();
-  if (!q) return list;
-  return list.filter((b) => b.name.toLowerCase().includes(q));
-}
-const localBranches = computed(() => matchBranches(branchList.value.filter((b) => !b.remote)));
+const localBranches = computed(() =>
+  matchBranches(branchList.value.filter((b) => !b.remote), branchFilter.value),
+);
 // 当前分支在远程不存在（无上游）→ 状态栏提示，Push 时也会自动 -u 建立跟踪
 const currentBranchNoUpstream = computed(() => {
   const b = branchList.value.find((x) => x.current && !x.remote);
   return !!b && !b.upstream;
 });
 const localNodes = computed(() => buildNodes(localBranches.value, "local:"));
-const remoteGroups = computed(() => {
-  const map = new Map<string, Branch[]>();
-  for (const b of matchBranches(branchList.value).filter((x) => x.remote)) {
-    // 过滤 origin/HEAD 符号引用和无效名（曾导致空分支项，切换报 empty pathspec）
-    if (!b.name.includes("/") || b.name.endsWith("/HEAD")) continue;
-    const p = b.name.split("/")[0];
-    if (!map.has(p)) map.set(p, []);
-    map.get(p)!.push(b);
-  }
-  return [...map.entries()].filter(([, list]) => list.length > 0);
-});
+const remoteGroups = computed(() =>
+  groupRemotes(matchBranches(branchList.value, branchFilter.value)),
+);
 // 远程组默认收起：记「展开」集合而不是折叠集合
 const openRemotes = ref(new Set<string>());
 function toggleRemote(p: string) {
@@ -1547,26 +1300,12 @@ function toggleRemote(p: string) {
   else next.add(p);
   openRemotes.value = next;
 }
-// 远程组内去掉远程前缀再建树，避免顶层重复出现 origin。
-// 拷贝附 originName 保留完整引用名（origin/release/dev）——剥了前缀的 name 只是展示名，
-// 合并/删除要作用于完整跟踪分支；曾因在已剥名的 name 上再剥一次前缀，
-// 双击 release/dev 被 checkout 成 pathspec 'dev'（BUGS.md 远程分支切换）
-function fullName(b: Branch): string {
-  return (b as Branch & { originName?: string }).originName ?? b.name;
-}
-function remoteNodes(prefix: string): BNode[] {
-  const list = (remoteGroups.value.find(([p]) => p === prefix)?.[1] ?? []).map((b) => ({
-    ...b,
-    name: b.name.slice(prefix.length + 1),
-    originName: b.name,
-  }));
-  return buildNodes(list, `remote:${prefix}:`);
-}
-// 展开的远程组 → 树节点表：一次算好。原来模板在 v-for 里直接调 remoteNodes(prefix)，
-// 每次重渲染都把每个展开的远程组全量重建一遍树。
+// 远程组内去掉远程前缀再建树：剥前缀与保留 originName 的规则在 branchTree.ts，
+// 那条规则曾经写错过一次（双击 release/dev 被 checkout 成 pathspec 'dev'，见 BUGS.md）。
+// 这里一次算好节点表：模板在 v-for 里直接调的话，每次重渲染都会把所有远程组重建一遍。
 const remoteNodeMap = computed(() => {
   const map = new Map<string, BNode[]>();
-  for (const [prefix] of remoteGroups.value) map.set(prefix, remoteNodes(prefix));
+  for (const [prefix, list] of remoteGroups.value) map.set(prefix, remoteNodesOf(list, prefix));
   return map;
 });
 
@@ -1901,6 +1640,22 @@ function confirmCreateBranch() {
 // 兼容时 git 会把改动带到目标分支，用户常意识不到自己带着脏改动在写代码
 async function switchBranch(b: Branch) {
   if (b.current || busy.value) return;
+  // 目标分支已在**别的目录**检出：checkout 必然失败（同一个分支不能同时检出两次），
+  // 与其让用户吃一个 `fatal: ... is already used by worktree at ...`，
+  // 不如直接给唯一可行的下一步 —— 切到那个目录去。
+  // 远程分支不查：它在本地的检出情况由 checkout 的 DWIM 决定，不在这张表里。
+  const owner = !b.remote ? worktreeOwners.value.get(b.name) : undefined;
+  if (owner && !samePath(owner, repo.value)) {
+    openConfirm({
+      title: "这个分支已在另一个目录检出",
+      okText: "切到那个目录",
+      okVariant: "default",
+      body: `「${b.name}」正在 ${owner} 里检出，所以这里切不过去 —— 同一个分支不能同时在两个目录里检出。`,
+      note: "切过去就能直接用，改动与提交都在那个目录里。",
+      ok: async () => openWorktreeAt(owner),
+    });
+    return;
+  }
   // doSwitch 只做乐观更新 + checkout，刷新交给外层 run（确认路径 run(ok) 已包裹，避免嵌套 run）
   const doSwitch = async () => {
     // 乐观更新：先让界面切过去，不用等 git 返回。但 checkout 失败（工作区脏且冲突、
@@ -1955,6 +1710,8 @@ interface ConfirmState {
   input?: { label: string; placeholder?: string; initial?: string };
   /** 透传给 run() 的动作名：run 靠它做副作用（如 push 成功后清 AI Review 缓存） */
   action?: string;
+  /** 失败后的附加出口（如推送缺 origin → 配置远程），与 run() 的 onError 对应 */
+  onError?: (e: unknown) => void;
   ok: (checked: boolean) => Promise<unknown>;
 }
 const confirmState = ref<ConfirmState | null>(null);
@@ -1985,8 +1742,9 @@ function confirmOk() {
     return;
   }
   const ok = s.ok;
+  const onError = s.onError;
   confirmState.value = null;
-  run(() => ok(confirmChecked.value), s.action);
+  run(() => ok(confirmChecked.value), s.action, onError);
 }
 
 function askDelete(b: Branch) {
@@ -2106,6 +1864,16 @@ const worktreeInfoMap = computed(() => {
   return map;
 });
 
+// 只统计「别的目录占着」的分支：当前目录自己的分支不该在分支树上被标成占用
+const branchOwnedElsewhere = computed(() => {
+  const self = normPath(repo.value);
+  const map = new Map<string, string>();
+  for (const [name, path] of worktreeOwners.value) {
+    if (normPath(path) !== self) map.set(name, path);
+  }
+  return map;
+});
+
 // 当前仓库的工作树身份（顶栏用）：null = 这个仓库没有工作树信息（单目录仓库）
 const currentWorktreeInfo = computed(() => {
   const info = worktreeInfoMap.value.get(normPath(repo.value));
@@ -2123,6 +1891,124 @@ async function openWorktreeOf(path: string) {
 
 // 工作树选项卡的身份色：键是归一化路径，tab 栏与弹窗共用
 const worktreePathSet = computed(() => new Set(worktrees.value.map((w) => normPath(w.path))));
+
+// ---- 工作树的写操作：新建 / 移除 / 清理记录 ----
+const worktreeBusy = ref(false);
+
+// 新建表单的分支候选。occupiedBy 有值的分支**不给选** —— 同一个分支不可能在两个目录里
+// 同时检出，选了必然失败；与其让用户点完再吃一个 fatal，不如一开始就不列出来。
+const worktreeBranchChoices = computed(() =>
+  branchList.value
+    .filter((b) => !b.remote)
+    .map((b) => ({ name: b.name, occupiedBy: worktreeOwners.value.get(b.name) })),
+);
+
+// 默认新建目录：以**主工作树**的同级为准（拿不到就退回当前仓库），
+// 并把已有工作树传进去避免重名
+function suggestWorktreePathFor(branch: string): string {
+  const main = worktrees.value.find((w) => w.is_main)?.path || repo.value;
+  if (!main) return "";
+  return suggestWorktreePath(main, branch, worktrees.value.map((w) => w.path));
+}
+
+// 只刷新列表、不动弹窗开关：新建/移除/清理之后都要重读一次
+async function refreshWorktrees() {
+  const path = repo.value;
+  if (!path) return;
+  try {
+    const list = await api.worktreeList(path);
+    if (repo.value === path) worktrees.value = list;
+  } catch (e) {
+    showError(String(e));
+  }
+}
+
+async function addWorktree(p: {
+  path: string;
+  branch: string;
+  create: boolean;
+  base: string;
+  detach: boolean;
+}) {
+  const path = repo.value;
+  if (!path || worktreeBusy.value) return;
+  worktreeBusy.value = true;
+  try {
+    await api.worktreeAdd({ repo: path, ...p });
+    await refreshWorktrees();
+    toast(`已创建工作树「${tailName(p.path)}」`);
+    // 建完直接切过去：和 clone 完成后的行为一致，用户不必再回列表点一次
+    openWorktreeAt(p.path);
+  } catch (e) {
+    showError(String(e));
+  } finally {
+    worktreeBusy.value = false;
+  }
+}
+
+async function askRemoveWorktree(target: string) {
+  const path = repo.value;
+  if (!path || worktreeBusy.value) return;
+  // 弹窗里已经不给「当前目录」和「主工作树」按钮，这里再挡一次：
+  // 真删掉当前目录的话，删完界面还停在一个不存在的仓库上
+  if (samePath(target, path)) return;
+  const row = worktreeRows.value.find((r) => samePath(r.path, target));
+  if (!row || row.is_main) return;
+
+  // 有没有未提交改动，决定要不要带 --force。不带 force 时 git 会直接拒绝，
+  // 而那条英文原文里并不会说清楚「你有未提交的改动」——先自己问一次 status。
+  let dirty = 0;
+  try {
+    dirty = (await api.status(target)).files.length;
+  } catch {
+    // 目录已经读不到就按干净处理，让 git 自己拒绝并给出原文，不在这里猜
+    dirty = 0;
+  }
+
+  openConfirm({
+    title: "移除工作树",
+    okText: dirty ? "强制移除（丢弃改动）" : "移除工作树",
+    okVariant: dirty ? "destructive" : "default",
+    body: dirty
+      ? `「${row.name}」里有 ${dirty} 个未提交的文件改动。移除会连目录一起删掉，这些改动无法恢复。`
+      : `将移除工作树「${row.name}」并删除目录 ${row.path}。已提交的内容在分支上，不受影响。`,
+    ok: async () => {
+      worktreeBusy.value = true;
+      try {
+        await api.worktreeRemove(path, target, dirty > 0);
+        // 目录如果开在选项卡里就一起摘掉，否则点开是个已经不存在的路径
+        const opened = repos.value.find((r) => samePath(r.path, target));
+        if (opened) doCloseTab(opened.path);
+        await refreshWorktrees();
+        toast(`已移除工作树「${row.name}」`);
+      } finally {
+        worktreeBusy.value = false;
+      }
+    },
+  });
+}
+
+function askPruneWorktrees() {
+  const path = repo.value;
+  if (!path || worktreeBusy.value) return;
+  const count = worktreeRows.value.filter((r) => r.broken).length;
+  if (!count) return;
+  openConfirm({
+    title: "清理失效的工作树记录",
+    okText: "清理记录",
+    body: `将删除 ${count} 条已失效的工作树记录（目录已经不在了）。只删记录，不动任何目录与分支。`,
+    ok: async () => {
+      worktreeBusy.value = true;
+      try {
+        await api.worktreePrune(path);
+        await refreshWorktrees();
+        toast("已清理失效记录");
+      } finally {
+        worktreeBusy.value = false;
+      }
+    },
+  });
+}
 
 // ---- 时间线（reflog）：reset / amend / 覆盖掉的提交都还留在这里，是界面内的后悔药 ----
 const showReflog = ref(false);
@@ -2604,7 +2490,7 @@ const overlayLayers: Record<OverlayName, OverlayLayer> = {
   openRepo: {
     open: () => !!openModal.value,
     close: () => (openModal.value = null),
-    // 克隆进行中不关表单：后台克隆完成后会自动切换仓库，弹窗还承担进度与取消入口
+    // 克隆中保留进度与错误入口；遮罩和按键关闭也走忙碌守卫。
     locked: () => cloneBusy.value,
   },
   releaseNotes: { open: () => notesOpen.value, close: () => (notesOpen.value = false) },
@@ -2630,7 +2516,15 @@ const overlayLayers: Record<OverlayName, OverlayLayer> = {
   flowRun: { open: () => wfRunOpen.value, close: () => closeWfRun() },
   // 批次弹窗同理：执行中 Esc 只收起，不置空 wfBatch
   flowBatch: { open: () => wfBatchOpen.value, close: () => closeWfBatch() },
-  settings: { open: () => showSettings.value, close: () => (showSettings.value = false) },
+  // Esc 关设置 = 取消：外观预览（主题/字体改了但没保存）要还原，
+  // 否则界面会停在一个不会被持久化的样子上，看起来像「改了又变回去」
+  settings: {
+    open: () => showSettings.value,
+    close: () => {
+      restoreSettings();
+      showSettings.value = false;
+    },
+  },
   fileHistory: {
     open: () => !!fileHistoryModal.value,
     close: () => (fileHistoryModal.value = null),
@@ -2744,6 +2638,7 @@ const { leftW, rightW, startResize, endResize, clampSidebars } = useSidebarResiz
 // 在各自模块里自带守卫。OpenRepoDialog 把键盘事件 emit 回来，守卫仍在这两个常量上。
 const imeDoClone = imeGuard(doClone);
 const imeCloseOpenModal = imeGuard(() => {
+  if (cloneBusy.value) return;
   openModal.value = null;
 });
 
@@ -2788,10 +2683,10 @@ onUnmounted(() => {
     <TitleBar :title="windowTitle" />
     <!-- 窗口镶边（header / 标签栏 / footer）统一用卡片色，工作区回落画布色：
          选项卡的「连着下面」才好成立 —— 激活页签跟内容同色，才像真的嵌进去 -->
-    <header class="flex items-center gap-2 border-b border-border bg-card px-3 py-2">
+    <header class="flex items-center gap-1.5 border-b border-border bg-card px-3 py-2">
       <Tooltip text="打开仓库">
         <Button variant="ghost" aria-label="打开仓库" @click="openModal = 'choose'">
-          <FolderOpen class="size-4" />
+          <FolderOpen class="size-3.5" />
           打开
         </Button>
       </Tooltip>
@@ -2865,6 +2760,10 @@ onUnmounted(() => {
           <span class="max-w-[7rem] truncate">{{ w.name }}</span>
         </Button>
       </Tooltip>
+      <!-- 工具条分三段：状态徽标 / 同步与流程 / 纯图标动作。
+           段间用 1px 分隔线而不是更大的 gap —— 分组读得出来，又不会把按钮推散。
+           所有带文字的按钮统一 3.5 图标，纯图标按钮统一 4，图标与文字间距由 Button 的 gap-1.5 保证。 -->
+      <span class="mx-0.5 h-4 w-px shrink-0 bg-border" />
       <Tooltip text="工作流">
         <Button
           variant="quiet"
@@ -2929,7 +2828,7 @@ onUnmounted(() => {
         :class="[repoAnimOn && !leftFold ? repoAnimClass : '', 'repo-anim-1']"
         :style="{ width: leftW + 'px' }"
       >
-        <div class="flex items-center gap-1 px-3 pt-3.5 pb-2 text-2xs font-semibold tracking-wide text-muted-foreground">
+        <div class="flex items-center gap-1 px-3 pt-3.5 pb-2 text-xs font-semibold tracking-wide text-muted-foreground">
           <span>分支</span>
           <!-- 视图切换：目录树（按 / 分层）/ 平铺（一行一个完整分支名）。
                偏好存设置里跨重启保留；与变更列表的 tree/flat 相互独立。 -->
@@ -2955,15 +2854,16 @@ onUnmounted(() => {
             <Input v-model="branchFilter" placeholder="搜索分支…" class="h-7 pl-7 text-xs" />
           </div>
         </div>
-        <!-- 本地分支组：一级栏，图标+强调 -->
+        <!-- 本地分支组：一级栏。字号比叶子小一档（text-sm / 叶子 1rem），靠字重和图标立住层级；
+             数量右对齐 —— 三个分组、标签都用同一列，扫读时不用在名字后面找数字。 -->
         <div
-          class="flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-base font-medium select-none transition-colors duration-fast hover:bg-hover"
+          class="flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
           @click="toggleGroup('local')"
         >
-          <ChevronDown class="size-3 transition-transform duration-fast" :class="collapsedGroups.has('local') && '-rotate-90'" />
-          <GitBranch class="size-3.5" />
+          <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('local') && '-rotate-90'" />
+          <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
           本地
-          <span class="text-xs font-normal text-muted-foreground tabular-nums">{{ localBranches.length }}</span>
+          <span class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums">{{ localBranches.length }}</span>
         </div>
         <!-- Transition 的外层是高度动画容器，内层是唯一 grid item（overflow:hidden 见 style.css）；
              BranchTree 是多根 fragment，必须再包一层，否则 0fr 只作用于第一行 -->
@@ -2974,6 +2874,7 @@ onUnmounted(() => {
                 v-model="collapsedGroups"
                 :nodes="localNodes"
                 :flat="settings.branchView === 'flat'"
+                :owned-elsewhere="branchOwnedElsewhere"
                 @switch="switchBranch"
                 @menu="(b, x, y) => (branchMenu = { x, y, b })"
               />
@@ -2984,13 +2885,13 @@ onUnmounted(() => {
         <!-- 远程分组：一级栏图标+强调，默认收起 -->
         <template v-for="[prefix, list] in remoteGroups" :key="prefix">
           <div
-            class="flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-base font-medium select-none transition-colors duration-fast hover:bg-hover"
+            class="flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
             @click="toggleRemote(prefix)"
           >
-            <ChevronDown class="size-3 transition-transform duration-fast" :class="!openRemotes.has(prefix) && '-rotate-90'" />
-            <Cloud class="size-3.5" />
+            <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="!openRemotes.has(prefix) && '-rotate-90'" />
+            <Cloud class="size-3.5 shrink-0 text-muted-foreground" />
             {{ prefix }}
-            <span class="text-xs font-normal text-muted-foreground tabular-nums">{{ list.length }}</span>
+            <span class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums">{{ list.length }}</span>
           </div>
           <Transition name="collapse">
             <div v-if="openRemotes.has(prefix)">
@@ -3009,15 +2910,15 @@ onUnmounted(() => {
 
         <!-- 标签组：右键组头出 新建/AI Release Notes，右键行出 推送/删除/复制 -->
         <div
-          class="flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-base font-medium select-none transition-colors duration-fast hover:bg-hover"
+          class="flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
           title="右键：新建标签 / AI Release Notes"
           @click="toggleGroup('gz:tags')"
           @contextmenu.prevent="tagHeaderMenu = { x: $event.clientX, y: $event.clientY }"
         >
-          <ChevronDown class="size-3 transition-transform duration-fast" :class="collapsedGroups.has('gz:tags') && '-rotate-90'" />
-          <Tag class="size-3.5" />
+          <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('gz:tags') && '-rotate-90'" />
+          <Tag class="size-3.5 shrink-0 text-muted-foreground" />
           标签
-          <span class="ml-auto text-xs font-normal text-muted-foreground tabular-nums">{{ tags.length }}</span>
+          <span class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums">{{ tags.length }}</span>
         </div>
         <Transition name="collapse">
           <div v-if="!collapsedGroups.has('gz:tags')">
@@ -3025,13 +2926,14 @@ onUnmounted(() => {
               <li
                 v-for="t in tagsFiltered"
                 :key="t.name"
-                class="flex cursor-pointer items-center gap-1 py-1.5 pr-3 pl-6 transition-colors duration-fast hover:bg-hover"
-                :title="`${t.annotated ? '附注标签' : '轻量标签'} · ${t.date} · 指向 ${t.target.slice(0, 10)}${t.message ? '\n' + t.message : ''}（右键更多操作）`"
+                class="flex cursor-pointer items-center gap-1.5 py-1.5 pr-3 pl-7 transition-colors duration-fast hover:bg-hover"
+                :title="`${t.annotated ? '附注标签' : '轻量标签'} · ${relDateText(t.date)} · 指向 ${t.target.slice(0, 10)}${t.message ? '\n' + t.message : ''}（右键更多操作）`"
                 @contextmenu.prevent="tagMenu = { x: $event.clientX, y: $event.clientY, name: t.name }"
               >
+                <Tag class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span class="truncate text-xs">{{ t.name }}</span>
               </li>
-              <li v-if="!tagsFiltered.length" class="py-1.5 pl-6 pr-3 text-xs text-muted-foreground">
+              <li v-if="!tagsFiltered.length" class="py-1.5 pr-3 pl-7 text-xs text-muted-foreground">
                 {{ tags.length ? "无匹配标签" : "暂无标签 · 右键组头新建" }}
               </li>
             </ul>
@@ -3062,7 +2964,7 @@ onUnmounted(() => {
           <!-- 视图范围：当前分支 / 所有分支 -->
           <Select
             v-model="historyMode"
-            class="h-7 w-24 shrink-0 text-xs"
+            class="h-7 w-28 shrink-0 text-xs"
             :options="[
               { value: 'current', label: '当前分支' },
               { value: 'all', label: '所有分支' },
@@ -3206,6 +3108,7 @@ onUnmounted(() => {
           @abort-merge="askAbortMerge"
           @discard-staged="askDiscardStaged"
           @reset-clean="askResetClean"
+          @open-external="openConflictFile"
           @discard="(t: DiffTarget) =>
             openConfirm({
               title: t.untracked ? '删除未跟踪文件' : '丢弃更改',
@@ -3423,6 +3326,7 @@ onUnmounted(() => {
       @check-update="onManualCheckUpdate"
       @install-update="installUpdate()"
       @open-url="(u: string) => openUrl(u).catch(() => {})"
+      @remote-changed="onRemoteChanged"
       @close="showSettings = false"
     />
     </Transition>
@@ -3475,6 +3379,7 @@ onUnmounted(() => {
       :key="diffState.target.path + diffState.target.cached"
       :repo="repo"
       :file="diffState.target"
+      @refresh="refresh()"
       @close="diffState = null"
     />
     <DiffViewer
@@ -3714,7 +3619,9 @@ onUnmounted(() => {
       :message="error"
       :detail="errDetail"
       :can-retry="!!retryFn"
+      :action-text="errorActionText"
       @retry="retryLast()"
+      @action="runErrorAction()"
     />
 
     <!-- 时间线（reflog）：渲染在 ReflogModal.vue -->
@@ -3725,15 +3632,21 @@ onUnmounted(() => {
       @pick="askResetTo"
     />
 
-    <!-- 工作树：只读列表 + 切换（本期不建不删） -->
+    <!-- 工作树：列表 + 切换 + 新建 / 移除 / 清理记录 -->
     <WorktreeModal
       v-model:open="showWorktree"
       :rows="worktreeRows"
       :loading="worktreeLoading"
       :current-repo="repo"
       :opened-paths="worktreeOpenedPaths"
+      :branches="worktreeBranchChoices"
+      :suggest-for="suggestWorktreePathFor"
+      :busy="worktreeBusy"
       @open-worktree="openWorktreeAt"
       @refresh="openWorktree"
+      @add="addWorktree"
+      @remove="askRemoveWorktree"
+      @prune="askPruneWorktrees"
     />
 
     <!-- 所有仓库总览：渲染在 ReposOverviewModal.vue -->

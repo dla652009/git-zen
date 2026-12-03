@@ -2,6 +2,78 @@
 
 > 缺陷和优化点的记录，任务完成后修复这里的内容。
 
+## 仓库选项卡数据层拆出 App.vue（2026-12-02）
+
+- [x] 仓库选项卡与分组的状态、三份 localStorage 持久化（`gz.repos` / `gz.groups` / `gz.barOrder`）、标签栏自愈同步、分组增删改、分组命名弹窗草稿，整体搬到 `composables/useRepoTabs.ts`。App.vue 净减 252 行。
+- [x] 拆分边界按「数据 vs 交互」切，而不是按行数切：只认 `repo`（当前仓库路径）这一个外部状态，**不认** `activate` / `switchRepo`。切仓库是导航、属于会话层，反过来依赖就会和 `useRepoSession` 互相咬。分组下拉、管理弹窗显隐、拖拽高亮留在 App —— 它们要 `itemDrag` 实例与 `overlayLayers` 登记。
+- [x] `visibleBarOrder` 的「隐藏分组恢复原位」补了断言：隐藏 G2 后把 G1 拖到 R_b 前面，恢复时 G2 必须插在 G1 之后、R_b 之前。**做过负向验证** —— 把 `splice(at, 0, …)` 改成 `push` 测试会红，说明这个断言真的咬得住，而不是摆着好看。
+- [x] 为了让这个 composable 能在 node 里直跑，`toast` 与 `safeJson` 的导入改成带 `.ts` 的相对路径（与 `useDiffSearch.ts` 同一套做法，`allowImportingTsExtensions` 已开）。
+
+## 工作树写操作与分支占用引导（2026-12-02）
+
+- [x] **切分支撞上「已被别处检出」只会得到一句错话**：`lib/errors.ts` 里 `/used (as|by) worktree/` 的文案是给**删分支**写的（「先切到别的分支再删」）。切分支时看到这句完全没法照着做——用户要的恰恰是切过去。新增四条具体规则并排在泛匹配之前；`humanize` 支持 `$1..$9` 捕获组插值，文案能直接写出「已在 `C:/work/x` 检出」，不必让用户回 stderr 里自己找路径。
+- [x] **故意不匹配泛化的 `already exists`**：git 的 tag / branch / stash 都说这句话，一律翻成「目录已存在」就是错的。目标目录的非空判断放在 Rust 的 `check_worktree_target` 里提前做，正常走不到 git 那一步。
+- [x] **孤儿分支**：`git worktree add -b <新分支> <已存在目录>` 会**先建分支再失败**，报错后分支留在列表里。现在 `create` 时先自己判 `refs/heads/<branch>` 是否存在，失败再兜底 `branch -D` 回收，不给 git 制造残留的机会。
+- [x] **移除当前目录 / 主工作树**：Windows 上删自己表现为 `Permission denied`，用户看不懂。Rust 侧先校验 path 在 `worktree list` 里、不是主工作树、不是当前 toplevel、未被 lock，各自给中文话术；界面侧对这两类行干脆不渲染移除按钮，`askRemoveWorktree` 里再挡一次。
+- [x] **有未提交改动时直接 force 会静默丢改动**：移除前先读一次该目录的 `status`，有改动就把确认框升级成「强制移除（丢弃改动）」并标红，文案写明「这些改动无法恢复」。读不到 status 时按干净处理，让 git 自己拒绝。
+- [x] **分支树看不出哪个分支已被别的目录占用**：`branchOwners` 早就算好了，但一直没人用。现在只统计「别的目录占着」的（当前目录自己的分支不标），命中时在分支名后加 `FolderGit2` 图标，tooltip 给出占用路径。
+
+## 重复实现收口与纯逻辑搬家（2026-12-02）
+
+- [x] **diff 面的按钮组与高亮渲染各写了两份**：`DiffViewer` 与 `FileHistoryModal` 里「搜索 / 全屏 / 关闭」三个按钮逐字相同（同样的 Tooltip 文案、`aria-label`、`aria-pressed`、图标切换），命中高亮的两档底色也各写了一遍。抽成 `DiffDialogActions.vue` 与 `DiffLineText.vue`，留 `before-search` / `before-close` 插槽按原顺序放两侧特有按钮。这处重复此前已真实造成过一次缺陷：FileHistoryModal 的关闭按钮少了 `aria-label`，DiffViewer 那侧有，界面看不出差别，只有读屏与自动检查能发现。
+- [x] 顺手删掉因此不再使用的图标 import（`X` / `Search` / `Maximize2` / `Minimize2`）与随之空掉的一层包裹 `div`。
+- [x] **分支树的搜索与远程分组搬进 `branchTree.ts`**（`matchBranches` / `groupRemotes` / `remoteNodesOf` / `fullName`）：原本是 App 里的函数与 computed，现在是无状态纯函数，配 `branchTree.test.ts`（16 条断言，覆盖空查询、大小写、`origin/HEAD` 符号引用剔除、`无 /` 的无效名、剥前缀后 `originName` 的完整性）。
+- [x] 搬家时特意守住一条老坑：远程树副本剥前缀后必须保住 `originName`。曾经在已剥名的 `name` 上再剥一次前缀，双击 `release/dev` 被 checkout 成 `pathspec 'dev'`（见本文「远程分支切换」）。测试里对这一点有单独断言。
+- [x] **指针拖拽机搬进 `composables/useItemDrag.ts`**：5px 起拖阈值、拖拽中禁选文字、松手抑制后续 click，两处调用点（分组下拉成员 / 管理弹窗成员）共用一份。
+
+`App.vue` 里剩下的仓库选项卡与分组 CRUD（约 500 行）与 localStorage 持久化、切换仓库、toast 互相咬合，未在本轮动 —— 没有实机 UI 可验证时搬这块风险高于收益，单独排期。主棚三栏外壳明确不拆：三栏本身就是组件，外层只剩 flex 容器与拖宽把手，抽壳只会多一层 props 转发。
+
+## 历史区与分支列表的显示精简（2026-11-19）
+
+- [x] 历史行不再展示短 hash：一行里 7 位十六进制既认不出也背不下来，占着作者与主题的宽度。改为只留作者 + 相对时间；hash 仍在行 tooltip 里（要复制时够用）。元信息栏宽随之从 12rem 收到 10.5rem，窄容器下 9.5rem → 8rem，`.history-hash` 规则一并删除。
+- [x] 分支列表每行一个 `GitBranch` 图标：本地分支全是同一个图标、远程分支同一个，等于没有信息量。移除行首图标（一级栏「本地 / origin」各自的 `GitBranch` / `Cloud` 已经表达了类型）。当前分支仍靠**加粗 + 选中底色**区分。
+- [x] 中途曾在名字右侧加过一个主题色小圆点来强调当前分支，实机看过之后认为多余（加粗与底色已经说清楚了），已移除 —— 分支行除了名字、↑/↓ 计数之外不再有第三个装饰元素。
+- [x] 历史区日期显示英文：后端 `--date=relative` 输出 `"3 days ago"`，界面直接渲染成英文。新增 `src/lib/relDate.ts` 统一转中文（`3 天前` / `2 周前` / `3 个月前`），认不出的格式原样透出、不硬猜单位。
+- [x] 同一问题散落在 6 处：`HistoryGraph`、`DiffViewer`（标题与 blame 提示）、`FileHistoryModal`、`ReflogModal`、`ChangesPanel` 的 stash 条目、`App.vue` 的标签 tooltip。全部改走 `relDateText()`；`DiffViewer` 原来的本地 `relTime(epoch)` 也并入 `relFrom()`。
+- [x] **复合相对单位漏网**：首版正则只认「数字 + 单单位 + ago」，而 git 对跨单位的旧提交输出 `"2 years, 6 months ago"`，会退化成 `"2 years, 6 months"`——英文残留还丢了「前」，比原文更糟。改为按逗号拆段逐段翻译、末尾统一加「前」（`2 年 6 个月前`，不是「2 年前 6 个月前」）；任一段认不出就整体降级为原文，不拼出半中半英。`"in the future"`（时钟/时区导致的未来提交，导入他人仓库常见）单独显示为「未来」。
+- [x] **两处相对时间口径不一致**：同一提交，历史区走 git 的英文（`12 months ago` → 「12 个月前」），blame 提示走 `relFrom` 自己算（30 天近似 → 350 天算成 11 个月）。实测 git 2.47 的边界（330 天 → 11 months，345 天 → 12 months，365 天 → 1 year，400 天 → 1 year 1 month）后重写 `relFrom` 分档，并在测试里用同一张对照表同时验证两条路径得到同一个中文。
+- [x] 新增 `src/lib/relDate.test.ts`（26 条显式断言 + 19 个边界 × 2 条口径检查 = 64 条：英文单复数、大写、**复合单位**、**未来格式**、无法识别的片段、非相对格式、epoch 各档位、**19 个实测 git 边界的两路口径一致性**），已加入 `pnpm verify` 与 `tsconfig` 的 `exclude`（测试文件按现有约定不参与 vue-tsc，因为它们 import `node:assert`）。测试输入全部取自真实 `git log --date=relative` 输出，不自行编造格式（git 不会说 `1 day ago`，那是 `24 hours ago`）。
+
+`CommitHeatmap` 与 `UpdateDialog` 的日期是 `--date=short` 的绝对日期（`YYYY-MM-DD`），不属于相对时间，未改。`RangeDiffDialog` 的提交清单同样来自 `--date=short`：比较两个提交范围时具体日期比「3 天前」有用，刻意保持绝对日期，已在模板注明。`FileHistoryModal` 里给 AI 的上下文仍用原始英文相对时间：那是喂给模型的文本，不是界面显示。
+
+## 全部弹窗优化中的边界修复（2026-11-19）
+
+- [x] Select 组合输入时按 Esc 误关闭：组件本地 `onKey` 未经过 IME 守卫。现先检查 `isComposing`，普通 Esc 仍独立关闭下拉并停止传播。
+- [x] Select 首次展开可能按旧宽度定位：先测自然宽度，随后增加 `minWidth`，导致靠右按钮展开后越界。现先应用锚点宽度，`nextTick` 后测最终 offset 尺寸，再收敛坐标。函数探针复现 800px 视口中右边界 852px，修复后为 792px。
+- [x] 分组下拉靠近底部时成员区被固定头尾挤没：不再只使用底部剩余高度；先限定面板高度，测量后向视口内上移，分组/成员变化与 resize 都重新定位。
+- [x] Stash 加载后菜单越界、两种局部模态 Esc 取消路径不一致：菜单在列表/错误更新后重测 offset；保存和恢复确认共享带 IME 守卫的 capture Esc 监听，阻止同次按键关闭下层，关闭时清理监听。
+- [x] 克隆忙碌时遮罩可绕过关闭锁：此前仅 `overlayLayers` 的 Esc 路径有 locked，父层 close 回调直接清空 openModal。现子遮罩和父层 `imeCloseOpenModal` 都检查 cloneBusy；取消按钮及字段同时禁用。
+- [x] 阅读侧栏每次 resize 都覆盖用户手动收起/展开：FileHistory 与 Diff 仅在跨越 760px 阈值时自动调整。同一宽度区间中调整几像素保留手动状态，真实函数回归覆盖宽/窄两个方向。
+- [x] 设置字段 label 没有关联控件：补齐 9 组 for/id；Select 增加可选 id 并转交原生 button，Switch 与关闭图标补可访问名称。
+- [x] 总览选中态覆盖同步提示色：普通辅助文字仍提亮，同步数字独立使用现有 warning 前景/底色对，保持选中前后的状态语义与对比度。
+- [x] 长标题/校验说明缺少高度兜底，且极高弹窗会碰到常驻 TitleBar：统一标题与底部的最大高度及自身滚动，Confirm 校验组独立滚动、按钮位于其外；shell、设置与分组管理按 `100vh - 4rem` 限高，居中时给 `h-8` 标题栏留空间。
+- [x] FileHistory 全屏顶部被常驻 TitleBar 盖住 32px：外层仍是 `inset-0`，全屏壳体 `h-full` 顶到 y=0。对齐 DiffViewer / RangeDiffDialog，改为 `inset-x-0 top-8 bottom-0`。
+- [x] MR 生成中关闭按钮写着「取消」：容易被读成「取消整个弹窗」，也说不清生成会不会继续。实际关闭会走到 App 的 watch 调用 `abortAi()`，请求确实被掐断，所以 `busy` 时文案改为「取消生成」——按钮说的就是它真做的事。
+- [x] 页脚自身滚动会把主动作挤进滚动区：`.dialog-footer` 去掉 `max-height` 与 `overflow-y`，改由 `.dialog-footnote` 单独限高滚动，说明再长按钮也不离屏。
+- [x] 工作流确认的参数标签被 `truncate` 截断且无完整入口：去掉截断改为换行；分支前缀下拉补可见语义（`Select` 新增可选 `label` 转成 aria-label），并按槽位给出「分支前缀：{参数名}」。
+- [x] 批次进度窗的失败原因挂在展开按钮内部：想选中或滚动错误文本会把该仓库折叠。错误块移出按钮，独立限高滚动且可聚焦。
+- [x] 侧栏自动收起是死代码：`FileHistoryModal` 与 `DiffViewer` 都按 `innerWidth < 760` 自动开合左列表，而窗口 `minWidth` 是 860，条件永远不成立，只白挂一个 resize 监听。移除阈值判断与 FileHistory 的窗口监听，收起改为纯手动；DiffViewer 的 `winW` 保留（它还用于「列表不超过窗口 45%」的宽度上限）。
+- [x] 短窗口下正文被固定区压没：`.dialog-footer` 内的校验区与按钮分成两层，按钮行 `shrink-0` 恒定在末行；`.dialog-body` 给 4rem 保底高度。标题 ≤25vh、页脚最多「校验 25vh 或说明 20vh + 按钮行」（两者不同时出现），合计远低于 100vh，保底不会被壳裁切。
+
+此前自检覆盖业务纯函数和搜索 composable，不挂载上述弹窗或直接触发其本地键盘/定位函数，因此未捕获这些路径。本轮先用实际组件函数/响应式 watch 稳定复现逻辑问题，修复后回归定位、IME、传播、清理、克隆关闭和侧栏阈值；标签关联使用模板 AST 核对。
+
+无法以当前非浏览器检查替代的人工最小步骤：最小桌面窗口（860×520）、字号 20，打开包含长明细/长校验文案的确认框与长名单分组管理；应能读到标题并滚动正文/校验区，取消与执行按钮可达。分组菜单靠底部打开或缩窗后应上移，成员区和管理入口均可见。CSS 约束计算验证不能视为实际桌面渲染结果。
+
+## 分组管理弹窗的搜索与批量选择
+
+- [x] 搜索隐藏已选仓库后，跨分组移入提示少算。根因：`pickedFromOther` 只遍历当前搜索结果，但提交使用全部已选路径，提示与实际操作范围不同。修复：从全部可加入仓库派生 `pickedRepos`，数量、跨组提示和提交共同使用这一集合，并过滤已关闭或已在目标组的仓库。
+- [x] 全选 / 取消全选搜索结果会丢掉其他结果中的选择。根因：直接用当前候选列表新建 Set，覆盖整个已选集合。修复：复制原集合，只对当前搜索结果增删；其他查询下的选择保留。
+
+此前 `repoGroups.test.ts` 覆盖分组切分等纯函数，不覆盖弹窗内的搜索与勾选状态。修改前用读取实际组件函数的只读 Node 探针稳定复现两项失败；修改后通过实际 script setup（Vue ref/computed/watch）的执行验证搜索、全选 / 取消、半选、跨组提示、提交 payload、切组清理和已关闭仓库过滤。未新增 UI 单测文件。
+
+人工最小复现：在目标分组的“添加仓库”中选择一个来自其他组的仓库 A，搜索仅命中 B；底部仍应提示 A 将跨组移入。全选 B 后数量为 2，再取消全选 B，A 仍被保留；清空搜索可看到 A 仍勾选。
+
+
 ## 提示条
 
 - [x] Toast 文字被挤成竖排 / 消失时文字变形 → **根因三层**：①容器宽度由最前面那张卡片决定，它一消失宽度骤减，剩下的卡片重新排版；②改用 JS 量宽度再写死，量的是「已经被挤窄的宽度」（循环依赖），且隐藏尺子带 height:0 + overflow:hidden，读到的是被裁后的值，越量越窄；③中文的 min-content 就是单个字，宽度一旦塌到几十像素就必然排成一列。修复：宽度交给 CSS `width:max-content` 由浏览器按内容定宽，JS 读到实际宽度后只写 `min-width` 做「别比之前更窄」的冻结，并加 160px 下限兜底；退出动画只渐隐、不再收缩。现有自检侧重纯函数，不覆盖组件布局 —— 复现步骤：连续触发长短不同的提示，等最长那条先消失，看剩余提示是否重排。

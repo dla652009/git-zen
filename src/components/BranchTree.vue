@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { ChevronDown } from "@lucide/vue";
+import { ChevronDown, FolderGit2 } from "@lucide/vue";
+import { Tooltip } from "@/components/ui";
 import type { Branch } from "../gitApi";
 import type { BNode } from "../branchTree";
 
@@ -32,9 +33,17 @@ const props = withDefaults(
     /** 平铺模式：不渲染文件夹层，把所有叶子拉平成一列（显示完整分支名）。
      *  只有组件根实例需要关注它 —— 递归子节点不会再出现在平铺模式里。 */
     flat?: boolean;
+    /** 分支名 → 在**别的目录**检出它的工作树路径。
+     *  这类分支点一下就切不过去，先标出来比等用户撞上 fatal 强。 */
+    ownedElsewhere?: ReadonlyMap<string, string>;
   }>(),
   { depth: 0, flat: false },
 );
+
+/** 这个分支是否已被别的目录占用；返回占用路径或空串 */
+function ownedBy(b: Branch): string {
+  return props.ownedElsewhere?.get(b.name) ?? "";
+}
 
 // 平铺：递归收集所有叶子，按完整分支名排序。
 // 用完整名（feature/login 而不是叶子段 login）——平铺时没有层级上下文，
@@ -102,8 +111,10 @@ function toggle(path: string) {
       v-for="n in flatLeaves"
       :key="n.path"
       :class="[
-        'relative flex cursor-pointer items-center gap-1 py-1.5 pr-3 transition-colors duration-fast hover:bg-hover',
-        n.branch!.current && 'font-semibold text-primary',
+        'relative flex cursor-pointer items-center gap-1 py-1.5 pr-3 transition-colors duration-fast select-none',
+        n.branch!.current
+          ? 'bg-row-selected font-semibold text-foreground'
+          : 'hover:bg-hover',
       ]"
       :style="{ paddingLeft: TREE_BASE + 'px', lineHeight: ROW_LEADING }"
       :title="branchTitle(n.branch!)"
@@ -112,9 +123,15 @@ function toggle(path: string) {
       @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
     >
       <span class="truncate">{{ n.branch!.name }}</span>
+      <!-- 已在别的目录检出：点一下切不过去，先标出来 -->
+      <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
+        <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+      </Tooltip>
       <span class="ml-auto shrink-0 pl-1 text-2xs leading-none tabular-nums">
-        <span v-if="n.branch!.ahead" class="mr-0.5 text-[var(--c-mod)]">↑{{ n.branch!.ahead }}</span>
-        <span v-if="n.branch!.behind" class="text-[var(--c-conf)]">↓{{ n.branch!.behind }}</span>
+        <!-- 当前分支有选中底色时，语义色 c-mod 在 light/latte/xp 上不足 4.5；
+             方向由 ↑/↓ 箭头表达，颜色让位给前景色。 -->
+        <span v-if="n.branch!.ahead" class="mr-0.5" :class="n.branch!.current ? 'text-foreground' : 'text-[var(--c-mod)]'">↑{{ n.branch!.ahead }}</span>
+        <span v-if="n.branch!.behind" :class="n.branch!.current ? 'text-foreground' : 'text-[var(--c-conf)]'">↓{{ n.branch!.behind }}</span>
       </span>
     </li>
   </template>
@@ -130,12 +147,13 @@ function toggle(path: string) {
           v-for="x in guideXs"
           :key="x"
           aria-hidden="true"
-          class="pointer-events-none absolute inset-y-0 w-px bg-border"
+          class="pointer-events-none absolute inset-y-0 w-px bg-border-soft"
           :style="{ left: x + 'px' }"
         />
         <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsed.has(n.path) && '-rotate-90'" />
         <span class="truncate text-muted-foreground" :title="`${n.seg}（含 ${n.count} 个分支）`">{{ n.seg }}</span>
-        <span class="shrink-0 text-2xs tabular-nums opacity-60">{{ n.count }}</span>
+        <!-- 数量与一级分组同一列右对齐：目录层级再深，数字也不会跟着名字左右漂 -->
+        <span class="ml-auto shrink-0 pl-2 text-2xs text-muted-foreground tabular-nums">{{ n.count }}</span>
       </div>
       <!-- 文件夹的展开/收起与一级分组同一套高度动画（class 见 style.css 的 .collapse-*）。
            内层 div 是唯一 grid item：BranchTree 是多根 fragment，直接做 0fr 只压得动第一行。
@@ -147,6 +165,7 @@ function toggle(path: string) {
               v-model="collapsed"
               :nodes="n.children"
               :depth="(props.depth ?? 0) + 1"
+              :owned-elsewhere="props.ownedElsewhere"
               @switch="emit('switch', $event)"
               @menu="(b, x, y) => emit('menu', b, x, y)"
             />
@@ -159,8 +178,10 @@ function toggle(path: string) {
     <li
       v-else
       :class="[
-        'relative flex cursor-pointer items-center gap-1 py-1.5 pr-3 transition-colors duration-fast hover:bg-hover',
-        n.branch?.current && 'font-semibold text-primary',
+        'relative flex cursor-pointer items-center gap-1 py-1.5 pr-3 transition-colors duration-fast select-none',
+        n.branch?.current
+          ? 'bg-row-selected font-semibold text-foreground'
+          : 'hover:bg-hover',
       ]"
       :style="{ paddingLeft: TREE_BASE + (props.depth ?? 0) * STEP + LEAF_OFFSET + 'px', lineHeight: ROW_LEADING }"
       :title="branchTitle(n.branch!)"
@@ -172,13 +193,18 @@ function toggle(path: string) {
         v-for="x in guideXs"
         :key="x"
         aria-hidden="true"
-        class="pointer-events-none absolute inset-y-0 w-px bg-border"
+        class="pointer-events-none absolute inset-y-0 w-px bg-border-soft"
         :style="{ left: x + 'px' }"
       />
       <span class="truncate">{{ n.seg }}</span>
+      <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
+        <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+      </Tooltip>
       <span class="ml-auto shrink-0 pl-1 text-2xs leading-none tabular-nums">
-        <span v-if="n.branch!.ahead" class="mr-0.5 text-[var(--c-mod)]">↑{{ n.branch!.ahead }}</span>
-        <span v-if="n.branch!.behind" class="text-[var(--c-conf)]">↓{{ n.branch!.behind }}</span>
+        <!-- 当前分支有选中底色时，语义色 c-mod 在 light/latte/xp 上不足 4.5；
+             方向由 ↑/↓ 箭头表达，颜色让位给前景色。 -->
+        <span v-if="n.branch!.ahead" class="mr-0.5" :class="n.branch!.current ? 'text-foreground' : 'text-[var(--c-mod)]'">↑{{ n.branch!.ahead }}</span>
+        <span v-if="n.branch!.behind" :class="n.branch!.current ? 'text-foreground' : 'text-[var(--c-conf)]'">↓{{ n.branch!.behind }}</span>
       </span>
     </li>
   </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from "vue";
-import { X, Bot, Maximize2, Minimize2, Search, ChevronDown, ListTree, List, Folder } from "@lucide/vue";
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
+import { Bot, ChevronDown, ListTree, List, Folder, PanelLeftClose, PanelLeftOpen, Plus } from "@lucide/vue";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import * as api from "../gitApi";
 import { AI_PROMPTS, aiComplete, clipForAI, aiCacheRead, aiCacheWrite, isAbortError } from "../ai";
@@ -11,6 +11,7 @@ import { useDiffSearch } from "../composables/useDiffSearch";
 // 的期待是一样的，第二份实现迟早会分叉
 import { buildFileRows, type FileRow } from "../lib/fileTree";
 import { humanizeMsg } from "../lib/errors";
+import { relDateText, relFrom } from "../lib/relDate";
 import { FileDown } from "@lucide/vue";
 
 const savedTip = ref(false);
@@ -32,8 +33,10 @@ async function saveExplainToFile() {
     err.value = humanizeMsg(e);
   }
 }
-import { Badge, Button, Spinner, Md, Tooltip } from "@/components/ui";
+import { Badge, Button, Spinner, Md, Tooltip, toast } from "@/components/ui";
 import DiffSearchBar from "./DiffSearchBar.vue";
+import DiffDialogActions from "./DiffDialogActions.vue";
+import DiffLineText from "./DiffLineText.vue";
 
 export interface DiffTarget {
   path: string;
@@ -56,7 +59,7 @@ const props = defineProps<{
   file?: DiffTarget;
   commit?: CommitTarget;
 }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; refresh: [] }>();
 
 const text = ref("");
 const loading = ref(true);
@@ -65,15 +68,44 @@ const err = ref("");
 // 与「折行」一样是纯展示状态，关掉弹层即恢复默认尺寸，不持久化
 const fullscreen = ref(false);
 
+// 逐块暂存只对「已跟踪文本文件的工作区 diff」开放。预览与展示共用同一份后端 diff，
+// 界面上的 hunk 标题与下方返回的下标天然对齐；cached / untracked / conflict 不取预览。
+const hunkPreview = ref<api.HunkPreview | null>(null);
+const stageBusy = ref<number | null>(null);
+const stageNote = ref<{ kind: "ok" | "err"; text: string } | null>(null);
+const diffScroll = ref<HTMLElement | null>(null);
+
+const isWorktreeDiff = computed(
+  () => !!props.file && !props.file.cached && !props.file.untracked && !props.file.conflict,
+);
+
+// 切仓库后这份 diff 已经不属于当前仓库：直接关闭，避免把 A 仓库的块按旧指纹暂存进 B 仓库
+watch(() => props.repo, () => emit("close"));
+
+async function reloadWorktreeDiff(keepScroll = false) {
+  if (!props.file) return;
+  const top = diffScroll.value?.scrollTop ?? 0;
+  const p = await api.worktreePreview(props.repo, props.file.path);
+  hunkPreview.value = p;
+  text.value = p.text;
+  await nextTick();
+  if (keepScroll && diffScroll.value) diffScroll.value.scrollTop = top;
+}
+
 onMounted(async () => {
   try {
     if (props.commit) {
       text.value = await api.show(props.repo, props.commit.hash);
     } else if (props.file) {
-      // 未跟踪文件没有 git diff，后端读文件内容合成“全新增”预览
-      text.value = props.file.untracked
-        ? await api.diffUntracked(props.repo, props.file.path)
-        : await api.diff(props.repo, [props.file.path], props.file.cached);
+      if (isWorktreeDiff.value) {
+        // 预览接口同时给 diff 与暂存指纹，避免展示内容和可暂存内容来自两次不同的 git diff
+        await reloadWorktreeDiff();
+      } else {
+        // 未跟踪文件没有 git diff，后端读文件内容合成“全新增”预览
+        text.value = props.file.untracked
+          ? await api.diffUntracked(props.repo, props.file.path)
+          : await api.diff(props.repo, [props.file.path], props.file.cached);
+      }
     }
   } catch (e) {
     err.value = humanizeMsg(e);
@@ -198,6 +230,84 @@ const rootEl = ref<HTMLElement | null>(null);
 // 正在渲染的是第几段（左列表选中的文件）
 const curSectionIdx = computed(() => sections.value.findIndex((s) => s.file === selectedFile.value));
 const curLines = computed(() => sections.value[curSectionIdx.value]?.lines ?? []);
+
+// hunk 标题行 → 后端 headers 的下标。只认标准 unified 的 `@@ -a,b +c,d @@`；
+// stageable=false（二进制、冲突、重命名等）时一个都不标，界面不出现按钮。
+const hunkIndexByLine = computed(() => {
+  const m = new Map<number, number>();
+  if (!hunkPreview.value?.stageable) return m;
+  let n = 0;
+  curLines.value.forEach((l, i) => {
+    if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(l.text)) m.set(i, n++);
+  });
+  return m;
+});
+function hunkOrdinal(li: number): number | undefined {
+  return hunkIndexByLine.value.get(li);
+}
+function hunkLabel(li: number): string {
+  const n = hunkOrdinal(li);
+  return n === undefined ? "" : `暂存第 ${n + 1} 个块`;
+}
+
+/** 只暂存某一块。成功后重取预览（该块会从工作区 diff 消失），并让 App 走统一刷新。 */
+async function stageHunkAt(li: number) {
+  const ordinal = hunkOrdinal(li);
+  const p = hunkPreview.value;
+  if (ordinal === undefined || !p || !p.stageable || stageBusy.value !== null) return;
+  stageBusy.value = ordinal;
+  stageNote.value = null;
+  const top = diffScroll.value?.scrollTop ?? 0;
+  let staged = false;
+  try {
+    await api.stageHunks(props.repo, props.file!.path, [ordinal], p.token);
+    staged = true;
+    emit("refresh");
+    toast("已暂存所选块");
+    await reloadWorktreeDiff(true);
+  } catch (e) {
+    const msg = humanizeMsg(e);
+    if (staged) {
+      // 暂存已经成功，只是重新取预览失败：别让错误文案听起来像没暂存上
+      stageNote.value = { kind: "err", text: `已暂存所选块，但刷新预览失败：${msg}` };
+    } else if (msg.includes("预览已过期")) {
+      // 过期说明工作区/索引已变，直接载入最新预览；让用户看清后重新选择
+      try {
+        await reloadWorktreeDiff(true);
+        stageNote.value = {
+          kind: "err",
+          text: "预览已过期，已载入最新内容；请确认后重新选择要暂存的块。",
+        };
+      } catch (e2) {
+        stageNote.value = { kind: "err", text: `${msg} ${humanizeMsg(e2)}` };
+      }
+    } else {
+      stageNote.value = { kind: "err", text: msg };
+    }
+  } finally {
+    stageBusy.value = null;
+    await nextTick();
+    if (diffScroll.value) {
+      diffScroll.value.scrollTop = top;
+      // 原按钮可能已随 hunk 消失，焦点交回 diff 区域，键盘用户不会掉到页面开头
+      diffScroll.value.focus({ preventScroll: true });
+    }
+  }
+}
+
+async function refreshPreview() {
+  if (!isWorktreeDiff.value || stageBusy.value !== null) return;
+  stageNote.value = null;
+  const top = diffScroll.value?.scrollTop ?? 0;
+  try {
+    await reloadWorktreeDiff(true);
+  } catch (e) {
+    stageNote.value = { kind: "err", text: humanizeMsg(e) };
+  } finally {
+    await nextTick();
+    if (diffScroll.value) diffScroll.value.scrollTop = top;
+  }
+}
 const { searchOpen, q, cur, found, count, hitRow, segsFor, goTo, toggleSearch, closeSearch } =
   useDiffSearch({
     sections,
@@ -252,20 +362,6 @@ interface BlameEntry {
 }
 const blameStore = ref<Map<string, Map<number, BlameEntry>>>(new Map());
 
-function relTime(epoch: number): string {
-  const s = Math.max(0, Math.floor(Date.now() / 1000 - epoch));
-  if (s < 60) return "刚刚";
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m} 分钟前`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h} 小时前`;
-  const d = Math.floor(h / 24);
-  if (d < 30) return `${d} 天前`;
-  const mo = Math.floor(d / 30);
-  if (mo < 12) return `${mo} 个月前`;
-  return `${Math.floor(mo / 12)} 年前`;
-}
-
 watch(
   () => [sections.value, selectedFile.value] as const,
   async ([secs, sel]) => {
@@ -291,14 +387,14 @@ watch(
 
 function tipFor(l: PatchLine): string {
   const generic = props.commit
-    ? `修改：${props.commit.author} · ${props.commit.date}`
+    ? `修改：${props.commit.author} · ${relDateText(props.commit.date)}`
     : props.file
       ? `文件：${props.file.path}${props.file.cached ? "（已暂存）" : "（工作区）"}`
       : "";
   const blameOf = (line?: number) =>
     line !== undefined ? blameStore.value.get(selectedFile.value)?.get(line) : undefined;
   const attribution = (b: BlameEntry) =>
-    `最后修改：${b.author} · ${relTime(b.time)}（${b.hash.slice(0, 8)}）`;
+    `最后修改：${b.author} · ${relFrom(b.time)}（${b.hash.slice(0, 8)}）`;
   if (props.commit) {
     if (l.text.startsWith("+")) return generic; // 本次提交新增 → 归属当前提交作者
     const b = blameOf(l.oldLine);
@@ -315,7 +411,18 @@ const listW = ref(Number(localStorage.getItem("gz.diffListW")) || 256);
 const winW = ref(window.innerWidth);
 const maxListW = computed(() => Math.min(560, Math.round(winW.value * 0.45)));
 const listWShown = computed(() => Math.min(maxListW.value, Math.max(160, listW.value)));
-const onWinResize = () => (winW.value = window.innerWidth);
+
+// 左列表可手动收起：栏宽即使有上限也仍占窗口比例（最多 45%），想专注读 diff 时可以折起来。
+// 只有「换文件」需要它，收起不影响正在读的内容。纯本地展示状态，不落盘。
+// 不再按窗口宽度自动开合 —— 窗口最小宽 860，那个阈值永远不成立，等同死代码。
+const listOpen = ref(true);
+// 当前是第几个文件：左列表收起时，位置感只能从这里来
+const selectedIdx = computed(() => sections.value.findIndex((s) => s.file === selectedFile.value));
+const selectedNo = computed(() => (selectedIdx.value < 0 ? 0 : selectedIdx.value + 1));
+
+const onWinResize = () => {
+  winW.value = window.innerWidth;
+};
 let resizeStartX = 0;
 let resizeStartW = 0;
 function startListResize(e: MouseEvent) {
@@ -364,69 +471,91 @@ onUnmounted(() => {
          否则两个 rounded 会同时留在 class 上、由产物 CSS 顺序决定谁赢 -->
     <div
       class="pop-in surface flex flex-col"
-      :class="fullscreen ? 'h-full w-full' : 'h-[80vh] w-[80vw] rounded-lg'"
+      :class="fullscreen ? 'h-full w-full' : 'dialog-shell h-[80vh] w-[80vw] rounded-lg'"
     >
-      <header class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <span id="dlg-diff-title" class="truncate font-medium">
-          {{ commit ? commit.subject : file?.path }}
+      <header class="flex shrink-0 items-start gap-2 border-b border-border px-3 py-2">
+        <!-- 标题两行：第一行标题 / 路径（超长截断，完整值走 title），第二行是身份与位置。
+             收起左列表、标题被截断时，「看的是哪个文件、第几个 / 共几个」仍读得到 -->
+        <div class="min-w-0 flex-1">
+          <div
+            id="dlg-diff-title"
+            class="truncate font-medium"
+            :title="commit ? commit.subject : file?.path"
+          >
+            {{ commit ? commit.subject : file?.path }}
+          </div>
+          <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
+            <span class="shrink-0">
+              {{ commit ? `${commit.author} · ${relDateText(commit.date)}` : file?.cached ? "已暂存的变更" : "工作区变更" }}
+            </span>
+            <template v-if="sections.length">
+              <span aria-hidden="true">·</span>
+              <span class="shrink-0">文件 {{ selectedNo }} / {{ sections.length }}</span>
+            </template>
+            <Badge v-if="file?.conflict" variant="warning">合并冲突</Badge>
+          </div>
+        </div>
+        <span class="flex shrink-0 items-center gap-0.5">
+          <!-- 收起左列表：栏宽上限仍会吃掉近半数窗口宽，折行后的 diff 很难读 -->
+          <Tooltip v-if="sections.length > 1" :text="listOpen ? '收起文件列表' : '展开文件列表'">
+            <Button
+              variant="quiet"
+              size="icon"
+              class="h-6 w-6"
+              :aria-label="listOpen ? '收起文件列表' : '展开文件列表'"
+              :aria-pressed="listOpen"
+              @click="listOpen = !listOpen"
+            >
+              <PanelLeftClose v-if="listOpen" class="size-3.5" />
+              <PanelLeftOpen v-else class="size-3.5" />
+            </Button>
+          </Tooltip>
+          <!-- 搜索 / 全屏 / 关闭 三个按钮与 FileHistoryModal 共用一份实现 -->
+          <DiffDialogActions
+            :search-open="searchOpen"
+            :fullscreen="fullscreen"
+            @toggle-search="toggleSearch"
+            @toggle-fullscreen="fullscreen = !fullscreen"
+            @close="emit('close')"
+          >
+            <!-- 视图切换：只有一个文件时没有层级可省，按钮就不出现。
+                 图标画的是「切过去会变成什么」，不是当前是什么 -->
+            <Tooltip v-if="sections.length > 1" :text="flatView ? '切换到目录树' : '切换到平铺列表'">
+              <Button
+                variant="quiet"
+                size="icon"
+                class="h-6 w-6"
+                :aria-label="flatView ? '切换到目录树' : '切换到平铺列表'"
+                @click="toggleChangeView"
+              >
+                <ListTree v-if="flatView" class="size-3.5" />
+                <List v-else class="size-3.5" />
+              </Button>
+            </Tooltip>
+            <template #before-close>
+              <Tooltip :text="savedPatchTip ? '已导出 ✓' : '导出 .patch'">
+                <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="导出 patch" @click="exportPatch">
+                  <FileDown class="size-3.5" />
+                </Button>
+              </Tooltip>
+              <Tooltip v-if="settings.aiEnabled === 'on'" text="AI 解释这段变更">
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  class="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  aria-label="AI 解释变更"
+                  :disabled="explainBusy"
+                  @click="explain"
+                >
+                  <Spinner v-if="explainBusy" :size="12" />
+                  <Bot v-else class="size-3.5 text-primary" />
+                AI 解释
+                </Button>
+              </Tooltip>
+              <span class="mx-0.5 h-4 w-px shrink-0 bg-border" />
+            </template>
+          </DiffDialogActions>
         </span>
-        <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
-          {{ commit ? `${commit.author} · ${commit.date}` : file?.cached ? "已暂存的变更" : "工作区变更" }}
-        </span>
-        <Badge v-if="file?.conflict" variant="warning">合并冲突</Badge>
-        <span class="flex-1" />
-        <Tooltip text="搜索（Ctrl+F）">
-          <Button
-            variant="ghost"
-            size="icon"
-            class="h-6 w-6"
-            data-search-toggle
-            aria-label="在 diff 里搜索"
-            :aria-pressed="searchOpen"
-            @click="toggleSearch"
-          >
-            <Search class="size-3.5" />
-          </Button>
-        </Tooltip>
-        <!-- 视图切换：只有一个文件时没有层级可省，按钮就不出现。
-             图标画的是「切过去会变成什么」，不是当前是什么 -->
-        <Tooltip v-if="sections.length > 1" :text="flatView ? '切换到目录树' : '切换到平铺列表'">
-          <Button
-            variant="ghost"
-            size="icon"
-            class="h-6 w-6"
-            :aria-label="flatView ? '切换到目录树' : '切换到平铺列表'"
-            @click="toggleChangeView"
-          >
-            <ListTree v-if="flatView" class="size-3.5" />
-            <List v-else class="size-3.5" />
-          </Button>
-        </Tooltip>
-        <Tooltip :text="fullscreen ? '退出全屏' : '全屏查看'">
-          <Button
-            variant="ghost"
-            size="icon"
-            class="h-6 w-6"
-            :aria-label="fullscreen ? '退出全屏' : '全屏查看'"
-            :aria-pressed="fullscreen"
-            @click="fullscreen = !fullscreen"
-          >
-            <Minimize2 v-if="fullscreen" class="size-3.5" />
-            <Maximize2 v-else class="size-3.5" />
-          </Button>
-        </Tooltip>
-        <Tooltip :text="savedPatchTip ? '已导出 ✓' : '导出 .patch'">
-          <Button variant="ghost" size="icon" class="h-6 w-6" aria-label="导出 patch" @click="exportPatch">
-            <FileDown class="size-3.5" />
-          </Button>
-        </Tooltip>
-        <Tooltip v-if="settings.aiEnabled === 'on'" text="AI 解释这段变更">
-          <Button variant="ghost" size="sm" aria-label="AI 解释变更" :disabled="explainBusy" @click="explain">
-            <Spinner v-if="explainBusy" :size="14" />
-            <Bot v-else class="size-3.5 text-primary" />
-          </Button>
-        </Tooltip>
-        <Button variant="ghost" size="icon" aria-label="关闭" @click="emit('close')"><X class="size-4" /></Button>
       </header>
 
       <!-- 搜索栏：常驻会白占 36px 高，所以由 header 的按钮或 Ctrl+F 开关 -->
@@ -439,9 +568,30 @@ onUnmounted(() => {
         @close="closeSearch"
       />
 
+      <!-- 逐块暂存的就地反馈：过期时可直接重取预览，避免用户只能关窗重开 -->
+      <div
+        v-if="stageNote"
+        class="flex shrink-0 items-start gap-2 border-b border-border px-3 py-1.5 text-xs"
+        :class="stageNote.kind === 'err' ? 'text-destructive' : 'text-muted-foreground'"
+        role="status"
+        aria-live="polite"
+      >
+        <span class="min-w-0 flex-1 leading-relaxed">{{ stageNote.text }}</span>
+        <Button
+          v-if="stageNote.kind === 'err' && isWorktreeDiff"
+          variant="ghost"
+          size="sm"
+          class="h-5 shrink-0 px-1.5 text-xs"
+          @click="refreshPreview"
+        >
+          刷新预览
+        </Button>
+      </div>
+
         <!-- 双栏：左文件列表 / 右选中文件的 diff（参考 FileHistoryModal 布局） -->
         <div class="flex min-h-0 flex-1">
         <aside
+          v-if="listOpen && sections.length > 1"
           class="shrink-0 overflow-y-auto border-r border-border"
           :style="{ width: listWShown + 'px' }"
         >
@@ -450,7 +600,7 @@ onUnmounted(() => {
               <!-- 目录行：点整行展开/收起（与变更列表同一套交互） -->
               <li
                 v-if="row.kind === 'dir'"
-                class="flex cursor-pointer items-center gap-1 border-b border-border/60 py-2 pr-3 text-xs whitespace-nowrap transition-colors duration-fast select-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+                class="flex cursor-pointer items-center gap-1 border-b border-border-soft py-2 pr-3 text-xs whitespace-nowrap transition-colors duration-fast select-none hover:bg-hover focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
                 :style="{ paddingLeft: 12 + row.depth * 12 + 'px' }"
                 tabindex="0"
                 role="button"
@@ -474,18 +624,21 @@ onUnmounted(() => {
                    平铺模式 label 就是完整路径 -->
               <li
                 v-if="row.kind === 'file'"
-                class="cursor-pointer border-b border-border/60 py-2 pr-3 transition-colors duration-fast hover:bg-hover"
-                :class="selectedFile === row.item.file && 'bg-primary-soft'"
+                class="cursor-pointer border-b border-border-soft py-2 pr-3 transition-colors duration-fast"
+                :class="selectedFile === row.item.file ? 'bg-row-selected' : 'hover:bg-hover'"
                 :style="{ paddingLeft: 12 + row.depth * 12 + 'px' }"
                 :title="row.item.file"
                 @click="pickFile(row.item.file)"
               >
                 <div class="truncate text-xs font-medium">{{ row.label }}</div>
-                <div class="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+                <div
+                  class="mt-0.5 flex items-center gap-2 text-xs"
+                  :class="selectedFile === row.item.file ? 'text-foreground' : 'text-muted-foreground'"
+                >
                   <span class="tabular-nums">{{ row.item.lines.length }} 行</span>
                   <span
                     v-if="q.trim() && hitsOfFile(row.item.file)"
-                    class="shrink-0 rounded-xs bg-primary/15 px-1 text-2xs text-primary tabular-nums"
+                    class="shrink-0 rounded-xs bg-primary-soft px-1 text-2xs text-foreground tabular-nums"
                     >{{ hitsOfFile(row.item.file) }} 处</span
                   >
                 </div>
@@ -494,11 +647,13 @@ onUnmounted(() => {
           </ul>
         </aside>
         <!-- 文件列表拖宽把手 -->
-        <div class="w-1 shrink-0 cursor-col-resize transition-colors duration-fast hover:bg-primary/40" @mousedown="startListResize" />
-        <div class="min-w-0 flex-1 select-text overflow-auto p-3 font-mono text-xs leading-5">
+        <div v-if="listOpen && sections.length > 1" class="w-1 shrink-0 cursor-col-resize transition-colors duration-fast hover:bg-primary/40" @mousedown="startListResize" />
+        <div ref="diffScroll" tabindex="-1" class="min-w-0 flex-1 select-text overflow-auto p-3 font-mono text-xs leading-5 focus:outline-none">
           <Spinner v-if="loading" label="加载中…" />
           <div v-else-if="err" class="text-destructive">{{ err }}</div>
-          <div v-else-if="!sections.length" class="text-muted-foreground">没有文件变更。</div>
+          <div v-else-if="!sections.length" class="text-muted-foreground">
+            {{ isWorktreeDiff ? "这个文件没有未暂存的改动。" : "没有文件变更。" }}
+          </div>
           <template v-else>
             <div
               class="mb-2 truncate rounded-md bg-muted/60 px-2 py-1 font-mono text-xs text-muted-foreground"
@@ -514,11 +669,20 @@ onUnmounted(() => {
               :class="l.cls"
               class="flex"
               :title="tipFor(l)"
-            ><span class="w-10 shrink-0 select-none pr-1.5 text-right tabular-nums opacity-45">{{ l.oldLine ?? "" }}</span><span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums opacity-45">{{ l.newLine ?? "" }}</span><span class="min-w-0 flex-1" :data-hit="hitRow === li ? '1' : undefined"><template v-if="segsFor(li)"><span
-              v-for="(g, k) in segsFor(li)!"
-              :key="k"
-              :class="g.hit && g.at === cur ? 'rounded-xs bg-primary/40' : g.hit ? 'bg-primary/15' : ''"
-            >{{ g.t }}</span></template><template v-else>{{ l.text || " " }}</template></span></span></pre>
+            ><span class="w-10 shrink-0 select-none pr-1.5 text-right tabular-nums opacity-45">{{ l.oldLine ?? "" }}</span><span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums opacity-45">{{ l.newLine ?? "" }}</span><span class="min-w-0 flex-1" :data-hit="hitRow === li ? '1' : undefined"><DiffLineText
+              :segs="segsFor(li)"
+              :current="cur"
+              :text="l.text"
+            /></span><Button
+              v-if="hunkOrdinal(li) !== undefined"
+              variant="ghost"
+              size="icon"
+              class="ml-2 size-5 shrink-0 text-foreground"
+              :disabled="stageBusy !== null"
+              :aria-label="hunkLabel(li)"
+              title="只暂存这一块改动"
+              @click.stop="stageHunkAt(li)"
+            ><Spinner v-if="stageBusy === hunkOrdinal(li)" :size="12" /><Plus v-else class="size-3.5" /></Button></span></pre>
           </template>
         </div>
       </div>

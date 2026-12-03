@@ -14,6 +14,8 @@ pub fn run() {
             git::git_log,
             git::git_branches,
             git::git_diff,
+            git::git_worktree_preview,
+            git::git_stage_hunks,
             git::git_fetch,
             git::git_show,
             git::git_diff_untracked,
@@ -42,6 +44,8 @@ pub fn run() {
             git::git_write_file,
             git::git_read_file,
             git::git_remote_url,
+            git::git_remote_set,
+            git::git_open_path,
             git::git_show_file,
             git::git_read_repo_file,
             git::git_blame,
@@ -70,6 +74,9 @@ pub fn run() {
             git::git_op_state,
             git::git_op_continue,
             git::git_worktree_list,
+            git::git_worktree_add,
+            git::git_worktree_remove,
+            git::git_worktree_prune,
             git::git_squash_recent,
             git::git_squash_range
         ])

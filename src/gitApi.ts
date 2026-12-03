@@ -64,6 +64,12 @@ export const log = (
   });
 export const remoteUrl = (repo: string) =>
   invoke<string>("git_remote_url", { repo });
+// 写 origin 地址：没有就 add，有就 set-url；只改配置，不碰上游和网络
+export const remoteSet = (repo: string, url: string) =>
+  invoke<void>("git_remote_set", { repo, url });
+/** 用系统默认关联应用打开仓库内文件（冲突文件等）。路径必须是仓库内已存在的文件 */
+export const openRepoPath = (repo: string, path: string) =>
+  invoke<void>("git_open_path", { repo, path });
 export const branches = (repo: string) =>
   invoke<Branch[]>("git_branches", { repo });
 export const diff = (repo: string, paths: string[], cached: boolean) =>
@@ -92,6 +98,25 @@ export const show = (repo: string, hash: string) =>
   invoke<string>("git_show", { repo, hash });
 export const diffUntracked = (repo: string, path: string) =>
   invoke<string>("git_diff_untracked", { repo, path });
+
+// 逐块暂存：预览返回工作区 diff、指纹和可暂存的 hunk 标题；text 只用于展示。
+// 不可暂存时 stageable=false，reason 是一句给人看的原因。
+export interface HunkPreview {
+  text: string;
+  token: string;
+  stageable: boolean;
+  reason: string;
+  headers: string[];
+}
+export const worktreePreview = (repo: string, path: string) =>
+  invoke<HunkPreview>("git_worktree_preview", { repo, path });
+// indices 是 preview.headers 的下标；token 原样带回，过期会被后端拒绝且不改索引
+export const stageHunks = (
+  repo: string,
+  path: string,
+  indices: number[],
+  token: string,
+) => invoke<void>("git_stage_hunks", { repo, path, indices, token });
 export const stage = (repo: string, paths: string[]) =>
   invoke<void>("git_stage", { repo, paths });
 export const unstage = (repo: string, paths: string[]) =>
@@ -284,7 +309,7 @@ export const squashRange = (repo: string, baseHash: string, message: string) =>
   invoke<void>("git_squash_range", { repo, baseHash, message });
 
 // 工作树（worktree）：只读列表。字段与 git.rs 的 WorktreeEntry 一一对应。
-// 第一期只有 list —— 新建/移除/prune 见 docs/DESIGN-WORKTREE.md 的 S3，尚未实现。
+// 第一期只有 list —— 新建/移除/prune 见 docs/design/DESIGN-WORKTREE.md 的 S3，尚未实现。
 export interface WorktreeEntry {
   /** 工作树目录绝对路径（git 原样输出，Windows 上是正斜杠） */
   path: string;
@@ -308,3 +333,23 @@ export interface WorktreeEntry {
 /** 列出仓库的全部工作树。「分支被哪个目录占用」只有这条命令能回答 */
 export const worktreeList = (repo: string) =>
   invoke<WorktreeEntry[]>("git_worktree_list", { repo });
+
+/** 新建工作树。
+ *  create=true 用 -b 新建分支（base 为起点，空 = HEAD）；detach=true 不检出任何分支；
+ *  两者都不选时：branch 非空则检出该分支，为空则由 git 按目录名推断。 */
+export const worktreeAdd = (p: {
+  repo: string;
+  path: string;
+  branch: string;
+  create: boolean;
+  base: string;
+  detach: boolean;
+}) => invoke<void>("git_worktree_add", p);
+
+/** 移除工作树。只能移除 git 已登记、且不是主工作树 / 当前目录的那个。 */
+export const worktreeRemove = (repo: string, path: string, force: boolean) =>
+  invoke<void>("git_worktree_remove", { repo, path, force });
+
+/** 清理已被外部删除的工作树残留记录 */
+export const worktreePrune = (repo: string) =>
+  invoke<void>("git_worktree_prune", { repo });

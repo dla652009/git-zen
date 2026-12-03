@@ -1,10 +1,56 @@
 // git stderr -> 人话。放在 lib 里而不是 App.vue 内，是因为组件内联的错误提示
 // （AI 生成、diff 加载、文件历史、stash 列表……）同样需要它——过去那些地方直出英文原文，
 // 用户会看到 `fatal: not a git repository`。匹配不到就原文展示，并在 detail 里保留原始 stderr。
+/** 去掉 URL 里的 userinfo（user:token@），保留协议、主机与路径；scp 写法（git@host:path）不受影响。 */
+export function stripUrlCredentials(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@?#\s]*@/i, "$1");
+}
+
+/** 把任意文本里 URL 的 userinfo 换成 ***，用于错误提示与原样 stderr 展示。 */
+export function redactUrlCredentials(text: string): string {
+  return text.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/@?#\s]+@/gi, "$1***@");
+}
+
+/** 比较远程地址时忽略 userinfo、尾斜杠、.git 后缀与大小写。 */
+function comparableRemote(url: string): string {
+  return stripUrlCredentials(url.trim())
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .toLowerCase();
+}
+
+/**
+ * 推送失败是否可以直接去「设置 › 远程」解决。
+ * 只有错误明确指向 origin（或完全没有推送目标）时才引导改 origin；
+ * 非 origin 远程出错时改 origin 只会把用户带偏。
+ */
+export function needsRemoteConfig(raw: unknown, originUrl = ""): boolean {
+  const s = redactUrlCredentials(String(raw).replace(/^Error: /, ""));
+  if (/authentication|permission denied|could not read Username|terminal prompts disabled|returned error:?\s*403/i.test(s)) {
+    return false;
+  }
+  const origin = comparableRemote(originUrl);
+  // `'origin' does not appear...`；其他远程名（如 upstream）不归「设置 origin」管。
+  // 本地路径远程报错时引号里是路径而不是名字，路径等于 origin 才算 origin 的问题。
+  const named = s.match(/['"]([^'"]+)['"] does not appear to be a git repository/i);
+  if (named) {
+    const failed = named[1];
+    return failed.toLowerCase() === "origin"
+      || (!!origin && comparableRemote(failed) === origin);
+  }
+  // 完全没有推送目标时，配置 origin 是应用内唯一能提供的出口
+  if (/No configured push destination/i.test(s)) return !origin;
+  // 地址型报错：只有失败地址就是 origin 时，改 origin 才有意义
+  const repo = s.match(/repository ['"]([^'"]+)['"] (?:does not exist|not found)/i);
+  if (repo) return !!origin && comparableRemote(repo[1]) === origin;
+  return false;
+}
+
 export function humanize(raw: unknown): { msg: string; detail?: string } {
   // 剥掉 `String(new Error("x"))` 带出来的 "Error: " 前缀——兜底分支直接展示 msg，
   // 不剥的话用户会看到「Error: 磁盘已满」。命中规则时 detail 仍保留原始 stderr。
-  const s = String(raw).replace(/^Error: /, "");
+  // 同时抹掉 URL 里的账号/令牌：错误框与日志都不该回显凭据。
+  const s = redactUrlCredentials(String(raw).replace(/^Error: /, ""));
   // 第三个元素是可选的附加谓词：有些规则要「两个条件同时成立」才成立（比如
   // 「读文件失败」+「坏的是 Windows 保留名」），用一条正则写会又长又易错。
   const rules: [RegExp, string, ((s: string) => boolean)?][] = [
@@ -18,14 +64,28 @@ export function humanize(raw: unknown): { msg: string; detail?: string } {
     [/nothing to commit/i, "没有可提交的内容：先暂存文件"],
     [/cherry-pick is now empty|previous cherry-pick/i, "该提交的改动已在当前分支上（空拣选），无需重复 cherry-pick"],
     [/already exists and is not an empty directory/i, "目标目录已存在且非空：换一个目录名或位置"],
-    // 「没有配置远程」时 git 会连打两行：does not appear to be a git repository + could not read
-    // from remote repository。必须让前者先命中，否则会把「没配 origin」误诊成认证问题
-    [/does not appear to be a git repository|No configured push destination/i, "远程不可用：没有配置 origin（先在终端 git remote add origin <url>）或地址失效"],
-    [/could not read from remote repository/i, "无法读取远程仓库：URL 错误、无权访问或认证失败"],
-    [/repository .* does not exist/i, "仓库不存在：检查 URL 拼写与访问权限"],
+    // 「没有配置 origin」时 git 会连打两行：does not appear to be a git repository + could not read
+    // from remote repository。必须让前者先命中，否则会把「没配 origin」误诊成认证问题。
+    // 只有点名 origin 才指向设置里的 origin 页；其他远程（upstream 等）给出终端改法。
+    [
+      /['"]origin['"] does not appear to be a git repository/i,
+      "远程不可用：还没有配置 origin。打开「设置 › 远程」填入仓库地址，保存后重新点推送",
+    ],
+    [
+      /No configured push destination/i,
+      "没有配置推送目标：确认 origin 地址，或给当前分支设置上游（git push -u <远程> <分支>）",
+    ],
+    [
+      /['"]([^'"]+)['"] does not appear to be a git repository/i,
+      "远程 $1 不可用：检查该远程的地址与访问权限（可在终端用 git remote set-url $1 <地址> 修改）",
+    ],
     // 分支不存在必须排在「认证失败」与「冲突」之前：分支名本身可能叫 conflict 或含 403
     [/branch .* not found/i, "分支不存在：检查名字拼写（大小写也要一致）"],
-    [/authentication|permission denied|could not read Username|403/i, "认证失败：请检查系统 git 凭据（credential helper / ssh key）"],
+    // 认证类要排在通用的 could not read 之前：SSH 的 Permission denied 同时带两行，
+    // 先命中具体规则才能告诉用户「地址可能没问题，去查凭据」
+    [/authentication|permission denied|could not read Username|403/i, "认证失败：地址可能没问题，检查系统 Git 凭据（credential helper / SSH key）"],
+    [/could not read from remote repository/i, "无法读取远程仓库：检查该远程的地址、权限与系统 Git 凭据（credential helper / SSH key）"],
+    [/repository .* (?:does not exist|not found)/i, "仓库不存在或地址不可用：检查该远程的地址拼写与访问权限"],
     [/not a git repository/i, "所选目录不是 Git 仓库"],
     [/does not have any commits yet/i, "空仓库：还没有任何提交"],
     [/conflict/i, "产生合并冲突：在左侧解决冲突文件后暂存并提交，或用「放弃合并」退出"],
@@ -37,6 +97,22 @@ export function humanize(raw: unknown): { msg: string; detail?: string } {
       "不能删除这个分支：若是当前分支，先切到别的分支再删；若被另一个工作树检出，就到那个工作树里处理",
     ],
     [/not fully merged/i, "该分支尚未合并：强删会丢掉上面的提交，确认后到终端用 -D"],
+    // ---- 工作树相关：必须排在下面那条泛匹配之前 ----
+    // 泛匹配的文案是给「删分支」写的（先切到别的分支再删）；切分支时看到这句会误导，
+    // 因为用户想做的恰恰是「切过去」。这里先按具体场景给准话。
+    [
+      /is already used by worktree at '?([^'\n]+)'?/i,
+      "这个分支已在 $1 检出：切到那个目录即可，同一个分支不能同时在两个目录里检出",
+    ],
+    // 注意：这里**不**匹配泛化的 "already exists" —— git 的 tag / branch / stash 都会说
+    // 「already exists」，映射成「目录已存在」就是错的。目标目录的非空判断在 Rust 侧
+    // （`check_worktree_target`）提前做过，正常情况下根本走不到 git 那一步。
+    [/is a main working tree/i, "这是主工作目录，不能这样移除 —— 它就是这个仓库本身"],
+    [
+      /contains modified or untracked files/i,
+      "这个工作目录里有未提交的改动：确认丢弃后可以强制移除",
+    ],
+    [/is not a working tree/i, "这个目录不是已登记的工作树，移除之前先确认路径"],
     [/used (as|by) worktree/i, "这个分支正被某个工作树占用，先切到别的分支再删"],
     [
       /empty string is not a valid pathspec/i,
@@ -61,7 +137,13 @@ export function humanize(raw: unknown): { msg: string; detail?: string } {
     ],
   ];
   const hit = rules.find(([re, , also]) => re.test(s) && (!also || also(s)));
-  return hit ? { msg: hit[1], detail: s } : { msg: s };
+  if (!hit) return { msg: s };
+  // 文案里可以写 $1..$9 引用正则捕获组。有些话必须带上「是哪个分支 / 哪个目录」才有用
+  // （「已在 <路径> 检出」），否则用户还得回原始 stderr 里自己找。
+  const msg = hit[1].includes("$")
+    ? hit[1].replace(/\$(\d)/g, (_all, d: string) => s.match(hit[0])?.[Number(d)] ?? "")
+    : hit[1];
+  return { msg, detail: s };
 }
 
 /** 组件内联错误提示用的一行版：拿到人话，不关心原始 stderr */

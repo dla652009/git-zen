@@ -3,7 +3,7 @@ import { computed, reactive, ref, nextTick, onMounted, watch, type Component } f
 import {
   X, Palette, UserCog, Keyboard, User, Bot, Plus, Globe, Workflow as WorkflowIcon, ChevronDown,
   GripVertical, Pin, Pencil, Trash2, TriangleAlert, Copy,
-  GitBranch, GitBranchPlus, GitMerge, ArrowDownToLine, ArrowUpFromLine, Undo2, Upload, CloudOff, CloudDownload, GitPullRequestCreate, Info, RefreshCw, Download,
+  GitBranch, GitBranchPlus, GitMerge, ArrowDownToLine, ArrowUpFromLine, Undo2, Upload, CloudOff, CloudDownload, GitPullRequestCreate, Info, RefreshCw, Download, Sun, Moon, Monitor, Check,
   FileDown,
 } from "@lucide/vue";
 import { VueDraggable } from "vue-draggable-plus";
@@ -11,6 +11,12 @@ import {
   THEMES,
   settings,
   clampFontSize,
+  schemesForMode,
+  modeOfTheme,
+  resolveScheme,
+  type ThemeMode,
+  previewAppearance,
+  restoreSettings,
   parseBranchPrefixes,
   FONT_SIZE_MIN,
   FONT_SIZE_MAX,
@@ -50,10 +56,79 @@ const emit = defineEmits<{
   /** 用户在「关于」页点了「安装 X」 */
   "install-update": [];
   "open-url": [url: string];
+  /** origin 地址保存成功；App 侧按仓库校验后同步 remoteRaw 并刷新状态 */
+  "remote-changed": [repo: string, url: string];
 }>();
 
 // 草稿编辑，保存才写回（写回后 watcher 自动持久化+生效）
 const draft = reactive<Settings>({ ...settings });
+
+// ---- 外观实时预览 ----
+// 主题/字体/字号改动立刻画到 DOM，但**不写 settings**（那会被 deep watch 持久化，
+// 点错一次就改不回来）。取消或关闭一律还原成已保存的值。
+// 只监听这四个字段：其它设置项（AI Key、工作流等）改动跟界面观感无关。
+watch(
+  () => [draft.themeMode, draft.themeScheme, draft.fontFamily, draft.fontSize],
+  () => {
+    previewAppearance({
+      themeMode: draft.themeMode,
+      themeScheme: draft.themeScheme,
+      fontFamily: draft.fontFamily,
+      fontSize: draft.fontSize,
+    });
+  },
+);
+
+// ---- 模式 × 配色方案 ----
+const MODE_OPTIONS: { id: Settings["themeMode"]; label: string; icon: Component }[] = [
+  { id: "light", label: "浅色", icon: Sun },
+  { id: "dark", label: "深色", icon: Moon },
+  { id: "system", label: "跟随系统", icon: Monitor },
+];
+
+/** 当前生效的明暗（跟随系统时按系统偏好）—— 决定列出哪一组方案 */
+const previewMode = computed<ThemeMode>(() =>
+  draft.themeMode === "system"
+    ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light"
+    : draft.themeMode,
+);
+const visibleSchemes = computed(() => schemesForMode(previewMode.value));
+
+/**
+ * 卡片是否高亮。跟随系统时两组的「第一个方案」都算选中 ——
+ * 否则切到跟随系统后，当前用着的那套方案会没有任何一张卡片被选中，看起来像丢了配置。
+ */
+function isSchemeActive(id: string): boolean {
+  if (draft.themeMode !== "system") return draft.themeScheme === id;
+  return resolveScheme(previewMode.value, draft.themeScheme) === id;
+}
+
+/**
+ * 切模式：如果当前方案不属于新模式，顺手换成新模式的第一套。
+ * 不做这一步的话，深色模式下会留着一个浅色方案 id，界面靠 resolveScheme 兜底，
+ * 但用户看到的选中态与自己点过的对不上。
+ */
+function pickMode(mode: Settings["themeMode"]) {
+  draft.themeMode = mode;
+  if (mode === "system") return; // 跟随系统保留用户原来的方案，运行时按系统明暗解析
+  if (modeOfTheme(draft.themeScheme) !== mode) {
+    draft.themeScheme = schemesForMode(mode)[0]?.id ?? draft.themeScheme;
+  }
+}
+function pickScheme(id: string) {
+  draft.themeScheme = id;
+  // 在浅色模式里点了深色方案（理论上卡片已过滤，防御一下）：模式跟着走，
+  // 否则会存进一个「深色方案 + 浅色模式」的组合，界面与选中态不一致
+  const m = modeOfTheme(id);
+  if (m && draft.themeMode !== "system") draft.themeMode = m;
+}
+/** 关窗时还原。取消按钮、X、Esc 都走这里 —— 三条路只留一个出口才不会漏 */
+function closeWithoutSaving() {
+  restoreSettings();
+  emit("close");
+}
 const tab = ref<
   "user" | "ai" | "appearance" | "personal" | "workflow" | "remote" | "shortcuts" | "about"
 >(
@@ -91,13 +166,28 @@ async function testConn() {
 
 // 仓库网页链接：按仓库存 localStorage（gz.remoteLinks），留空自动推断
 const remoteLink = ref("");
+const remoteLinkCustom = ref(false);
+// 本次打开后用户是否亲手改过网页链接：保存 origin 时不能拿旧状态覆盖这份草稿
+const remoteLinkDirty = ref(false);
 const originUrl = ref("");
+// 记录这份地址是从哪个仓库读出来的：切仓库后旧输入不能写到新仓库
+const originRepo = ref("");
+// Git 远程地址与网页链接分开：前者是 push/pull 真正用的 origin，后者只用于打开网页
+const originInput = ref("");
+const originSaving = ref(false);
+const originMsg = ref("");
+const originErr = ref("");
+const originChanged = computed(() => originInput.value.trim() !== originUrl.value);
+const originHasCredentials = computed(() =>
+  /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+@/i.test(originInput.value.trim()),
+);
 
 // 用户信息是仓库级 git config，不属于应用设置，单独存取
 const userName = ref("");
 const userEmail = ref("");
 onMounted(async () => {
   if (props.repo) {
+    originRepo.value = props.repo;
     try {
       originUrl.value = await api.remoteUrl(props.repo);
     } catch (e) {
@@ -105,11 +195,14 @@ onMounted(async () => {
       originUrl.value = "";
       console.warn("[git-zen] 读取 origin 失败:", e);
     }
+    originInput.value = originUrl.value;
   }
   const custom =
     readJsonObject<Record<string, string>>("gz.remoteLinks", {})[props.repo] ?? "";
+  remoteLinkCustom.value = !!custom;
   // 默认填充 origin URL；用户改过则显示自定义值
   remoteLink.value = custom || originUrl.value;
+  remoteLinkDirty.value = false;
   if (!props.repo) return;
   try {
     const [n, e] = await api.getUser(props.repo);
@@ -124,20 +217,70 @@ onMounted(async () => {
   }
 });
 
-function save() {
+/** 保存 origin 地址。返回 true 表示可以继续关闭设置；false 时留在弹窗并就地显示原因。 */
+async function saveOrigin(): Promise<boolean> {
+  // 地址输入框属于打开设置时的仓库；异步期间即使切走，也只写回这个仓库
+  const target = originRepo.value;
+  if (!target) {
+    originErr.value = "请先在左侧选择一个仓库";
+    return false;
+  }
+  if (originSaving.value) return false;
+  const url = originInput.value.trim();
+  originErr.value = "";
+  originMsg.value = "";
+  // originUrl 来自 git remote get-url（已展开 insteadOf）；没改动时这里直接返回，
+  // 不会把展开后的 URL 反写进 git 配置
+  if (url === originUrl.value) {
+    originMsg.value = "地址未变化";
+    return true;
+  }
+  originSaving.value = true;
+  try {
+    await api.remoteSet(target, url);
+    originUrl.value = url;
+    // 网页链接若是自动推断（跟随 origin）且本次没被用户编辑，跟着换；
+    // 用户自定义过或正在编辑的草稿不动
+    if (!remoteLinkCustom.value && !remoteLinkDirty.value) remoteLink.value = url;
+    emit("remote-changed", target, url);
+    originMsg.value = "已保存。关闭设置后回到推送流程重新点击即可。";
+    return true;
+  } catch (e) {
+    originErr.value = humanizeMsg(e);
+    return false;
+  } finally {
+    originSaving.value = false;
+  }
+}
+
+async function save() {
+  // 地址属于独立配置：改了就先写 git，失败就别关窗，否则用户会以为保存成功了
+  if (originRepo.value && originChanged.value) {
+    const ok = await saveOrigin();
+    if (!ok) {
+      tab.value = "remote";
+      return;
+    }
+  }
   // 保存不再顺手做网络验通：断网时连主题、字号都改不了是本末倒置，
   // 连通性交给 AI 页的「测试连接」按钮，结果就地显示。
   Object.assign(settings, draft);
-  if (props.repo && (userName.value.trim() || userEmail.value.trim())) {
-    api.configUser(props.repo, userName.value.trim(), userEmail.value.trim()).catch(() => {});
+  // 外观可能早被 previewAppearance 画上去了，这里用权威值再画一次：
+  // settings 的 watcher 只在「值真的变了」时触发，预览过的情况下它可能认为没变
+  // （比如预览成 A → 又点回 B → 保存时 settings 里本来也是 B）
+  restoreSettings();
+  // 用户信息与网页链接都按「打开设置时的仓库」写回；异步切仓库也不能串到新仓库
+  const remoteRepo = originRepo.value;
+  if (remoteRepo && (userName.value.trim() || userEmail.value.trim())) {
+    api.configUser(remoteRepo, userName.value.trim(), userEmail.value.trim()).catch(() => {});
   }
   // 仓库链接写回 per-repo map
   const links = readJsonObject<Record<string, string>>("gz.remoteLinks", {});
   const link = remoteLink.value.trim();
-  if (props.repo) {
+  if (remoteRepo) {
     // 与 origin 相同 → 视为自动推断（存空）
-    if (link && link !== originUrl.value) links[props.repo] = link;
-    else delete links[props.repo];
+    if (link && link !== originUrl.value) links[remoteRepo] = link;
+    else delete links[remoteRepo];
     localStorage.setItem("gz.remoteLinks", JSON.stringify(links));
     remoteLink.value = link;
   }
@@ -574,47 +717,47 @@ const NAV = [
     role="dialog"
     aria-modal="true"
     aria-labelledby="dlg-settings-title"
-    @click.self="emit('close')"
+    @click.self="closeWithoutSaving()"
   >
     <!-- 880x520：热力图满幅 + 各页留白；窗口过小时回退 95vw/95vh（热力图横向滚动，内容区滚动） -->
-    <div class="pop-in surface flex h-[520px] max-h-[95vh] w-[880px] max-w-[95vw] overflow-hidden rounded-lg">
+    <div class="settings-frame pop-in surface flex overflow-hidden rounded-lg">
       <!-- 左侧导航 -->
-      <nav class="w-36 shrink-0 space-y-0.5 border-r border-border bg-muted/30 p-2">
+      <nav class="settings-nav shrink-0 space-y-0.5 border-r border-border bg-muted/30 p-2">
         <button
           v-for="item in NAV"
           :key="item.id"
           :class="[
             'flex w-full cursor-pointer items-center gap-2 rounded-sm px-3 py-1.5 text-left text-base transition-colors duration-fast',
-            tab === item.id ? 'bg-primary-soft font-medium text-primary' : 'text-muted-foreground hover:bg-hover',
+            tab === item.id ? 'bg-row-selected font-medium text-foreground' : 'text-muted-foreground hover:bg-hover',
           ]"
           @click="tab = item.id"
         >
-          <component :is="item.icon" class="size-4" />
+          <component :is="item.icon" class="size-4" :class="tab === item.id ? 'text-primary' : ''" />
           {{ item.label }}
         </button>
       </nav>
 
       <!-- 右侧内容 -->
       <div class="flex min-w-0 flex-1 flex-col">
-        <header class="flex shrink-0 items-center border-b border-border px-4 py-2.5">
-          <span id="dlg-settings-title" class="font-medium">设置</span>
+        <header class="dialog-header flex shrink-0 items-center">
+          <span id="dlg-settings-title" class="dialog-title">设置</span>
           <span class="flex-1" />
-          <Button variant="ghost" size="icon" @click="emit('close')"><X class="size-4" /></Button>
+          <Button variant="ghost" size="icon" aria-label="关闭设置且不保存" @click="closeWithoutSaving()"><X class="size-4" /></Button>
         </header>
 
-        <div class="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
+        <div class="settings-content min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
           <!-- 用户信息（仓库级） -->
           <template v-if="tab === 'user'">
             <section>
               <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">提交者信息</h3>
               <div class="space-y-3">
-                <div class="flex items-center gap-3">
-                  <label class="w-16 shrink-0 text-xs text-muted-foreground">名字</label>
-                  <Input v-model="userName" placeholder="提交历史中显示的名字" />
+                <div class="settings-field-row flex items-center gap-3">
+                  <label for="settings-user-name" class="w-16 shrink-0 text-xs text-muted-foreground">名字</label>
+                  <Input id="settings-user-name" v-model="userName" placeholder="提交历史中显示的名字" />
                 </div>
-                <div class="flex items-center gap-3">
-                  <label class="w-16 shrink-0 text-xs text-muted-foreground">邮箱</label>
-                  <Input v-model="userEmail" placeholder="you@example.com" />
+                <div class="settings-field-row flex items-center gap-3">
+                  <label for="settings-user-email" class="w-16 shrink-0 text-xs text-muted-foreground">邮箱</label>
+                  <Input id="settings-user-email" v-model="userEmail" placeholder="you@example.com" />
                 </div>
               </div>
               <p class="mt-2 text-xs text-muted-foreground">
@@ -635,7 +778,7 @@ const NAV = [
               <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">AI 服务（OpenAI 兼容协议）</h3>
               <div class="mb-4 flex items-center justify-between rounded-md border border-border bg-muted/25 px-3 py-2">
                 <span class="text-xs">启用 AI 功能</span>
-                <Switch v-model="aiOn" />
+                <Switch aria-label="启用 AI 功能" v-model="aiOn" />
               </div>
               <div
                 :class="[
@@ -649,25 +792,25 @@ const NAV = [
                     右键「远程」新建 MR 时，先按 merge-base diff 生成标题与描述供预览确认
                   </p>
                 </div>
-                <Switch v-model="mrAiGenOn" :disabled="!aiOn" />
+                <Switch aria-label="生成 MR 标题与描述" v-model="mrAiGenOn" :disabled="!aiOn" />
               </div>
               <div :class="['space-y-3', aiOn ? '' : 'pointer-events-none opacity-40']">
-                <div class="flex items-center gap-3">
-                  <label class="w-16 shrink-0 text-xs text-muted-foreground">Base URL</label>
-                  <Input v-model="draft.aiBaseUrl" placeholder="https://api.openai.com/v1" />
+                <div class="settings-field-row flex items-center gap-3">
+                  <label for="settings-ai-url" class="w-16 shrink-0 text-xs text-muted-foreground">Base URL</label>
+                  <Input id="settings-ai-url" v-model="draft.aiBaseUrl" placeholder="https://api.openai.com/v1" />
                 </div>
-                <div class="flex items-center gap-3">
-                  <label class="w-16 shrink-0 text-xs text-muted-foreground">API Key</label>
-                  <Input v-model="draft.aiApiKey" type="password" placeholder="sk-…（本地 Ollama 可留空）" />
+                <div class="settings-field-row flex items-center gap-3">
+                  <label for="settings-ai-key" class="w-16 shrink-0 text-xs text-muted-foreground">API Key</label>
+                  <Input id="settings-ai-key" v-model="draft.aiApiKey" type="password" placeholder="sk-…（本地 Ollama 可留空）" />
                 </div>
-                <div class="flex items-center gap-3">
-                  <label class="w-16 shrink-0 text-xs text-muted-foreground">模型</label>
-                  <Input v-model="draft.aiModel" placeholder="gpt-4o-mini / deepseek-chat / qwen2.5 …" />
+                <div class="settings-field-row flex items-center gap-3">
+                  <label for="settings-ai-model" class="w-16 shrink-0 text-xs text-muted-foreground">模型</label>
+                  <Input id="settings-ai-model" v-model="draft.aiModel" placeholder="gpt-4o-mini / deepseek-chat / qwen2.5 …" />
                 </div>
-                <div class="flex items-center gap-3">
-                  <label class="w-16 shrink-0 text-xs text-muted-foreground">提交语言</label>
+                <div class="settings-field-row flex items-center gap-3">
+                  <label for="settings-ai-language" class="w-16 shrink-0 text-xs text-muted-foreground">提交语言</label>
                   <Select
-                    v-model="draft.aiCommitLang"
+                    id="settings-ai-language" v-model="draft.aiCommitLang"
                     class="w-40"
                     :options="[
                       { value: '中文', label: '中文' },
@@ -704,41 +847,88 @@ const NAV = [
           <!-- 外观 -->
           <template v-else-if="tab === 'appearance'">
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">主题</h3>
-              <div class="grid grid-cols-4 gap-1.5">
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">模式</h3>
+              <div class="grid grid-cols-3 gap-1.5">
                 <button
-                  v-for="t in THEMES"
-                  :key="t.id"
+                  v-for="m in MODE_OPTIONS"
+                  :key="m.id"
                   :class="[
-                    'cursor-pointer rounded-md border px-2 py-1.5 text-xs transition-colors duration-fast',
-                    draft.theme === t.id
-                      ? 'border-primary/60 bg-primary-soft text-primary'
+                    'flex cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2 py-1.5 text-xs transition-colors duration-fast',
+                    draft.themeMode === m.id
+                      ? 'border-primary/60 bg-row-selected text-foreground'
                       : 'border-border hover:bg-hover',
                   ]"
-                  @click="draft.theme = t.id"
+                  @click="pickMode(m.id)"
                 >
-                  {{ t.label }}
+                  <component :is="m.icon" class="size-3.5" :class="draft.themeMode === m.id ? 'text-primary' : ''" />
+                  {{ m.label }}
                 </button>
               </div>
+            </section>
+
+            <section class="mt-5">
+              <div class="mb-2 flex items-baseline gap-2">
+                <h3 class="text-xs tracking-wide text-muted-foreground">配色方案</h3>
+                <span class="text-2xs text-muted-foreground">
+                  {{ draft.themeMode === "system" ? "跟随系统时按系统明暗自动选择" : "" }}
+                </span>
+              </div>
+              <!-- 卡片列出核心配色：纯文字标签认不出「这套是什么感觉」，
+                   而选主题这件事本来就是看颜色决定的 -->
+              <div class="settings-theme-grid grid grid-cols-2 gap-2">
+                <button
+                  v-for="s in visibleSchemes"
+                  :key="s.id"
+                  :class="[
+                    'group relative cursor-pointer rounded-lg border p-2.5 text-left transition-colors duration-fast',
+                    isSchemeActive(s.id)
+                      ? 'border-primary/60 bg-row-selected'
+                      : 'border-border hover:bg-hover',
+                  ]"
+                  :aria-pressed="isSchemeActive(s.id)"
+                  @click="pickScheme(s.id)"
+                >
+                  <!-- 色块：画布 / 卡片 / 主色 / 前景 / 成功 / 修改 -->
+                  <div class="flex items-center gap-1">
+                    <span
+                      v-for="(c, i) in s.swatches"
+                      :key="i"
+                      class="size-3.5 rounded-full ring-1 ring-inset ring-black/10"
+                      :style="{ background: c }"
+                    />
+                  </div>
+                  <div class="mt-2 flex items-center gap-1">
+                    <span class="min-w-0 flex-1 truncate text-xs font-medium">{{ s.label }}</span>
+                    <Check
+                      v-if="isSchemeActive(s.id)"
+                      class="size-3.5 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </button>
+              </div>
+              <p v-if="!visibleSchemes.length" class="py-6 text-center text-xs text-muted-foreground">
+                该模式暂无可选配色方案。
+              </p>
             </section>
 
             <section>
               <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">字体</h3>
               <div class="space-y-3">
-                <div class="flex items-center gap-3">
-                  <label class="w-16 shrink-0 text-xs text-muted-foreground">UI 字体</label>
+                <div class="settings-field-row flex items-center gap-3">
+                  <label for="settings-font-family" class="w-16 shrink-0 text-xs text-muted-foreground">UI 字体</label>
                   <Select
-                    v-model="draft.fontFamily"
+                    id="settings-font-family" v-model="draft.fontFamily"
                     :options="FONT_OPTIONS"
                   />
                 </div>
-                <div class="flex items-center gap-3">
-                  <label class="w-16 shrink-0 text-xs text-muted-foreground">字号</label>
+                <div class="settings-field-row flex items-center gap-3">
+                  <label for="settings-font-size" class="w-16 shrink-0 text-xs text-muted-foreground">字号</label>
                   <!-- 数字框而不是滑杆：滑杆滑不出精确值，也没法一眼看出当前是几号。
                        夹取放在 change（失焦/回车）而不是 input —— 边打字边夹会把
                        「1」→ 14、「16」打成「146」→ 17，根本没法输。 -->
                   <Input
-                    v-model.number="draft.fontSize"
+                    id="settings-font-size" v-model.number="draft.fontSize"
                     type="number"
                     :min="FONT_SIZE_MIN"
                     :max="FONT_SIZE_MAX"
@@ -763,7 +953,7 @@ const NAV = [
                 <span
                   v-for="p in prefixList"
                   :key="p"
-                  class="flex items-center gap-1 rounded-xs bg-primary-soft px-1.5 py-0.5 font-mono text-xs text-primary"
+                  class="flex items-center gap-1 rounded-xs bg-primary-soft px-1.5 py-0.5 font-mono text-xs text-foreground"
                 >
                   {{ p }}
                   <X class="size-3 cursor-pointer hover:text-destructive" @click="removePrefix(p)" />
@@ -784,10 +974,10 @@ const NAV = [
 
             <section>
               <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">性能</h3>
-              <div class="flex items-center gap-3">
-                <label class="w-16 shrink-0 text-xs text-muted-foreground">切换缓存</label>
+              <div class="settings-field-row flex items-center gap-3">
+                <label for="settings-cache-size" class="w-16 shrink-0 text-xs text-muted-foreground">切换缓存</label>
                 <input
-                  v-model.number="draft.repoCacheSize"
+                  id="settings-cache-size" v-model.number="draft.repoCacheSize"
                   type="range"
                   min="1"
                   max="30"
@@ -809,7 +999,7 @@ const NAV = [
                     点推送时先列出这次要推哪些提交。推送发出去就没有撤销，建议保留。
                   </p>
                 </div>
-                <Switch v-model="draft.pushPreview" />
+                <Switch aria-label="推送前预览" v-model="draft.pushPreview" />
               </div>
             </section>
 
@@ -861,13 +1051,13 @@ const NAV = [
                 tag="div"
               >
                 <div v-for="w in workflows" :key="w.id" class="mb-3 rounded-md border border-border">
-                  <div class="flex items-center gap-2 px-3 py-2">
+                  <div class="settings-workflow-header flex flex-wrap items-center gap-2 px-3 py-2">
                     <GripVertical
                       class="flow-handle size-3.5 shrink-0 cursor-grab text-muted-foreground"
                       @click.stop
                     />
                     <button
-                      class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-base"
+                      class="settings-workflow-title flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-base" :title="w.name"
                       @click="wfExpanded = wfExpanded === w.id ? '' : w.id"
                     >
                       <ChevronDown
@@ -958,20 +1148,20 @@ const NAV = [
                       @keydown.alt.up.prevent="moveStep(w, si, -1)"
                       @keydown.alt.down.prevent="moveStep(w, si, 1)"
                     >
-                      <div class="flex items-center gap-2">
+                      <div class="settings-step-row flex flex-wrap items-center gap-2">
                         <GripVertical
                           class="step-handle size-3.5 shrink-0 cursor-grab text-muted-foreground"
                           @click.stop
                         />
                         <span
-                          class="grid size-5 shrink-0 place-items-center rounded-xs bg-primary-soft text-2xs font-medium text-primary"
+                          class="grid size-5 shrink-0 place-items-center rounded-xs bg-primary-soft text-2xs font-medium text-foreground"
                         >{{ si + 1 }}</span>
                         <component :is="STEP_ICONS[s.kind]" class="size-3.5 shrink-0 text-muted-foreground" />
                         <span class="w-16 shrink-0 text-xs font-medium">{{ KIND_LABELS[s.kind] }}</span>
                         <Tooltip v-if="DANGER_HINTS[s.kind]" :text="DANGER_HINTS[s.kind]!">
                           <TriangleAlert class="size-3.5 shrink-0 text-[var(--c-mod)]" />
                         </Tooltip>
-                        <div class="flex min-w-0 flex-1 items-center gap-1.5">
+                        <div class="settings-step-params flex min-w-0 flex-1 items-center gap-1.5">
                           <template v-if="refOf(s)">
                             <Select
                               :model-value="refOf(s)!.mode"
@@ -1099,7 +1289,7 @@ const NAV = [
                   <!-- 添加步骤 -->
                   <div class="rounded-md border border-dashed border-border px-2.5 py-2.5">
                     <div class="mb-2 text-xs text-muted-foreground">添加步骤</div>
-                    <div class="flex flex-wrap items-center gap-1.5">
+                    <div class="settings-add-step flex flex-wrap items-center gap-1.5">
                       <Select v-model="newStepKind" class="h-8 w-36 shrink-0 text-xs" :options="STEP_KIND_OPTIONS" />
                       <template v-if="newStepKind === 'checkout' || newStepKind === 'merge'">
                         <Select v-model="newStepMode" class="h-8 w-28 shrink-0 text-xs" :options="REF_MODE_OPTIONS" />
@@ -1182,11 +1372,46 @@ const NAV = [
           <!-- 远程 -->
           <template v-else-if="tab === 'remote'">
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">远程仓库路径</h3>
-              <Input v-model="remoteLink" :placeholder="originUrl || '未配置 origin 远程'" />
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">Git 远程地址（origin）</h3>
+              <div class="flex gap-2">
+                <Input
+                  v-model="originInput"
+                  class="min-w-0 flex-1"
+                  placeholder="https://… 或 git@…（未配置则留空）"
+                  spellcheck="false"
+                  @keydown.enter.prevent="saveOrigin"
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  class="shrink-0"
+                  :disabled="originSaving || !props.repo"
+                  @click="saveOrigin"
+                >
+                  <Spinner v-if="originSaving" :size="12" />
+                  <span>{{ originSaving ? "保存中" : "保存地址" }}</span>
+                </Button>
+              </div>
+              <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
+                用于 push / pull。没有 origin 时新建，已有时只改地址；认证继续沿用系统 Git 的
+                SSH key 或凭据配置。保存后回到推送流程主动重试，首次推送会自动建立上游。
+              </p>
+              <p v-if="originHasCredentials" class="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                地址中的账号或令牌只写入本机 Git 配置，网页链接和错误提示不会显示这部分。
+              </p>
+              <p v-if="originMsg" class="mt-1.5 text-xs text-muted-foreground" role="status">
+                {{ originMsg }}
+              </p>
+              <p v-if="originErr" class="mt-1.5 text-xs text-destructive" role="alert">
+                {{ originErr }}
+              </p>
+            </section>
+            <section class="mt-5">
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">仓库网页链接</h3>
+              <Input v-model="remoteLink" :placeholder="originUrl || '未配置 origin 远程'" @input="remoteLinkDirty = true" />
               <p class="mt-2 text-xs text-muted-foreground">
-                默认填充 origin URL（{{ originUrl || "未配置" }}），可改为任意网页链接；
-                主页状态栏「远程」按钮会打开它。清空保存则恢复自动推断。
+                默认跟随 origin 地址，可改为任意网页链接；主页状态栏「远程」按钮会打开它。
+                清空保存则恢复自动推断。
               </p>
             </section>
             <section class="mt-5">
@@ -1207,7 +1432,7 @@ const NAV = [
                   <div
                     v-for="[keys, desc] in g.items"
                     :key="keys"
-                    class="flex items-center justify-between gap-4 px-3 py-2"
+                    class="settings-shortcut-row flex flex-wrap items-center justify-between gap-4 px-3 py-2"
                   >
                     <span class="shrink-0 rounded-xs bg-muted px-1.5 py-0.5 font-mono text-xs">{{ keys }}</span>
                     <span class="text-right text-xs text-muted-foreground">{{ desc }}</span>
@@ -1290,8 +1515,8 @@ const NAV = [
         </div>
 
         <!-- 底部操作条 -->
-        <footer class="flex shrink-0 items-center justify-end gap-2 border-t border-border px-4 py-2.5">
-          <Button variant="ghost" size="sm" @click="emit('close')">取消</Button>
+        <footer class="dialog-footer">
+          <Button variant="ghost" size="sm" @click="closeWithoutSaving()">取消</Button>
           <Button variant="default" size="sm" @click="save">保存</Button>
         </footer>
       </div>
@@ -1309,15 +1534,15 @@ const NAV = [
       aria-modal="true"
       aria-labelledby="dlg-wf-del-title"
       @click.self="delFlow = null"
-      @keydown.esc.stop="delFlow = null"
+      @keydown.esc.stop="!$event.isComposing && (delFlow = null)"
     >
-      <div class="w-dlg-md surface rounded-lg p-5 pop-in">
-        <div id="dlg-wf-del-title" class="mb-1.5 font-medium">删除工作流</div>
-        <div>确定删除「{{ delFlow.name }}」？删除后不可恢复。</div>
-        <div class="mt-3 flex justify-end gap-2">
+      <div class="dialog-shell w-dlg-md surface rounded-lg pop-in">
+        <header class="dialog-header"><div id="dlg-wf-del-title" class="dialog-title">删除工作流</div></header>
+        <div class="dialog-body text-sm leading-relaxed">确定删除「{{ delFlow.name }}」？删除后不可恢复。</div>
+        <footer class="dialog-footer">
           <Button ref="delCancelBtn" variant="ghost" size="sm" @click="delFlow = null">取消</Button>
           <Button variant="destructive" size="sm" @click="confirmDeleteFlow">确认删除</Button>
-        </div>
+        </footer>
       </div>
     </div>
     </Transition>
@@ -1333,20 +1558,21 @@ const NAV = [
       aria-modal="true"
       aria-labelledby="dlg-wf-rename-title"
       @click.self="wfRename = null"
-      @keydown.esc.stop="wfRename = null"
+      @keydown.esc.stop="!$event.isComposing && (wfRename = null)"
     >
-      <div class="w-dlg-md surface rounded-lg p-5 pop-in">
-        <div id="dlg-wf-rename-title" class="mb-2 font-medium">重命名工作流</div>
+      <div class="dialog-shell w-dlg-md surface rounded-lg pop-in">
+        <header class="dialog-header"><div id="dlg-wf-rename-title" class="dialog-title">重命名工作流</div></header>
+        <div class="dialog-body"><label class="dialog-field text-xs"><span class="font-medium">工作流名称</span>
         <Input
           ref="wfRenameInput"
           v-model="wfRename.draft"
           placeholder="工作流名称"
           @keydown.enter="onRenameEnter"
-        />
-        <div class="mt-3 flex justify-end gap-2">
+        /></label></div>
+        <footer class="dialog-footer">
           <Button variant="ghost" size="sm" @click="wfRename = null">取消</Button>
           <Button variant="default" size="sm" :disabled="!wfRename.draft.trim()" @click="confirmFlowRename">保存</Button>
-        </div>
+        </footer>
       </div>
     </div>
     </Transition>

@@ -2,6 +2,34 @@
 
 状态标记：[ ] 待做 · [x] 完成 · [~] 进行中 · [-] 明确不做
 
+## 全部弹窗布局优化（2026-11-19）
+
+- [x] 共用 `dialog-shell` / `dialog-header` / `dialog-body` / `dialog-footer` 约定落地：纵向 flex、四周屏幕余量、正文主滚动、动作区固定。
+- [x] 小表单 / 确认 / 错误、执行与进度 / MR、阅读 / 比较、设置与管理、快速选择、局部模态与菜单、分组管理全部覆盖。
+- [x] 三轮独立只读验收提出的缺陷已修（详见 `docs/BUGS.md`）：FileHistory 全屏被标题栏遮挡、MR 生成中按钮文案、页脚挤压主动作、参数标签截断与分支前缀下拉可访问名称、批次进度窗错误文本嵌在折叠按钮内。
+- [x] `pnpm verify` 通过：契约 / 六主题对比度 264 项 / vue-tsc / 14 个测试 / 生产构建。
+- [ ] 真实桌面人工冒烟：见 `docs/design/DIALOG-OPTIMIZATION.md` 的人工清单（短窗口、字号 20、六主题与 Win7/XP 皮肤、Tab 与 IME、危险确认、克隆与更新锁定、进度窗关闭后任务继续）。
+
+## 历史区与分支列表的显示精简（2026-11-19）
+
+- [x] 历史行去掉短 hash（一眼认不出、占宽度），只留作者 + 相对时间；hash 保留在 tooltip 里。
+- [x] 分支列表去掉每行重复的 `GitBranch` 图标；当前分支靠加粗 + 选中底色区分（曾试过加主题色圆点，实机认为多余已移除）。
+- [x] 相对时间中文化：新增 `src/lib/relDate.ts` 统一处理，覆盖历史、diff 标题与 blame、文件历史、时间线、stash、标签 tooltip 六处。
+- [x] 兼容 git 的复合相对格式（`2 years, 6 months ago` → `2 年 6 个月前`）与未来格式（`in the future` → 「未来」）。
+- [x] `relFrom` 分档与 git 实测边界对齐，避免同一提交在历史区与 blame 提示里显示不同的月数。
+- [x] 新增 `relDate.test.ts`，输入取自真实 git 输出；`pnpm verify` 通过（含 19 个实测边界的两路口径一致性检查）。
+- [ ] 真实桌面冒烟：窄窗口下作者名是否被截断过多。
+
+## 分组管理弹窗局部优化
+
+- [x] 弹窗内部布局调整：左侧分组导航；右侧分离“组内仓库 / 添加仓库”；重命名、显示/隐藏、删除操作集中在当前组顶部。
+- [x] 仓库名称与路径分两行，保留搜索、当前仓库标记、来源分组、组内仓库拖动与移出操作。
+- [x] 固定底部选择数量、跨组移动说明和批量加入按钮；搜索下全选仅修改当前结果，保留其他已选仓库。
+- [x] 沿用六套主题 token、复古皮肤、父层分组处理、删除确认与焦点陷阱；新增页签键盘导航、分组方向键排序与操作后焦点归位，不新增依赖。
+- [x] `pnpm verify` 与真实组件脚本状态逻辑验证通过。
+- [ ] 真实桌面人工冒烟：六主题、长组名/路径、分组排序/仓库跨组拖动、空态与批量加入、键盘和窗口缩小。
+
+
 ## M1 骨架
 
 - [x] 技术选型确认（Tauri 2 + Vue 3 + TS）
@@ -432,8 +460,16 @@
       逐层单独打开关掉的是它自己、多层同开取最上层、`locked`（克隆进行中）挡住下层不穿透、
       连按 Esc 逐层关到 null、优先级表无重名
 - [x] 负向验证：临时删掉 `diff` 一层 → `vue-tsc` 报 `TS2741`（exit=2）；补回 → exit=0
-- [ ] `App.vue` 其余部分（仓库选项卡与分组、仓库/分支切换器、AI Review、Release Notes、
-      工作流执行）仍是单文件，继续拆需单独排期
+- [x] `App.vue` 拆到只剩编排。已拆出的四块：
+      分支树的搜索/远程分组/远程建树三个纯函数 → `branchTree.ts`（配 `branchTree.test.ts`）；
+      指针拖拽机 → `composables/useItemDrag.ts`；
+      仓库选项卡与分组的**数据层**（repos/groupList/barOrder 三份持久化、标签栏自愈同步、
+      `visibleBarOrder` 的隐藏恢复定位、分组增删改、分组命名弹窗草稿）→ `composables/useRepoTabs.ts`，
+      配 `useRepoTabs.test.ts`（含「隐藏分组恢复原位」的断言，并做过负向验证：把插入改成追加，测试会红）。
+      仓库/分支切换器、AI Review、Release Notes、工作流执行本来就已是组件或 composable，
+      留在 App 的只有「谁在什么时候调谁」。
+- [x] 未拆的部分有意保留：分组下拉、管理弹窗显隐、拖拽高亮仍在 App —— 它们依赖 `itemDrag`
+      实例与 `overlayLayers` 登记，搬走要多绕两层转发，属于为了拆而拆。
 
 ### 13.6 清完「已确认但没修」的欠账（第三批）
 
@@ -1094,7 +1130,9 @@
       `groupCount` / `isGroupActive` / `folderHighlighted` 走函数 prop；`@move` 也走函数 prop
       （`@move="(evt) => props.onBarMove(evt)"`），返回值直达 Sortable，保留「悬停文件夹时禁止换位」的守卫；
       拖拽命中判定（`onBarStart` / `onBarEnd` / `dragPointer` / `dragOverGroup`）留 App
-- [ ] 主棚三栏外壳
+- [-] 主棚三栏外壳：明确不做。三栏本身已经是 `BranchTree` / `HistoryGraph` / `ChangesPanel` 三个组件，
+      剩下的只是外层 flex 容器与两侧拖宽把手；抽成壳组件要把侧栏宽度、折叠状态、把手指针事件、
+      快捷键全部当 props 传进去，多一层转发换不到单一来源，属于「为了拆而拆」。
 
 **每批的硬约束（三批下来没变过）**：`overlayLayers` / `overlayOrder` / `closeTopOverlay` / `onGlobalKeydown`
 一个字节不动（AGENTS.md 硬性规则 6，Esc 分层关闭靠它）；open 状态与回调逻辑留在 App，子组件只收 props + emit；
@@ -1120,8 +1158,12 @@
       **高亮已经跳到第 1 个命中，视图却停在顶部，回车会「先到第 2 个」**；`DiffViewer` 那侧写的是
       `watch([found, cur])`（`found` 是 computed，查询一变引用就变）所以没这个问题。已对齐。
       这处分叉由队友复核时点出，正是下面那条待办想消灭的东西
-- [ ] **仍是两套实现**：这两个 diff 面的 header、搜索栏、高亮渲染是各自一份代码。抽 `useDiffSearch`
-      （或把搜索栏做成 `DiffSearchBar.vue`）才有真正的单一来源；本轮先按「两处保持一致」处理
+- [x] **两套实现已收口**：`useDiffSearch` 与 `DiffSearchBar.vue` 早已抽出（本条描述已过时）。这次再补上
+      剩下真正逐字重复的两块 —— `DiffLineText.vue`（命中高亮的两档底色）与 `DiffDialogActions.vue`
+      （搜索 / 全屏 / 关闭三个按钮的 Tooltip、aria-label、aria-pressed、图标切换）。留 `before-search`
+      与 `before-close` 两个插槽，两侧各自特有的按钮（列表折叠、目录树切换、导出 patch、AI 入口）按原顺序摆。
+      动因是这处重复真的漏过一次：FileHistoryModal 的关闭按钮少了 `aria-label`，DiffViewer 那侧有，
+      界面上看不出差别，只有读屏和自动检查能发现。
 
 ### 17.2 所有 diff 弹窗支持搜索（用户需求，feature）
 
@@ -1278,12 +1320,12 @@
 ### Git 核心补全
 
 - blame 独立视图（DiffViewer 内逐行 blame 已覆盖主场景，独立视图边际价值待评估）
-- 多 remote 支持：push/pull 时可选 remote（目前写死 origin）
+- 远程配置与多 remote 支持见 [路线图](ROADMAP.md#远程配置与首次推送)。
 - tag 补全：重命名、推送全部（--tags）、删除远程同名标签（push origin :refs/tags/）
 
 ### 效率
 
-- 文件列表目录树/平铺双视图切换
+- 文件列表目录树 / 平铺切换已交付，见 [M18](#m18-变更列表的目录层级用户需求)。
 - 拖拽文件到暂存区批量 stage（「全部暂存」已覆盖主场景，优先级低）
 
 ### AI 拓展（衔接 M6，已完成）
@@ -1308,7 +1350,7 @@
 - i18n 英文界面
 - 自定义主题色（目前固定紫罗兰）
 - ~~worktree 支持（列出/切换工作树）~~ → 见 M28
-- GitHub/GitLab 集成：PR 列表、CI 状态徽标（需 token，较重）
+- PR 列表和 CI 状态徽标随 PR/MR API 集成暂缓，见 [路线图](ROADMAP.md#暂缓方向)。
 - [-] ~~多窗口展示~~（明确不做：状态全是模块级单例——repoCache/activateSeq/settings watcher，
   多窗口=第二份 JS 上下文需 store 重构，且违背「轻」定位；多仓库跳转由 Ctrl+P 切换器 +
   选项卡分组承接，见 M8）
@@ -1362,7 +1404,7 @@ merge / cherry-pick / revert / rebase / am 先放弃。**刻意不带 `clean -x`
 
 ## M22 多仓库工作流（同一流程批量作用于勾选的仓库）
 
-设计见 `docs/DESIGN-WORKFLOW-MULTI-REPO.md`。
+设计见 `docs/design/DESIGN-WORKFLOW-MULTI-REPO.md`。
 
 - [x] 执行器拆内核：`runSteps(path, wf, run, inputs, prefixes, startBranch, fromIndex, guard)`，
       不再读 `repo` / `status`；单仓库入口的「执行期间切走仓库即中止」改为 `guard` 注入，行为不变
@@ -1481,7 +1523,7 @@ Win7 主题下是 Aero caption，其它主题是中性样式（`decorations` 是
 
 ## M28 工作树（worktree）支持
 
-设计见 `docs/DESIGN-WORKTREE.md`（已实测 `worktree list --porcelain` 的四种形态）。
+设计见 `docs/design/DESIGN-WORKTREE.md`（已实测 `worktree list --porcelain` 的四种形态）。
 核心判断：**worktree 就是另一个仓库 tab**，不新增面板，复用 LRU 缓存、分组、Ctrl+P、
 仓库总览与工作流批量执行。
 
@@ -1510,13 +1552,85 @@ Win7 主题下是 Aero caption，其它主题是中性样式（`decorations` 是
       + vite build）全绿；另用真实多工作树仓库跑了一遍「真实 git 输出 → toRows →
       branchOwners」的端到端断言
 
-**后续（未开始）**
+**后续（2026-12-02 已完成 S3 + S4）**
 
-- [ ] S3 写操作：`git_worktree_add` / `git_worktree_remove` / `git_worktree_prune`。
-      注意实测坑：`add -b <新分支> <已存在目录>` 会**先建分支再失败**，留下孤儿分支，
-      必须提前拦 + 失败后回收
-- [ ] S3 `suggestWorktreePath`：默认落在主仓库同级目录，重名自动加序号
-- [ ] S4 分支占用：分支树标出「已在 <目录> 检出」；`switchBranch` 前置拦截，
-      不再等 `fatal: ... is already used by worktree at ...`
-- [ ] `lib/errors.ts` 仍未修的错配：`/used (as|by) worktree/` 的文案是给**删分支**写的
-      （「先切到别的分支再删」），切分支时被占用看到这句会误导。属 S4 一起改
+- [x] S3 写操作：`git_worktree_add` / `git_worktree_remove` / `git_worktree_prune`（65 个 command）。
+      孤儿分支坑已处理：`create` 时先自己判 `refs/heads/<branch>` 是否存在，失败再兜底回收，
+      不给 git「先建分支再失败」的机会
+- [x] S3 `suggestWorktreePath`：落在**主工作树同级**（不塞进仓库内部），重名 `-2`/`-3`，
+      分支名里的 Windows 非法字符换成 `-`
+- [x] S3 `check_worktree_target`：绝对路径 + 无控制字符 + 目标不存在或为空目录，
+      上级目录必须已存在（不能复用 `check_repo_path`，那个要求仓库内相对路径）
+- [x] S3 `git_worktree_remove` 双重校验：path 必须在 `worktree list` 里、不是主工作树、
+      不是当前正在浏览的目录、未被 lock；有未提交改动时确认框升级成「强制移除（丢弃改动）」
+- [x] S4 分支占用：分支树对「已在别的目录检出」的分支标 `FolderGit2` + tooltip 给出路径
+      （只标别人的，当前目录自己的分支不标）
+- [x] S4 `switchBranch` 前置拦截：命中占用直接弹「切到那个目录」，不再等 checkout 抛 fatal
+- [x] `lib/errors.ts` 错配已修：新增 `/is already used by worktree at '…'/` 等四条具体规则，
+      排在 `/used (as|by) worktree/` 泛匹配之前；`humanize` 支持 `$1..$9` 捕获组插值，
+      文案里能直接写出被占用的目录
+- [ ] 手工冒烟：主仓库 + 2 个工作树，三边各自 commit / stash / push 不串台；
+      新建到非空目录应失败且**分支列表不残留**；移除当前目录要先切走
+
+## M29 逐块暂存、远程地址与冲突收尾（已实现，2026-12-02）
+
+对应 `docs/ROADMAP.md` 的三项「近期候选」。首版范围按路线图收敛，未引入逐行选择、
+多 remote 管理、自动选边或三方编辑器。
+
+**逐块暂存**
+
+- [x] 后端 `git_worktree_preview`：重新生成工作区 diff，返回展示文本、FNV-1a64 指纹、
+      完整 hunk 标题与不可暂存原因；只接受已跟踪文本文件，未跟踪 / 已暂存视图 /
+      重命名 / 二进制 / 冲突 / 子模块 / 新增（工作区 diff 中）等一律 `stageable=false`
+- [x] 后端 `git_stage_hunks`：客户端只传 hunk 下标与指纹，补丁始终由后端用本次
+      `git diff` 的字节重新拼装；指纹过期、下标越界、`git apply --cached` 失败都返回错误
+      且不改索引。`--cached` 只写索引，工作区不变，同文件既有暂存内容保留
+- [x] 前端 DiffViewer 仅在工作区 diff 的 hunk 标题行显示「暂存此块」；暂存成功后重取
+      预览并走 App `refresh`，保留滚动位置，焦点交回 diff 区域；过期时就地提示并
+      提供「刷新预览」
+- [x] 路径按字面匹配：`git diff` / `git ls-files` 都用 `:(literal)`，`report[1].txt`
+      不会把 `report1.txt` 带进来；预览再核对 diff 实际只含一个文件。文件头的
+      mode change 没有独立 hunk，拼补丁时剥掉，暂存内容块不会顺带改索引里的文件模式
+- [x] Rust 回归：双 hunk 只暂存所选块、已有暂存保留、过期拒写、`index.lock` 写入失败
+      不脏索引、CRLF 工作区、中文与空格路径、`[]` 文件名、混合 mode change、
+      未跟踪 / 二进制 / 冲突的入口拦截
+
+**远程配置与首次推送**
+
+- [x] 后端 `git_remote_set`：无 origin 时 `remote add`，已有时 `set-url`；空地址、
+      `-` 开头、控制字符、超长地址在进入 git 前拒绝（实测空地址会被 git 写成字面量 origin）
+- [x] 设置 › 远程拆成「Git 远程地址（origin）」与「仓库网页链接」两个字段；地址有独立
+      保存按钮与就地状态，保存成功后 `remote-changed` 同步 App 并刷新，用户主动重试推送
+- [x] 推送不再在开始前无条件检查 origin：先让 `git push` 按分支已有上游路由；
+      只有真实错误明确指向 origin（或缺推送目标）时才提供「配置远程」。只有
+      upstream 等其他远程且上游有效时直接推送；该远程不可用时错误文案点名它，
+      不把用户引去改 origin
+- [x] 推送失败归类使用开始时的仓库与 origin 快照；期间切仓库后「配置远程」不会
+      作用到新仓库。设置里保存 origin 时保留本次正在编辑的网页链接草稿，Git 地址、
+      网页链接与提交者信息都写回打开设置时的仓库；未修改地址（含 `insteadOf`
+      展开值）不会触发 `remote set-url`
+- [x] 错误提示与原始 stderr、自动推断的网页链接、MR 链接都去掉 URL 的 userinfo；
+      scp 写法（git@host:path）保持不变
+- [x] Rust 回归：origin 新增与修改、空地址 / 选项形地址拒绝、本地裸仓库首次推送
+      建立上游、非 origin 已有上游在无 origin 时直接推送；URL 推断与错误翻译自检
+
+**冲突处理**
+
+- [x] 横幅按实际能力显示：merge / cherry-pick / revert 保留继续与放弃；rebase / am
+      隐藏应用内「完成」按钮，明确给出 `git rebase|am --continue/--abort` 的终端路径
+- [x] 冲突文件右键菜单新增「用默认应用打开」，后端校验路径必须在仓库内且是已存在文件，
+      目录、缺失文件、越界路径给出可操作的中文提示；菜单打开时记录所属仓库，点击用
+      该仓库发送请求，切仓库同时关闭旧菜单，避免拿 A 的文件名去 B 打开
+- [x] Rust 回归：仓库内文件通过，目录 / 缺失 / `..` 越界拒绝
+
+**验证**
+
+- [x] `pnpm verify`：契约（69 command / 14 struct）、对比度、`vue-tsc`、全部前端自检、
+      `vite build` 全绿
+- [x] `cd src-tauri && cargo check`、`cargo test --lib`（89 项）全绿
+- [ ] 手工冒烟（未完成）：真实 Tauri 窗口内点「暂存此块」、首次推送直达设置、
+      冲突文件外部打开三条路径尚未由人实际点击确认；后端与构建层已覆盖
+
+## 后续扩展方向（未排期）
+
+优先级、首版范围和启动条件见 [ROADMAP.md](ROADMAP.md)。功能排期后，在对应里程碑记录验收项。
