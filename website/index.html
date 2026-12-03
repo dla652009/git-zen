@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>git-zen — 轻量级 Git 图形客户端</title>
+<meta name="description" content="git-zen 是一个轻量级 Git 图形客户端：安装包 10MB，运行内存 100MB，直接调用系统 git CLI，不内置浏览器内核。">
+<meta property="og:title" content="git-zen — 轻量级 Git 图形客户端">
+<meta property="og:description" content="安装包 10MB，运行内存 100MB。直接调用系统 git CLI，不内置 Chromium。">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%238b7ff5'/%3E%3Cg fill='none' stroke='%23111' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M11 21V11'/%3E%3Cpath d='M11 16h5a5 5 0 0 0 5-5v0'/%3E%3C/g%3E%3Cg fill='%23111'%3E%3Ccircle cx='11' cy='21' r='2.6'/%3E%3Ccircle cx='11' cy='10' r='2.6'/%3E%3Ccircle cx='21' cy='8' r='2.6'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+<header class="nav">
+  <a class="brand" href="#top">
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="22" height="22">
+        <g fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+          <path d="M11 21V11"/>
+          <path d="M11 16h5a5 5 0 0 0 5-5"/>
+        </g>
+        <g fill="currentColor">
+          <circle cx="11" cy="21" r="2.8"/>
+          <circle cx="11" cy="10" r="2.8"/>
+          <circle cx="21" cy="8" r="2.8"/>
+        </g>
+      </svg>
+    </span>
+    <span class="brand-name">git-zen</span>
+  </a>
+  <nav class="nav-links">
+    <a href="#features">功能</a>
+    <a href="#shortcuts">快捷键</a>
+    <a class="nav-cta" href="https://github.com/dla652009/git-zen" target="_blank" rel="noopener">GitHub</a>
+  </nav>
+</header>
+
+<main id="top">
+
+  <section class="hero">
+    <div class="glow" aria-hidden="true"></div>
+    <p class="eyebrow">Tauri 2 + Vue 3 · Windows</p>
+    <h1>提交，就该<br><em>这么安静。</em></h1>
+    <p class="lead">
+      git-zen 是一个轻量级 Git 图形客户端。安装包 10MB，运行内存 100MB，
+      不打包浏览器内核；所有 git 操作直接调用你本机的 CLI —— 认证、SSH、
+      credential helper 全都现成，不用再配第二套。
+    </p>
+    <div class="actions">
+      <a class="btn btn-primary" href="https://github.com/dla652009/git-zen/releases/latest" target="_blank" rel="noopener">
+        下载 Windows 版
+        <span class="btn-meta">~10MB · NSIS 安装包</span>
+      </a>
+      <a class="btn btn-ghost" href="https://github.com/dla652009/git-zen" target="_blank" rel="noopener">
+        在 GitHub 上看源码
+      </a>
+    </div>
+
+    <ul class="stats">
+      <li><strong>~10<span>MB</span></strong><small>安装包</small></li>
+      <li><strong>~100<span>MB</span></strong><small>运行内存</small></li>
+      <li><strong>0<span>个</span></strong><small>内置浏览器内核</small></li>
+      <li><strong>8<span>套</span></strong><small>界面主题</small></li>
+    </ul>
+  </section>
+
+  <section class="shot-wrap">
+    <div class="shot-frame">
+      <div class="shot-bar" aria-hidden="true">
+        <i></i><i></i><i></i>
+        <span>git-zen — 泳道历史 · 分支树 · 工作区</span>
+      </div>
+      <img src="./assets/app-screenshot.jpg" width="1487" height="1058"
+           alt="git-zen 界面：左侧分支树，中间泳道提交历史，右侧工作区与 diff" loading="lazy" decoding="async">
+    </div>
+  </section>
+
+  <section id="features" class="section">
+    <h2 class="section-title">只做每天真正会用到的事</h2>
+    <p class="section-sub">SourceTree 功能全但太卡。git-zen 把资源花在刀刃上。</p>
+
+    <div class="grid">
+      <article class="card">
+        <h3>CLI 是唯一真相</h3>
+        <p>不经 libgit2，直接 spawn 系统 git。认证、SSH、代理、credential helper 全部复用本机配置，输出即结果。</p>
+      </article>
+      <article class="card">
+        <h3>大仓库也不冻界面</h3>
+        <p>每个 git 调用都跑在线程池里。几十万条提交的历史照常滚动，慢网络下的 pull 也不会把窗口卡成白板。</p>
+      </article>
+      <article class="card">
+        <h3>合并冲突不吃人</h3>
+        <p>冲突时侧栏直接提示未解决文件数。逐个解决后暂存、提交即完成合并；想反悔点「放弃合并」，回到合并前，不必回终端。</p>
+      </article>
+      <article class="card">
+        <h3>把重复动作编成一条线</h3>
+        <p>切换分支 → 拉取 → 提交并推送 → 合并 → 切回，九种原语自由编排，工具栏一次点完。顺序执行、出错即停，不带着半成品往下跑。</p>
+      </article>
+      <article class="card">
+        <h3>AI 帮你写提交信息</h3>
+        <p>遵循 Conventional Commits，自动学习仓库现有的提交风格。接 OpenAI、DeepSeek、Kimi 或本地 Ollama 都行，Key 只存在本机，随时可关。</p>
+      </article>
+      <article class="card">
+        <h3>八套主题，四层表面</h3>
+        <p>跟随系统、浅色、深色、Catppuccin、One Dark、GitHub。字号全站可调，弹窗是真的浮在界面上面，而不是靠阴影硬撑。</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="section section-tight">
+    <div class="workbench">
+      <div class="workbench-copy">
+        <h2 class="section-title">日常操作，都在手边</h2>
+        <p class="section-sub">暂存、提交、推送、分支树、泳道历史、Stash、标签、Cherry-pick、提交修正、Release Notes —— 高频的那几件事，一个窗口里全部搞定。</p>
+        <p class="section-sub">多仓库用选项卡管理，<kbd>Ctrl</kbd> + <kbd>P</kbd> 模糊搜索秒切。</p>
+      </div>
+      <dl id="shortcuts" class="keys">
+        <div><dt><kbd>Ctrl</kbd><kbd>P</kbd></dt><dd>仓库快速切换</dd></div>
+        <div><dt><kbd>Ctrl</kbd><kbd>Enter</kbd></dt><dd>提交</dd></div>
+        <div><dt><kbd>Ctrl</kbd><kbd>Tab</kbd></dt><dd>下一个仓库</dd></div>
+        <div><dt><kbd>F5</kbd></dt><dd>刷新仓库状态</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="cta">
+    <h2>安静地提交，安静地推送。</h2>
+    <p>MIT 开源，装完就能用。</p>
+    <div class="actions actions-center">
+      <a class="btn btn-primary" href="https://github.com/dla652009/git-zen/releases/latest" target="_blank" rel="noopener">下载 Windows 版</a>
+      <a class="btn btn-ghost" href="https://github.com/dla652009/git-zen" target="_blank" rel="noopener">查看仓库</a>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <span>git-zen · MIT License</span>
+  <span class="dot">·</span>
+  <span>Tauri 2 + Vue 3</span>
+  <span class="dot">·</span>
+  <a href="https://github.com/dla652009/git-zen" target="_blank" rel="noopener">GitHub</a>
+</footer>
+
+</body>
+</html>
