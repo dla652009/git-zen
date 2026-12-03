@@ -2,6 +2,12 @@
 
 > 缺陷和优化点的记录，任务完成后修复这里的内容。
 
+## 逐块暂存把正文里的类型标记误判成 Git 元数据（2026-12-03）
+
+- [x] **根因**：`worktree_preview_impl` 用 `text.contains("rename from ")`、`text.contains("diff --cc ")`、`text.contains("Binary files ")` 等检查整段 diff。普通文本文件的 hunk 正文同样可以出现这些字样，于是一个普通修改会被误判成重命名 / 冲突 / 二进制，逐块暂存入口被错误关闭。
+- [x] **修复**：只扫描 `split_hunks` 返回的元数据头部（第一个 `@@` 之前），按行首前缀识别 `diff --cc`、`rename/copy`、`Binary files`、`new/deleted file mode`；冲突仍以 `ls-files --stage` 中非 0 stage 的结构化状态为准，子模块用 `160000` mode 判断，二进制继续保留文件 NUL 检查。正文内容不再参与类型判定。
+- [x] **回归**：`preview_ignores_structural_markers_in_text_content` 用包含上述全部字样的普通文本修改验证预览可暂存且指定 hunk 可暂存；同时保留新增 / 删除 / 二进制 / 冲突等真实类型的拒绝用例。
+
 ## 仓库选项卡数据层拆出 App.vue（2026-12-02）
 
 - [x] 仓库选项卡与分组的状态、三份 localStorage 持久化（`gz.repos` / `gz.groups` / `gz.barOrder`）、标签栏自愈同步、分组增删改、分组命名弹窗草稿，整体搬到 `composables/useRepoTabs.ts`。App.vue 净减 252 行。

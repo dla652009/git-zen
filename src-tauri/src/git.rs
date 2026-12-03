@@ -614,6 +614,40 @@ fn file_has_nul(p: &std::path::Path) -> bool {
     buf[..n].contains(&0)
 }
 
+/// 从 diff 的**元数据头部**（第一个 hunk 之前）识别变更类型。
+/// 不能对整个 diff 做 `text.contains`：正文里完全可能出现 `rename from`、
+/// `Binary files` 这类字样，那是文件内容，不是 Git 的变更语义。
+#[derive(Default)]
+struct DiffHeaderFlags {
+    rename_or_copy: bool,
+    binary: bool,
+    new_file: bool,
+    deleted_file: bool,
+    combined: bool,
+}
+
+fn diff_header_flags(header: &[u8]) -> DiffHeaderFlags {
+    let mut flags = DiffHeaderFlags::default();
+    for line in header.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(b"diff --cc ") {
+            flags.combined = true;
+        } else if line.starts_with(b"rename from ")
+            || line.starts_with(b"rename to ")
+            || line.starts_with(b"copy from ")
+            || line.starts_with(b"copy to ")
+        {
+            flags.rename_or_copy = true;
+        } else if line.starts_with(b"Binary files ") || line.starts_with(b"GIT binary patch") {
+            flags.binary = true;
+        } else if line.starts_with(b"new file mode ") {
+            flags.new_file = true;
+        } else if line.starts_with(b"deleted file mode ") {
+            flags.deleted_file = true;
+        }
+    }
+    flags
+}
+
 fn worktree_preview_impl(repo: &str, path: &str) -> Result<(Vec<u8>, HunkPreview), String> {
     check_repo_path(path)?;
     // 文件名里的 []*? 是字面字符，不是 pathspec 通配符
@@ -629,7 +663,8 @@ fn worktree_preview_impl(repo: &str, path: &str) -> Result<(Vec<u8>, HunkPreview
             &spec,
         ],
     )?;
-    let (_, hunks) = split_hunks(&diff);
+    let (header, hunks) = split_hunks(&diff);
+    let flags = diff_header_flags(&header);
     let text = String::from_utf8_lossy(&diff).into_owned();
 
     // 是否已跟踪 / 是否子模块 / 是否处于未合并多阶段
@@ -653,25 +688,22 @@ fn worktree_preview_impl(repo: &str, path: &str) -> Result<(Vec<u8>, HunkPreview
         "未跟踪文件请整文件暂存".to_string()
     } else if diff.is_empty() {
         "没有未暂存的改动".to_string()
-    } else if unmerged || text.contains("diff --cc ") || text.contains("* Unmerged path") {
+    } else if unmerged || flags.combined {
         "合并冲突文件暂不支持逐块暂存".to_string()
     } else if (std::path::Path::new(repo).join(path).is_dir() && !submodule)
         || diff_file_count(&diff) != 1
     {
         // 传目录或 pathspec 意外匹配多个文件时，补丁头与所选 hunk 对不上，直接拒绝
         "逐块暂存只支持单个文件".to_string()
-    } else if text.contains("rename from ") || text.contains("copy from ") {
+    } else if flags.rename_or_copy {
         "重命名或复制文件暂不支持逐块暂存".to_string()
-    } else if submodule || text.contains("Subproject commit") {
+    } else if submodule {
         "子模块变更暂不支持逐块暂存".to_string()
-    } else if text.contains("Binary files ")
-        || text.contains("GIT binary patch")
-        || file_has_nul(&std::path::Path::new(repo).join(path))
-    {
+    } else if flags.binary || file_has_nul(&std::path::Path::new(repo).join(path)) {
         "二进制文件暂不支持逐块暂存".to_string()
-    } else if text.contains("new file mode ") {
+    } else if flags.new_file {
         "新增文件请整文件暂存".to_string()
-    } else if text.contains("deleted file mode ") {
+    } else if flags.deleted_file {
         "删除文件请整文件暂存".to_string()
     } else if hunks.is_empty() {
         "只有文件模式变化，没有可按块暂存的改动".to_string()
@@ -3873,6 +3905,21 @@ prunable gitdir file points to non-existent location
         assert!(split_hunks(b"").1.is_empty());
     }
 
+    #[test]
+    fn diff_header_flags_reads_only_metadata_lines() {
+        let rename = b"diff --git a/old.txt b/new.txt\nsimilarity index 100%\nrename from old.txt\nrename to new.txt\n";
+        let f = diff_header_flags(rename);
+        assert!(f.rename_or_copy && !f.combined && !f.binary);
+
+        let copy = b"diff --git a/src b/dst\nsimilarity index 100%\ncopy from src\ncopy to dst\n";
+        assert!(diff_header_flags(copy).rename_or_copy);
+
+        // 正文里的同名字样不算元数据
+        let body = b"diff --git a/f.txt b/f.txt\nindex 1..2 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n+rename from old\n+Binary files a and b differ\n";
+        let f = diff_header_flags(body);
+        assert!(!f.rename_or_copy && !f.binary && !f.combined && !f.new_file);
+    }
+
     /// 两个可选 hunk：只暂存第一块，工作区保持两处改动，第二次再暂存剩下的那块。
     #[test]
     fn stage_hunks_only_selected_block_and_repeat() {
@@ -4017,6 +4064,54 @@ prunable gitdir file points to non-existent location
         stage_hunks(&repo, path, &[1], &p.token).expect("暂存第二块应成功");
         let cached = cached_diff(&repo, path);
         assert!(cached.contains("+L30X") && !cached.contains("+L3X"), "路径含空格/中文时也要只暂存所选块: {cached}");
+    }
+
+    /// 普通文本内容里出现 `rename from` / `Binary files` / `diff --cc` 等字样时，
+    /// 不能按 Git 元数据误判文件类型；预览仍应可暂存，所选 hunk 也只暂存自己。
+    #[test]
+    fn preview_ignores_structural_markers_in_text_content() {
+        let repo = TempRepo::new("hunksmarkers");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        let edited = numbered_lines(40)
+            .replace("L3\n", "rename from old\n")
+            .replace("L4\n", "copy from src\n")
+            .replace("L5\n", "diff --cc file.txt\n")
+            .replace("L6\n", "* Unmerged path\n")
+            .replace("L7\n", "Subproject commit deadbeef\n")
+            .replace("L8\n", "Binary files a and b differ\n")
+            .replace("L9\n", "GIT binary patch\n")
+            .replace("L10\n", "new file mode 100644\n")
+            .replace("L11\n", "deleted file mode 100644\n")
+            .replace("L30\n", "L30X\n");
+        write_file(&repo, "f.txt", &edited);
+
+        let p = preview(&repo, "f.txt").expect("预览应成功");
+        assert!(p.stageable, "正文里的类型标记不能误判成二进制/冲突/重命名: {}", p.reason);
+        assert_eq!(p.headers.len(), 2, "相隔较远的两处改动应产生两个 hunk");
+        assert!(p.text.contains("+rename from old") && p.text.contains("+diff --cc file.txt"));
+
+        stage_hunks(&repo, "f.txt", &[0], &p.token).expect("暂存第一块应成功");
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+rename from old"), "所选块应进入暂存区: {cached}");
+        assert!(!cached.contains("+L30X"), "未选的第二块不能进暂存区: {cached}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(wt.contains("+L30X") && !wt.contains("+rename from old"), "工作区应只剩未选块: {wt}");
+    }
+
+    /// 新增与删除文件仍走整文件暂存：这两类由 diff 头部的元数据识别。
+    #[test]
+    fn preview_refuses_new_and_deleted_files() {
+        let repo = TempRepo::new("hunksnewdel");
+        commit_files(&repo, &[("gone.txt", "bye\n")], "init");
+
+        write_file(&repo, "new.txt", "hi\n");
+        run(repo.path(), &["add", "-N", "new.txt"]).unwrap();
+        let p = preview(&repo, "new.txt").expect("预览应成功");
+        assert!(!p.stageable && p.reason.contains("新增"), "{:?}", p.reason);
+
+        std::fs::remove_file(repo.0.join("gone.txt")).unwrap();
+        let p = preview(&repo, "gone.txt").expect("预览应成功");
+        assert!(!p.stageable && p.reason.contains("删除"), "{:?}", p.reason);
     }
 
     /// 文件名里的 `[]` 在 pathspec 中是通配符：只改 report[1].txt 时不能把 report1.txt
