@@ -106,6 +106,16 @@
   --dur-base: 170ms; /* 弹层进出、面板展开 */
   --dur-slow: 260ms; /* 大块内容切换 */
 
+  /* ── 分支侧栏的尺度（v4 视觉稿）───────────────────────────────
+     稿里是 29px 分支行 / 30px 组行 / 36×18 同步徽章，按默认根字号 14px 折算成 rem。
+     这里不用 px：「设置 → 字号」能到 20px，写死的 29px 会把行文挤成两行，
+     36×18 也装不下 4 位数字。--row-h-branch 还被当前分支的高亮层
+     （style.css 的 .branch-indicator）共用 —— 层高与行高差 1px，滑完就对不齐。 */
+  --row-h-branch: 2.0714rem; /* 29px @14px */
+  --row-h-group: 2.1429rem; /* 30px @14px */
+  --sync-pill-w: 2.5714rem; /* 36px @14px */
+  --sync-pill-h: 1.2857rem; /* 18px @14px */
+
   /* ── 阴影 ───────────────────────────────────────────────────── */
   /* 深色主题看得见的是「更黑的环境光」，浅色主题看得见的是「更大更淡的投影」，
      所以分成 key（贴身硬阴影，定轮廓）+ ambient（大范围软阴影，定高度）两层。 */
@@ -911,6 +921,19 @@ body,
 }
 .collapse-leave-active {
   pointer-events: none; /* 退场期间不再响应悬停/点击 */
+}
+
+/* 分支侧栏「当前分支」高亮层（App.vue 的 .branch-indicator，位置由
+   composables/useBranchHighlight.ts 量出来后写进 transform）。
+   高亮从旧行滑到新行，行里的文字与徽章原地不动 —— 这也是行自己不再画选中底色的原因。
+   过渡只在 [data-slide] 时挂上：搜索、折叠、换仓库这些「程序改状态」的落位必须瞬时，
+   有过渡的话会看见一块底色慢悠悠地爬过去。160ms / 稿里的 cubic-bezier(.77,0,.175,1)。
+   prefers-reduced-motion 由文件末尾的全局规则压到 0.01ms，不另写一遍。 */
+.branch-indicator {
+  height: var(--row-h-branch);
+}
+.branch-indicator[data-slide] {
+  transition: transform 160ms cubic-bezier(0.77, 0, 0.175, 1);
 }
 
 /* 切换仓库选项卡：左栏 / 历史 / 右栏三块 stagger 入场。

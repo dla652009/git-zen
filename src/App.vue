@@ -171,6 +171,7 @@ import { useWorkflowRun } from "./composables/useWorkflowRun";
 import { useAiPanel } from "./composables/useAiPanel";
 import { useRepoSession } from "./composables/useRepoSession";
 import { useUpdater } from "./composables/useUpdater";
+import { useBranchHighlight } from "./composables/useBranchHighlight";
 import {
   branchOwners,
   findSelf,
@@ -1640,7 +1641,13 @@ function confirmCreateBranch() {
 
 // ---- 切换分支：单击触发（对齐主流客户端），但工作区有未提交改动时先确认——
 // 兼容时 git 会把改动带到目标分支，用户常意识不到自己带着脏改动在写代码
-async function switchBranch(b: Branch) {
+/**
+ * @param pointer 这一下是鼠标点出来的（分支列表的行）
+ *   只有鼠标点出来的切换、且 checkout 真的成功了，才允许高亮层滑过去：
+ *   键盘（命令面板 / Ctrl+B）与程序状态（工作流步骤、打开仓库）走直接落位 ——
+ *   屏幕上没有「手」，滑动只会让人以为是自己刚才那一下生效了。
+ */
+async function switchBranch(b: Branch, pointer = false) {
   if (b.current || busy.value) return;
   // 目标分支已在**别的目录**检出：checkout 必然失败（同一个分支不能同时检出两次），
   // 与其让用户吃一个 `fatal: ... is already used by worktree at ...`，
@@ -1667,13 +1674,20 @@ async function switchBranch(b: Branch) {
     const prevCurrent = branchList.value.map((x) => x.current);
     if (status.value && !b.remote) status.value.branch = b.name;
     branchList.value.forEach((x) => (x.current = x.name === b.name));
+    // 乐观更新已经把「当前行」标到新行了，但 checkout 还没回来：这期间按住高亮层，
+    // 否则一次刷新（尤其窗口重新获得焦点的静默刷新）就会把它落到一个可能被回滚的位置上。
+    if (pointer) holdBranchSlide();
     historyLoading.value = true;
     try {
       // 远程叶子 name 已是剥掉远程前缀的 DWIM 名（release/dev），checkout 自动建同名本地跟踪分支；
       // 本地叶子 name 即分支名。不能用完整引用名（origin/xxx）checkout，那会进 detached HEAD
       await api.checkout(repo.value, b.name);
+      // 真的切过去了才发滑动许可：紧接着 run() 的 refresh 落地时消费它。
+      // 点下去就发的话，成功之前任何一次刷新都会先把许可用掉 —— 那一次滑的还不是结果。
+      if (pointer) armBranchSlide();
     } catch (e) {
       if (status.value) status.value.branch = prevBranch;
+      if (pointer) releaseBranchSlide(); // 失败：解除按住，也不留许可
       branchList.value.forEach((x, i) => (x.current = prevCurrent[i] ?? false));
       throw e; // 交给 run() 弹错误框
     } finally {
@@ -1685,10 +1699,16 @@ async function switchBranch(b: Branch) {
     openConfirm({
       title: "切换分支",
       body: `工作区有 ${dirty} 个未提交的文件改动，切换到 ${b.name} 会尝试把它们带过去（与目标分支冲突时 checkout 会被 git 拒绝）。继续切换？`,
-      ok: doSwitch,
+      // 动效许可不在这里发（见 doSwitch）：取消不留标记，失败也不会误滑。
+      // 失败不会误滑 —— checkout 抛错后 run() 会回滚当前分支，行位没变，落位时直接返回。
+      ok: () => {
+        // 许可在 checkout 成功之后才发（见 doSwitch）：取消与失败都不留标记
+        return doSwitch();
+      },
     });
     return;
   }
+  // 许可在 checkout 成功之后才发（见 doSwitch），不抢在操作之前
   await run(doSwitch);
 }
 
@@ -2625,6 +2645,41 @@ function onGlobalKeydown(e: KeyboardEvent) {
   }
 }
 
+// ---- 分支侧栏：当前分支的高亮层 ----
+// 底色是列表容器里单独的一层（.branch-indicator），只有它移动，行里的文字与徽章原地不动。
+// 量位置、滑动许可、折叠期间跟量都在 composables/useBranchHighlight.ts，这里只负责「什么时候量」。
+const {
+  root: branchListEl,
+  y: branchHighlightY,
+  shown: branchHighlightShown,
+  sliding: branchHighlightSliding,
+  placeAfterChange: placeBranchHighlight,
+  armSlide: armBranchSlide,
+  holdSlide: holdBranchSlide,
+  releaseSlide: releaseBranchSlide,
+  track: trackBranchHighlight,
+  forget: forgetBranchHighlight,
+} = useBranchHighlight();
+
+// 换仓库：旧的 y 属于另一个仓库的分支列表，先忘掉，落位时直接跳（不从一个失效的坐标滑过来）
+watch(repo, () => forgetBranchHighlight());
+// 行位置会因为数据刷新、搜索、视图切换、字号、侧栏折叠而整体变化 —— 到齐后重新量一次。
+// 到 DOM 落地才量：refresh 里 branchList 换了新数组，但行要等下一次渲染才挪位。
+watch(
+  () => [
+    branchList.value,
+    localBranches.value,
+    branchFilter.value,
+    settings.branchView,
+    settings.fontSize,
+    repo.value,
+    leftFold.value,
+  ],
+  () => nextTick(placeBranchHighlight),
+);
+// 折叠 / 展开：行位在 170ms 的过渡里一直在动，跟着量（不滑），否则高亮会停在半空
+watch([collapsedGroups, openRemotes], () => trackBranchHighlight());
+
 // ---- 侧边栏拖宽 + 持久化 ----
 // 实现见 src/composables/useSidebarResize.ts（上限跟窗口宽度联动，避免挤没中间区）
 const { leftW, rightW, startResize, endResize, clampSidebars } = useSidebarResize();
@@ -2647,10 +2702,16 @@ const imeCloseOpenModal = imeGuard(() => {
 // 窗口重新获得焦点时静默刷新（切回来看到的就是最新状态）
 const onWindowFocus = () => refresh();
 
+// 窗口尺寸变化可能把侧栏收窄到换行 / 让分组落位不同 —— 高亮层重新量一次（位置没变时是空操作）
+const onWindowResize = () => {
+  clampSidebars();
+  placeBranchHighlight();
+};
+
 onMounted(async () => {
   window.addEventListener("focus", onWindowFocus);
   window.addEventListener("keydown", onGlobalKeydown);
-  window.addEventListener("resize", clampSidebars);
+  window.addEventListener("resize", onWindowResize);
   clampSidebars(); // 存下来的侧栏宽度可能来自更宽的窗口
   // MRU 种子：当前仓库优先，其余按选项卡顺序
   mruPaths.value = repo.value
@@ -2669,7 +2730,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener("focus", onWindowFocus);
   window.removeEventListener("keydown", onGlobalKeydown);
-  window.removeEventListener("resize", clampSidebars);
+  window.removeEventListener("resize", onWindowResize);
   endResize(); // 拖动中途卸载（热更新/退出）别把监听和 col-resize 光标留下
   updaterStop(); // 定时复查也要停，否则热更新后旧实例还在偷偷查
 });
@@ -2856,91 +2917,121 @@ onUnmounted(() => {
             <Input v-model="branchFilter" placeholder="搜索分支…" class="h-7 pl-7 text-xs" />
           </div>
         </div>
-        <!-- 本地分支组：一级栏。字号比叶子小一档（text-sm / 叶子 1rem），靠字重和图标立住层级；
-             数量右对齐 —— 三个分组、标签都用同一列，扫读时不用在名字后面找数字。 -->
-        <div
-          class="flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
-          @click="toggleGroup('local')"
-        >
-          <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('local') && '-rotate-90'" />
-          <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
-          本地
-          <span class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums">{{ localBranches.length }}</span>
-        </div>
-        <!-- Transition 的外层是高度动画容器，内层是唯一 grid item（overflow:hidden 见 style.css）；
-             BranchTree 是多根 fragment，必须再包一层，否则 0fr 只作用于第一行 -->
-        <Transition name="collapse">
-          <div v-if="!collapsedGroups.has('local')">
-            <div>
-              <BranchTree
-                v-model="collapsedGroups"
-                :nodes="localNodes"
-                :flat="settings.branchView === 'flat'"
-                :owned-elsewhere="branchOwnedElsewhere"
-                @switch="switchBranch"
-                @menu="(b, x, y) => (branchMenu = { x, y, b })"
-              />
-            </div>
-          </div>
-        </Transition>
-
-        <!-- 远程分组：一级栏图标+强调，默认收起 -->
-        <template v-for="[prefix, list] in remoteGroups" :key="prefix">
+        <!-- 分支列表：一层高亮 + 三组（本地 / 各远程 / 标签）。
+             外层的 px-2 就是选中底色「两侧的留白」：底色层左右各让出 8px，行的圆角不贴侧栏边框。 -->
+        <div ref="branchListEl" class="relative px-2 pb-2">
+          <!-- 当前分支的高亮层：位置由 composables/useBranchHighlight.ts 量出来后写进 transform。
+               行自己不画选中底色 —— 只有这一层移动，文字与徽章原地不动。
+               inset-x-2 而不是 inset-x-0：绝对定位的包含块是**内边距框**，inset-x-0 会让底色
+               铺满 px-2 的两侧留白（比行宽 16px，圆角探到侧栏边框上）；inset-x-2 才是行的实际边缘。 -->
           <div
-            class="flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
-            @click="toggleRemote(prefix)"
+            class="branch-indicator pointer-events-none absolute inset-x-2 top-0 rounded-sm bg-row-selected"
+            :class="branchHighlightShown ? 'opacity-100' : 'opacity-0'"
+            :data-slide="branchHighlightSliding ? '' : undefined"
+            :style="{ transform: `translateY(${branchHighlightY}px)` }"
+            aria-hidden="true"
+          />
+
+          <!-- 本地分支组：一级栏。与分支行同一档字号（稿 v4 的 13px），靠字重 + 图标立住层级；
+               数量右对齐 —— 三个分组、标签都用同一列，扫读时不用在名字后面找数字。 -->
+          <div
+            class="flex h-[var(--row-h-group)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
+            @click="toggleGroup('local')"
           >
-            <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="!openRemotes.has(prefix) && '-rotate-90'" />
-            <Cloud class="size-3.5 shrink-0 text-muted-foreground" />
-            {{ prefix }}
-            <span class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums">{{ list.length }}</span>
+            <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('local') && '-rotate-90'" />
+            <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
+            本地
+            <!-- 数量只在这个组收起时显示：展开后「有几个」一目了然，而收起时它是唯一的信息。
+                 位子用 visibility 留着 —— 数字的出现不该让组名右边缘跳一格 -->
+            <span
+              class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
+              :class="!collapsedGroups.has('local') && 'invisible'"
+            >{{ localBranches.length }}</span>
           </div>
+          <!-- Transition 的外层是高度动画容器，内层是唯一 grid item（overflow:hidden 见 style.css）；
+               BranchTree 是多根 fragment，必须再包一层，否则 0fr 只作用于第一行 -->
           <Transition name="collapse">
-            <div v-if="openRemotes.has(prefix)">
-              <div>
+            <div v-if="!collapsedGroups.has('local')">
+              <div class="pt-0.5">
                 <BranchTree
                   v-model="collapsedGroups"
-                  :nodes="remoteNodeMap.get(prefix) ?? []"
+                  :nodes="localNodes"
                   :flat="settings.branchView === 'flat'"
-                  @switch="switchBranch"
+                  :owned-elsewhere="branchOwnedElsewhere"
+                  @switch="(b) => switchBranch(b, true)"
                   @menu="(b, x, y) => (branchMenu = { x, y, b })"
                 />
               </div>
             </div>
           </Transition>
-        </template>
 
-        <!-- 标签组：右键组头出 新建/AI Release Notes，右键行出 推送/删除/复制 -->
-        <div
-          class="flex cursor-pointer items-center gap-1.5 px-3 py-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
-          title="右键：新建标签 / AI Release Notes"
-          @click="toggleGroup('gz:tags')"
-          @contextmenu.prevent="tagHeaderMenu = { x: $event.clientX, y: $event.clientY }"
-        >
-          <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('gz:tags') && '-rotate-90'" />
-          <Tag class="size-3.5 shrink-0 text-muted-foreground" />
-          标签
-          <span class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums">{{ tags.length }}</span>
-        </div>
-        <Transition name="collapse">
-          <div v-if="!collapsedGroups.has('gz:tags')">
-            <ul class="pb-1">
-              <li
-                v-for="t in tagsFiltered"
-                :key="t.name"
-                class="flex cursor-pointer items-center gap-1.5 py-1.5 pr-3 pl-7 transition-colors duration-fast hover:bg-hover"
-                :title="`${t.annotated ? '附注标签' : '轻量标签'} · ${relDateText(t.date)} · 指向 ${t.target.slice(0, 10)}${t.message ? '\n' + t.message : ''}（右键更多操作）`"
-                @contextmenu.prevent="tagMenu = { x: $event.clientX, y: $event.clientY, name: t.name }"
-              >
-                <Tag class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span class="truncate text-xs">{{ t.name }}</span>
-              </li>
-              <li v-if="!tagsFiltered.length" class="py-1.5 pr-3 pl-7 text-xs text-muted-foreground">
-                {{ tags.length ? "无匹配标签" : "暂无标签 · 右键组头新建" }}
-              </li>
-            </ul>
+          <!-- 远程分组：一级栏图标+强调，默认收起。组与组之间留 6px（稿 v4 的间距）：
+               间距是「换了一个组」的唯一信号，比缩进更早被读到 -->
+          <template v-for="[prefix, list] in remoteGroups" :key="prefix">
+            <div
+              class="mt-1.5 flex h-[var(--row-h-group)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
+              @click="toggleRemote(prefix)"
+            >
+              <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="!openRemotes.has(prefix) && '-rotate-90'" />
+              <Cloud class="size-3.5 shrink-0 text-muted-foreground" />
+              {{ prefix }}
+              <span
+                class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
+                :class="openRemotes.has(prefix) && 'invisible'"
+              >{{ list.length }}</span>
+            </div>
+            <Transition name="collapse">
+              <div v-if="openRemotes.has(prefix)">
+                <div class="pt-0.5">
+                  <BranchTree
+                    v-model="collapsedGroups"
+                    :nodes="remoteNodeMap.get(prefix) ?? []"
+                    :flat="settings.branchView === 'flat'"
+                    @switch="(b) => switchBranch(b, true)"
+                    @menu="(b, x, y) => (branchMenu = { x, y, b })"
+                  />
+                </div>
+              </div>
+            </Transition>
+          </template>
+
+          <!-- 标签组：右键组头出 新建/AI Release Notes，右键行出 推送/删除/复制 -->
+          <div
+            class="mt-1.5 flex h-[var(--row-h-group)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
+            title="右键：新建标签 / AI Release Notes"
+            @click="toggleGroup('gz:tags')"
+            @contextmenu.prevent="tagHeaderMenu = { x: $event.clientX, y: $event.clientY }"
+          >
+            <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('gz:tags') && '-rotate-90'" />
+            <Tag class="size-3.5 shrink-0 text-muted-foreground" />
+            标签
+            <span
+              class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
+              :class="!collapsedGroups.has('gz:tags') && 'invisible'"
+            >{{ tags.length }}</span>
           </div>
-        </Transition>
+          <Transition name="collapse">
+            <div v-if="!collapsedGroups.has('gz:tags')">
+              <ul class="pt-0.5">
+                <!-- 标签行与分支行同一套行高与左起点（28px）：它们读起来是同一种东西 ——
+                     叶子。字号仍小一档：标签是标注，不是工作分支 -->
+                <li
+                  v-for="t in tagsFiltered"
+                  :key="t.name"
+                  class="flex h-[var(--row-h-branch)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-7 transition-colors duration-fast hover:bg-hover"
+                  :title="`${t.annotated ? '附注标签' : '轻量标签'} · ${relDateText(t.date)} · 指向 ${t.target.slice(0, 10)}${t.message ? '\n' + t.message : ''}（右键更多操作）`"
+                  @contextmenu.prevent="tagMenu = { x: $event.clientX, y: $event.clientY, name: t.name }"
+                >
+                  <Tag class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span class="truncate text-xs">{{ t.name }}</span>
+                </li>
+                <li v-if="!tagsFiltered.length" class="flex h-[var(--row-h-branch)] items-center pr-2 pl-7 text-xs text-muted-foreground">
+                  {{ tags.length ? "无匹配标签" : "暂无标签 · 右键组头新建" }}
+                </li>
+              </ul>
+            </div>
+          </Transition>
+        </div>
       </aside>
 
       <!-- 左把手：拖宽 / 双击折叠（Ctrl+Shift+L）；折叠后点箭头展开 -->

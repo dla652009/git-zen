@@ -1,31 +1,29 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { ChevronDown, FolderGit2 } from "@lucide/vue";
-import { Badge, Tooltip } from "@/components/ui";
+import { Tooltip } from "@/components/ui";
+import BranchSyncBadge from "./BranchSyncBadge.vue";
 import type { Branch } from "../gitApi";
 import type { BNode } from "../branchTree";
 
 // 树形分支列表：单击切换（对齐 VS Code / GitHub Desktop 惯例），右键出管理菜单
 // （菜单项由 App 侧 ui/ContextMenu 统一渲染，本组件只上报事件）
 //
-// 层级靠两样东西同时表达：缩进步长 STEP，以及每层一条垂直引导线。
-// 只给缩进时，一行属于哪个文件夹要靠视线回溯，层数一多就断——引导线是那条回程路。
-// 一级栏（本地 / origin / 标签）由 App.vue 渲染，左侧内边距是 px-3；本组件负责它下面的所有行
-const GROUP_INSET = 12;
-const STEP = 16;
-// 树的第一级落在 12 + 一个步长：一级栏的 chevron 在 12，它的孩子就该在 12 的右边一列。
-// 关键是 **chevron 列之间永远相差一个 STEP** ——「谁在谁里面」靠同一个规律读出来，不靠逐行猜。
-const TREE_BASE = GROUP_INSET + STEP;
-// 叶子没有 chevron，右移一个 STEP 去对齐同级文件夹的「文字」
-// （文件夹 chevron 宽 12 + gap-1 = 4 → 文字正好在 chevron 起点 + 16 = 一个 STEP 处）
-const LEAF_OFFSET = STEP;
-// 一级栏 chevron 的中心：12 + size-3(12) / 2
-const GROUP_GUIDE = GROUP_INSET + 6;
-// 文件夹名沿用 text-xs（比分支名小一档）——那是层级信号，不删。
-// 但行高必须取同一个绝对值：两种行高交替出现，扫读时节奏就是断的。
-// 为什么不用 leading-* 工具类：它与 text-xs 自带的 line-height 谁生效，取决于产物 CSS 里的先后顺序；
-// 而无单位的 1.25 又会各自乘自己的字号（13px×1.25 ≠ 16px×1.25），根本统一不了。
-const ROW_LEADING = "1.4rem";
+// 层级只靠缩进表达（v4 稿）：每深一层 +STEP(10px)，而**同一层的目录名与分支名对齐在同一列**。
+// 目录行自己带一个 12px chevron + 4px 间距（gap-1），所以它的起点必须比同级分支行退 16px：
+// 退少了就是「同层的叶子反而落在目录名左边」，退多了就是「子项只挪了一两个像素」——
+// 两种都会让「谁在谁里面」读不出来。
+// 起点都按列表容器（App.vue 的 px-2 = 8px）量：组内分支名的文字在 8 + 40 = 48（稿里的分支名起点），
+// 目录名同为 8 + 24 + 12 + 4 = 48；下一层的两者都是 58。chevron 列因此一列比一列深一格，
+// 且组内第一层目录的 chevron（8 + 24 = 32）正落在**一级栏图标**那一列（8 + 6 + 12 + 6 = 32，
+// 见 App.vue 组头的 pl-1.5 / size-3.5）—— 组标题的图标就是这一层目录的路标。
+// 原先每层一条垂直引导线，v4 里删掉了：缩进变紧之后线与相邻行的圆角底色互相打架。
+const STEP = 10;
+/** 组内第一行分支的起点（文字 8 + 40 = 48） */
+const ROW_BASE = 40;
+/** 组内第一行目录的起点：比分支行退 16px（目录 chevron 12 + gap 4），文字因此与同级分支名同列 */
+const DIR_BASE = 24;
+
 const props = withDefaults(
   defineProps<{
     nodes: BNode[];
@@ -89,12 +87,11 @@ function onBranchDblClick(b: Branch) {
 // 折叠集合由根共享（v-model），跨层级一致
 const collapsed = defineModel<Set<string>>({ required: true });
 
-// 每个祖先各一条引导线：一级栏一条，加上树内的 depth 条。
-// 最上面那条落在 12 + 6 = 18，正好穿过一级栏 chevron 的中心 —— 线因此是「从组标题上长下来」的，
-// 而不是从半空中开始的一截。
-const guideXs = computed(() =>
-  Array.from({ length: (props.depth ?? 0) + 1 }, (_, i) => GROUP_GUIDE + i * STEP),
-);
+const depth = computed(() => props.depth ?? 0);
+/** 分支 / 标签行的起点：组内 40px（文字 x=48），每深一层 +STEP */
+const rowPad = computed(() => ROW_BASE + depth.value * STEP);
+/** 目录行的起点：组内 24px（文字同为 x=48），每深一层 +STEP */
+const dirPad = computed(() => DIR_BASE + depth.value * STEP);
 
 function toggle(path: string) {
   const next = new Set(collapsed.value);
@@ -105,18 +102,17 @@ function toggle(path: string) {
 
 <template>
   <!-- 平铺模式：只有根实例会用（flat 由 App 传给一级树），一列到底、没有文件夹行。
-       缩进取一级栏的内边距，与目录树分支行的起点对齐。 -->
+       缩进取分支行的起点，与目录树的叶子对齐（层级没了，缩进也就不该有）。 -->
   <template v-if="flat">
     <li
       v-for="n in flatLeaves"
       :key="n.path"
-      :class="[
-        'relative flex cursor-pointer items-center gap-1 py-1.5 pr-3 transition-colors duration-fast select-none',
-        n.branch!.current
-          ? 'bg-row-selected font-semibold text-foreground'
-          : 'hover:bg-hover',
-      ]"
-      :style="{ paddingLeft: TREE_BASE + 'px', lineHeight: ROW_LEADING }"
+      class="relative flex h-[var(--row-h-branch)] cursor-pointer items-center gap-1 rounded-sm pr-2 text-sm transition-colors duration-fast select-none"
+      :class="
+        n.branch!.current ? 'font-semibold text-foreground' : 'hover:bg-hover'
+      "
+      :style="{ paddingLeft: rowPad + 'px' }"
+      :data-branch-current="n.branch!.current || undefined"
       :title="branchTitle(n.branch!)"
       @click="onBranchClick(n.branch!)"
       @dblclick="onBranchDblClick(n.branch!)"
@@ -127,46 +123,36 @@ function toggle(path: string) {
       <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
-      <span v-if="n.branch!.ahead || n.branch!.behind" class="flex shrink-0 items-center gap-1">
-        <Badge v-if="n.branch!.ahead" variant="info" class="rounded-full px-2 ring-1 ring-inset ring-current/25" :title="`待推送 ${n.branch!.ahead} 个提交`">
-          <span aria-hidden="true">↑</span><span class="sr-only">待推送 </span>{{ n.branch!.ahead }}
-        </Badge>
-        <Badge v-if="n.branch!.behind" variant="warning" class="rounded-full px-2 ring-1 ring-inset ring-current/25" :title="`待拉取 ${n.branch!.behind} 个提交`">
-          <span aria-hidden="true">↓</span><span class="sr-only">待拉取 </span>{{ n.branch!.behind }}
-        </Badge>
-      </span>
+      <BranchSyncBadge :ahead="n.branch!.ahead" :behind="n.branch!.behind" />
     </li>
   </template>
   <template v-else v-for="n in nodes" :key="n.path">
-    <!-- 中间节点：可折叠 -->
+    <!-- 中间节点：可折叠。字号比分支小一档、颜色退到次要 —— 目录名是路标，不是内容 -->
     <template v-if="n.children.length">
       <div
-        class="relative flex cursor-pointer items-center gap-1 py-1.5 pr-3 text-xs transition-colors duration-fast select-none hover:bg-hover"
-        :style="{ paddingLeft: TREE_BASE + (props.depth ?? 0) * STEP + 'px', lineHeight: ROW_LEADING }"
+        class="relative flex h-[var(--row-h-group)] cursor-pointer items-center gap-1 rounded-sm pr-2 text-xs text-muted-foreground transition-colors duration-fast select-none hover:bg-hover"
+        :style="{ paddingLeft: dirPad + 'px' }"
         @click="toggle(n.path)"
       >
-        <span
-          v-for="x in guideXs"
-          :key="x"
-          aria-hidden="true"
-          class="pointer-events-none absolute inset-y-0 w-px bg-border-soft"
-          :style="{ left: x + 'px' }"
-        />
         <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsed.has(n.path) && '-rotate-90'" />
-        <span class="min-w-0 flex-1 truncate text-muted-foreground" :title="`${n.seg}（含 ${n.count} 个分支）`">{{ n.seg }}</span>
-        <!-- 数量与一级分组同一列右对齐：目录层级再深，数字也不会跟着名字左右漂 -->
-        <span class="ml-auto shrink-0 pl-2 text-2xs text-muted-foreground tabular-nums">{{ n.count }}</span>
+        <span class="min-w-0 flex-1 truncate" :title="`${n.seg}（含 ${n.count} 个分支）`">{{ n.seg }}</span>
+        <!-- 数量只在收起时显示，展开时用 visibility 占着位（见 style.css 的尺寸稳定性约定：
+             数字进出不该让名字右边缘跳一格） -->
+        <span
+          class="ml-auto shrink-0 pl-2 text-2xs tabular-nums"
+          :class="!collapsed.has(n.path) && 'invisible'"
+        >{{ n.count }}</span>
       </div>
       <!-- 文件夹的展开/收起与一级分组同一套高度动画（class 见 style.css 的 .collapse-*）。
            内层 div 是唯一 grid item：BranchTree 是多根 fragment，直接做 0fr 只压得动第一行。
            树里的行没有拖拽/键盘导航（只有 click / contextmenu），包一层不影响交互。 -->
       <Transition name="collapse">
         <div v-if="!collapsed.has(n.path)">
-          <div>
+          <div class="pt-0.5">
             <BranchTree
               v-model="collapsed"
               :nodes="n.children"
-              :depth="(props.depth ?? 0) + 1"
+              :depth="depth + 1"
               :owned-elsewhere="props.ownedElsewhere"
               @switch="emit('switch', $event)"
               @menu="(b, x, y) => emit('menu', b, x, y)"
@@ -176,40 +162,26 @@ function toggle(path: string) {
       </Transition>
     </template>
 
-    <!-- 叶子：真实分支 -->
+    <!-- 叶子：真实分支。选中底色不在这里画：它由 App 的高亮层统一负责，
+         这样切换分支时只有那块底色在滑动，名字与徽章原地不动。 -->
     <li
       v-else
-      :class="[
-        'relative flex cursor-pointer items-center gap-1 py-1.5 pr-3 transition-colors duration-fast select-none',
-        n.branch?.current
-          ? 'bg-row-selected font-semibold text-foreground'
-          : 'hover:bg-hover',
-      ]"
-      :style="{ paddingLeft: TREE_BASE + (props.depth ?? 0) * STEP + LEAF_OFFSET + 'px', lineHeight: ROW_LEADING }"
+      class="relative flex h-[var(--row-h-branch)] cursor-pointer items-center gap-1 rounded-sm pr-2 text-sm transition-colors duration-fast select-none"
+      :class="
+        n.branch?.current ? 'font-semibold text-foreground' : 'hover:bg-hover'
+      "
+      :style="{ paddingLeft: rowPad + 'px' }"
+      :data-branch-current="n.branch?.current || undefined"
       :title="branchTitle(n.branch!)"
       @click="onBranchClick(n.branch!)"
       @dblclick="onBranchDblClick(n.branch!)"
       @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
     >
-      <span
-        v-for="x in guideXs"
-        :key="x"
-        aria-hidden="true"
-        class="pointer-events-none absolute inset-y-0 w-px bg-border-soft"
-        :style="{ left: x + 'px' }"
-      />
       <span class="min-w-0 flex-1 truncate">{{ n.seg }}</span>
       <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
-      <span v-if="n.branch!.ahead || n.branch!.behind" class="flex shrink-0 items-center gap-1">
-        <Badge v-if="n.branch!.ahead" variant="info" class="rounded-full px-2 ring-1 ring-inset ring-current/25" :title="`待推送 ${n.branch!.ahead} 个提交`">
-          <span aria-hidden="true">↑</span><span class="sr-only">待推送 </span>{{ n.branch!.ahead }}
-        </Badge>
-        <Badge v-if="n.branch!.behind" variant="warning" class="rounded-full px-2 ring-1 ring-inset ring-current/25" :title="`待拉取 ${n.branch!.behind} 个提交`">
-          <span aria-hidden="true">↓</span><span class="sr-only">待拉取 </span>{{ n.branch!.behind }}
-        </Badge>
-      </span>
+      <BranchSyncBadge :ahead="n.branch!.ahead" :behind="n.branch!.behind" />
     </li>
   </template>
 </template>
