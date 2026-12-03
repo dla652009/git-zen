@@ -122,16 +122,16 @@ function toggle(path: string) {
       @dblclick="onBranchDblClick(n.branch!)"
       @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
     >
-      <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{{ n.branch!.name }}</span>
+      <span class="min-w-0 flex-1 truncate">{{ n.branch!.name }}</span>
       <!-- 已在别的目录检出：点一下切不过去，先标出来 -->
       <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
       <span v-if="n.branch!.ahead || n.branch!.behind" class="flex shrink-0 items-center gap-1">
-        <Badge v-if="n.branch!.ahead" variant="info" :title="`待推送 ${n.branch!.ahead} 个提交`">
+        <Badge v-if="n.branch!.ahead" variant="info" class="rounded-full px-2 ring-1 ring-inset ring-current/25" :title="`待推送 ${n.branch!.ahead} 个提交`">
           <span aria-hidden="true">↑</span><span class="sr-only">待推送 </span>{{ n.branch!.ahead }}
         </Badge>
-        <Badge v-if="n.branch!.behind" variant="warning" :title="`待拉取 ${n.branch!.behind} 个提交`">
+        <Badge v-if="n.branch!.behind" variant="warning" class="rounded-full px-2 ring-1 ring-inset ring-current/25" :title="`待拉取 ${n.branch!.behind} 个提交`">
           <span aria-hidden="true">↓</span><span class="sr-only">待拉取 </span>{{ n.branch!.behind }}
         </Badge>
       </span>
@@ -153,7 +153,7 @@ function toggle(path: string) {
           :style="{ left: x + 'px' }"
         />
         <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsed.has(n.path) && '-rotate-90'" />
-        <span class="min-w-0 flex-1 text-muted-foreground [overflow-wrap:anywhere]" :title="`${n.seg}（含 ${n.count} 个分支）`">{{ n.seg }}</span>
+        <span class="min-w-0 flex-1 truncate text-muted-foreground" :title="`${n.seg}（含 ${n.count} 个分支）`">{{ n.seg }}</span>
         <!-- 数量与一级分组同一列右对齐：目录层级再深，数字也不会跟着名字左右漂 -->
         <span class="ml-auto shrink-0 pl-2 text-2xs text-muted-foreground tabular-nums">{{ n.count }}</span>
       </div>
@@ -198,15 +198,15 @@ function toggle(path: string) {
         class="pointer-events-none absolute inset-y-0 w-px bg-border-soft"
         :style="{ left: x + 'px' }"
       />
-      <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{{ n.seg }}</span>
+      <span class="min-w-0 flex-1 truncate">{{ n.seg }}</span>
       <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
       <span v-if="n.branch!.ahead || n.branch!.behind" class="flex shrink-0 items-center gap-1">
-        <Badge v-if="n.branch!.ahead" variant="info" :title="`待推送 ${n.branch!.ahead} 个提交`">
+        <Badge v-if="n.branch!.ahead" variant="info" class="rounded-full px-2 ring-1 ring-inset ring-current/25" :title="`待推送 ${n.branch!.ahead} 个提交`">
           <span aria-hidden="true">↑</span><span class="sr-only">待推送 </span>{{ n.branch!.ahead }}
         </Badge>
-        <Badge v-if="n.branch!.behind" variant="warning" :title="`待拉取 ${n.branch!.behind} 个提交`">
+        <Badge v-if="n.branch!.behind" variant="warning" class="rounded-full px-2 ring-1 ring-inset ring-current/25" :title="`待拉取 ${n.branch!.behind} 个提交`">
           <span aria-hidden="true">↓</span><span class="sr-only">待拉取 </span>{{ n.branch!.behind }}
         </Badge>
       </span>
