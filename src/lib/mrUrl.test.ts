@@ -19,6 +19,12 @@ assert.equal(
   "https://github.com/acme/app/compare/main...feature/login?expand=1",
   "GitHub https",
 );
+// URL 里带账号/令牌时，生成的网页链接必须去掉 userinfo，别把凭据带进浏览器
+assert.equal(
+  url("https://alice:secret@github.com/acme/app.git", "fix", "dev"),
+  "https://github.com/acme/app/compare/dev...fix?expand=1",
+  "https origin 的 userinfo 不能进网页链接",
+);
 assert.equal(
   url("git@github.com:acme/app.git", "fix", "dev"),
   "https://github.com/acme/app/compare/dev...fix?expand=1",

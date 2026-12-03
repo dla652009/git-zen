@@ -109,6 +109,9 @@ function showError(msg: string) {
   error.value = h.msg;
   errDetail.value = h.detail ?? "";
   retryFn.value = null; // 默认没有重试入口，只有 run() 失败时才挂上
+  retryOnError.value = null;
+  errorAction.value = null;
+  errorActionText.value = "";
 }
 
 // 失败后能就地重试：过去错误框只有一个「确认」，网络抖动导致 fetch 失败也得先关窗、
@@ -116,18 +119,32 @@ function showError(msg: string) {
 // 而 showError 直调的地方（校验失败等）重试没有意义。
 const retryFn = ref<null | (() => Promise<unknown>)>(null);
 const retryName = ref("");
+const retryOnError = ref<null | ((e: unknown) => void)>(null);
+// 有些错误有比「重试」更直接的出口（如推送缺 origin → 设置里的远程页）
+const errorActionText = ref("");
+const errorAction = ref<null | (() => void)>(null);
 
 function dismissError() {
   error.value = "";
   errDetail.value = "";
   retryFn.value = null;
+  retryOnError.value = null;
+  errorAction.value = null;
+  errorActionText.value = "";
+}
+
+function runErrorAction() {
+  const fn = errorAction.value;
+  dismissError();
+  fn?.();
 }
 
 function retryLast() {
   const fn = retryFn.value;
   const name = retryName.value;
+  const onError = retryOnError.value;
   dismissError();
-  if (fn) run(fn, name);
+  if (fn) run(fn, name, onError ?? undefined);
 }
 
 // open 留在 App（overlayLayers.error 指向 error）；关闭走原来的 dismissError
@@ -139,7 +156,7 @@ const errorOpen = computed({
 });
 
 // git stderr -> 人话；实现放在 src/lib/errors.ts，组件内联错误提示也用同一份规则
-import { humanize } from "./lib/errors";
+import { humanize, needsRemoteConfig, stripUrlCredentials } from "./lib/errors";
 import { relDateText } from "./lib/relDate";
 import { isUnmerged } from "./lib/conflict";
 import { useSidebarResize } from "./composables/useSidebarResize";
@@ -269,9 +286,9 @@ watch([historyMode, historyFilePath], () => {
 
 // 远程网页链接：自定义优先，否则从 origin URL 推断（git@host:path → https://host/path）
 const remoteWebUrl = computed(() => {
-  const link = remoteLink.value.trim();
+  const link = stripUrlCredentials(remoteLink.value.trim());
   if (link) return link;
-  const u = remoteRaw.value;
+  const u = stripUrlCredentials(remoteRaw.value);
   if (!u) return "";
   let m = u.match(/^git@([^:]+):(.+?)(?:\.git)?$/);
   if (m) return `https://${m[1]}/${m[2]}`;
@@ -457,7 +474,11 @@ const remoteMenuItems = computed<MenuItem[]>(() => [
 const runningAction = ref("");
 
 let inflight = 0;
-async function run(fn: () => Promise<unknown>, name = "") {
+async function run(
+  fn: () => Promise<unknown>,
+  name = "",
+  onError?: (e: unknown) => void,
+) {
   // 两路并发（双重确认、重试按钮）时，忙态只由最后收尾的那一次复位。
   // 注意不能记「谁最后开始」——后开始的先完成时，先开始的那一路还在跑，
   // 界面就会提前解锁（正是这条要防的双跑）。所以数的是在飞的数量。
@@ -479,6 +500,10 @@ async function run(fn: () => Promise<unknown>, name = "") {
     // 挂上重试入口（放在 showError 之后，showError 会把它清掉）
     retryFn.value = fn;
     retryName.value = name;
+    retryOnError.value = onError ?? null;
+    // 错误出口由调用方按「这次操作属于哪个仓库 / 哪个远程」决定，
+    // 不能在这里用当前仓库的 remoteRaw 猜（推送期间可以切仓库）
+    onError?.(e);
   } finally {
     inflight -= 1;
     if (inflight === 0) {
@@ -514,16 +539,31 @@ function countDiffStat(diff: string): { add: number; del: number } {
 async function doPush() {
   const path = repo.value;
   if (!path) return;
+  // 只快照 origin 用于错误归类，不在推送前拦人：分支可能跟踪的是 upstream 等其他远程，
+  // 原生 `git push` 本来就能正确路由。真实失败后再决定是否引导配置 origin。
+  const originAtPush = remoteRaw.value;
   const branch = status.value?.branch ?? "";
   const ahead = status.value?.ahead ?? 0;
   const upstream =
     branchList.value.find((x) => x.current && !x.remote)?.upstream || "";
 
+  // 异步期间用户可能切仓库：错误出口只能操作这次推送所属的仓库
+  const onPushError = (e: unknown) => {
+    if (!needsRemoteConfig(e, originAtPush)) return;
+    errorActionText.value = "配置远程";
+    errorAction.value = () => {
+      if (repo.value !== path) {
+        toast("仓库已切换：请回到原仓库重新推送", "info");
+        return;
+      }
+      openRemoteSettings();
+    };
+  };
   const pushNow = () =>
     run(async () => {
       await api.push(path, branch);
       toast("已推送");
-    }, "push");
+    }, "push", onPushError);
 
   if (!settings.pushPreview || (ahead === 0 && upstream)) {
     pushNow();
@@ -556,10 +596,13 @@ async function doPush() {
     action: "push",
     body: upstream
       ? `${branch} → ${upstream}`
-      : `${branch} 还没有上游分支。推送会在 origin 上新建 origin/${branch} 并建立跟踪。`,
+      : originAtPush
+        ? `${branch} 还没有上游分支。推送会在 origin 上新建 origin/${branch} 并建立跟踪。`
+        : `${branch} 还没有上游分支。应用会先尝试在 origin 上建立跟踪；若你只配置了其他远程，取消后先在终端执行 git push -u <远程> <分支>。`,
     details,
     stats,
     note: "可在 设置 › 个性化 关闭推送前预览。",
+    onError: onPushError,
     ok: () => api.push(path, branch).then(() => toast("已推送")),
   });
 }
@@ -1058,6 +1101,22 @@ type DiffState = { kind: "file"; target: DiffTarget } | { kind: "commit"; target
 const diffState = ref<DiffState | null>(null);
 const showSettings = ref(false);
 const showSettingsTab = ref<string | undefined>(undefined);
+function openRemoteSettings() {
+  showSettingsTab.value = "remote";
+  showSettings.value = true;
+}
+// 设置里保存了 origin：立即同步远程来源，再走统一刷新（上游/ahead 状态可能随之变化）。
+// 保存是异步的，期间用户可能切走仓库，旧仓库的地址不能写进当前仓库。
+function onRemoteChanged(savedRepo: string, url: string) {
+  if (savedRepo !== repo.value) return;
+  remoteRaw.value = url;
+  refresh();
+}
+// 冲突文件用系统默认应用打开：只读动作，不需要刷新，失败直接给人话和操作方向。
+// 用菜单所属仓库而不是当前仓库——切换选项卡后旧菜单仍可能残留。
+function openConflictFile(fromRepo: string, path: string) {
+  api.openRepoPath(fromRepo, path).catch((e) => showError(String(e)));
+}
 // per-repo 的远程链接 / MR 模板平时在 refresh 里读；设置保存后立刻同步一次，
 // 否则刚配好的链接要等下一次仓库刷新才生效。
 watch(showSettings, (open) => {
@@ -1651,6 +1710,8 @@ interface ConfirmState {
   input?: { label: string; placeholder?: string; initial?: string };
   /** 透传给 run() 的动作名：run 靠它做副作用（如 push 成功后清 AI Review 缓存） */
   action?: string;
+  /** 失败后的附加出口（如推送缺 origin → 配置远程），与 run() 的 onError 对应 */
+  onError?: (e: unknown) => void;
   ok: (checked: boolean) => Promise<unknown>;
 }
 const confirmState = ref<ConfirmState | null>(null);
@@ -1681,8 +1742,9 @@ function confirmOk() {
     return;
   }
   const ok = s.ok;
+  const onError = s.onError;
   confirmState.value = null;
-  run(() => ok(confirmChecked.value), s.action);
+  run(() => ok(confirmChecked.value), s.action, onError);
 }
 
 function askDelete(b: Branch) {
@@ -3046,6 +3108,7 @@ onUnmounted(() => {
           @abort-merge="askAbortMerge"
           @discard-staged="askDiscardStaged"
           @reset-clean="askResetClean"
+          @open-external="openConflictFile"
           @discard="(t: DiffTarget) =>
             openConfirm({
               title: t.untracked ? '删除未跟踪文件' : '丢弃更改',
@@ -3263,6 +3326,7 @@ onUnmounted(() => {
       @check-update="onManualCheckUpdate"
       @install-update="installUpdate()"
       @open-url="(u: string) => openUrl(u).catch(() => {})"
+      @remote-changed="onRemoteChanged"
       @close="showSettings = false"
     />
     </Transition>
@@ -3315,6 +3379,7 @@ onUnmounted(() => {
       :key="diffState.target.path + diffState.target.cached"
       :repo="repo"
       :file="diffState.target"
+      @refresh="refresh()"
       @close="diffState = null"
     />
     <DiffViewer
@@ -3554,7 +3619,9 @@ onUnmounted(() => {
       :message="error"
       :detail="errDetail"
       :can-retry="!!retryFn"
+      :action-text="errorActionText"
       @retry="retryLast()"
+      @action="runErrorAction()"
     />
 
     <!-- 时间线（reflog）：渲染在 ReflogModal.vue -->

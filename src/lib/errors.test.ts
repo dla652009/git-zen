@@ -1,6 +1,12 @@
 // 错误翻译自检（node --experimental-strip-types src/lib/errors.test.ts）
 // 规则是「谁先命中谁说了算」，所以顺序本身就是契约：这里钉的是几个踩过的顺序坑。
-import { humanize, humanizeMsg } from "./errors.ts";
+import {
+  humanize,
+  humanizeMsg,
+  needsRemoteConfig,
+  redactUrlCredentials,
+  stripUrlCredentials,
+} from "./errors.ts";
 
 // 没配 origin 时 git 会连打两行，第二行更像「认证失败」——必须让「没有配置远程」先命中
 const noRemote = `fatal: 'origin' does not appear to be a git repository
@@ -8,6 +14,74 @@ fatal: Could not read from remote repository.
 
 Please make sure you have the correct access rights and the repository exists.`;
 assert(humanize(noRemote).msg.includes("没有配置 origin"), "没配远程不能被说成认证失败");
+assert(humanize(noRemote).msg.includes("设置 › 远程"), "没配远程要指向设置里的远程页");
+assert(needsRemoteConfig(noRemote), "缺 origin 应可直接去设置");
+assert(
+  !needsRemoteConfig("fatal: Authentication failed for 'https://example.com/r.git'"),
+  "认证失败不能误判成地址问题",
+);
+assert(
+  !needsRemoteConfig("fatal: unable to access: Failed to connect to example.com port 443"),
+  "网络问题不能误判成地址问题",
+);
+// SSH 的 permission denied 与 could not read 同时出现：具体认证文案必须排在通用规则前
+assert(
+  humanize("git@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.").msg.includes(
+    "认证失败",
+  ),
+  "SSH 认证失败不能被说成地址问题",
+);
+assert(
+  needsRemoteConfig(
+    "fatal: repository 'https://example.com/nope.git/' not found",
+    "https://example.com/nope.git",
+  ),
+  "仓库不存在且失败地址就是 origin 时属于地址问题",
+);
+// 非 origin 远程出错：不能引导用户去改 origin（设置页只能改 origin）
+const upstreamDown = `fatal: 'upstream' does not appear to be a git repository
+fatal: Could not read from remote repository.`;
+assert(!needsRemoteConfig(upstreamDown, ""), "upstream 不可用不能提供「配置 origin」");
+assert(!humanize(upstreamDown).msg.includes("没有配置 origin"), "upstream 不能误诊成没配 origin");
+assert(humanize(upstreamDown).msg.includes("upstream"), "人话要指出是哪个远程");
+assert(
+  !needsRemoteConfig(
+    "fatal: repository 'https://example.com/other.git/' not found",
+    "https://example.com/mine.git",
+  ),
+  "失败地址不是 origin 时不引导改 origin",
+);
+assert(
+  needsRemoteConfig(
+    "fatal: repository 'https://example.com/other.git/' not found",
+    "https://example.com/other.git",
+  ),
+  "失败地址就是 origin 时仍可去设置",
+);
+assert(
+  !humanize("fatal: repository 'https://example.com/other.git/' not found").msg.includes(
+    "设置 › 远程",
+  ),
+  "通用地址错误不再提设置里的 origin",
+);
+assert(
+  needsRemoteConfig(
+    "fatal: 'C:/gone/origin.git' does not appear to be a git repository",
+    "C:/gone/origin.git",
+  ),
+  "本地路径 origin 不可用也应能去设置",
+);
+assert(
+  !needsRemoteConfig(
+    "fatal: 'C:/gone/upstream.git' does not appear to be a git repository",
+    "C:/gone/origin.git",
+  ),
+  "本地路径的其他远程不能误判成 origin",
+);
+assert(
+  humanize("fatal: No configured push destination.").msg.includes("推送目标"),
+  "没有推送目标要给出目标/上游两条路",
+);
 
 // 远程分支已被别人删掉 / 本地分支名写错：都要是人话，不能漏成英文原文
 assert(humanize("error: unable to delete 'x': remote ref does not exist").msg.includes("远程没有这个分支"), "remote ref");
@@ -87,6 +161,20 @@ assert(
   "有未提交改动要提示可强制移除",
 );
 assert(humanize("fatal: 'C:/x' is not a working tree").msg.includes("不是已登记的工作树"), "非工作树");
+
+// 错误框与 detail 都不能回显 URL 里的账号/令牌；scp 的 git@host:path 不是凭据，不能改
+const token = "s3cr3t-token";
+const secret = `fatal: unable to access 'https://alice:${token}@example.com/o/r.git/': 403`;
+assert(!humanize(secret).msg.includes(token), "人话里不能出现令牌");
+assert(!humanize(secret).detail?.includes(token), "原始 stderr 也要抹掉令牌");
+assert(redactUrlCredentials(secret).includes("***@example.com"), "保留主机便于定位");
+assert(
+  redactUrlCredentials("see https://u:p@a.com/x and http://t@b.com/y") ===
+    "see https://***@a.com/x and http://***@b.com/y",
+  "文本中的多个 URL 都要抹",
+);
+assert(stripUrlCredentials("https://u:p@example.com/o/r.git") === "https://example.com/o/r.git", "生成网页链接时去掉 userinfo");
+assert(stripUrlCredentials("git@github.com:o/r.git") === "git@github.com:o/r.git", "scp 写法保持不变");
 
 console.log("errors tests passed");
 

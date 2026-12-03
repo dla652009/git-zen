@@ -1927,3 +1927,30 @@ println!("cargo:rerun-if-changed=tauri.conf.json");
 另外 Windows 有图标缓存，换图标后任务栏可能仍显示旧的。清缓存：
 停 explorer → 删 `%LOCALAPPDATA%\IconCache.db` 与 `Microsoft\Windows\Explorer\iconcache_*.db`
 → 重启 explorer。
+
+## 逐块暂存：补丁只由后端生成（2026-12-02）
+
+客户端不传补丁，只传 hunk 下标和预览指纹。后端每次重新跑 `git diff`，校验指纹后
+用同一份字节拼出「文件头 + 所选 hunk」，交给 `git apply --cached --whitespace=nowarn`。
+这样工作区不动、同文件既有暂存保留，预览过期或 apply 失败时索引也不会变成半成品。
+
+- 全程按**字节**拆 hunk：非 UTF-8 文本（GBK 等）先经 `String::from_utf8_lossy`
+  再写回，会把 U+FFFD 落进补丁，必然对不上。
+- 指纹只用于过期检测，不是安全边界；安全性来自「补丁内容永远由本次 git 输出组装」。
+- `git diff` 是相对索引算的，所以工作区 diff 天然只含未暂存块；同文件 `MM` 状态正常。
+- 不支持：未跟踪、已暂存视图、重命名、二进制（含 NUL 探测）、冲突、子模块、整文件新增/删除。
+- 传目录一律拒绝：`git diff -- <dir>` 会返回多个文件，文件头与所选 hunk 对不上。
+
+## 远程地址：空值与非选项保护（2026-12-02）
+
+`git remote set-url origin ''` **退出码 0**，会把 URL 写成字面量 `origin`；`origin` 已存在时
+`remote add` 同理不会纠正。因此空地址必须在进 git 之前拒绝。
+
+`--end-of-options` 也不能保护以 `-` 开头的 URL（它会被当成选项）。`git_remote_set` 在
+调用前自行拒绝空值、前导 `-`、控制字符与超长地址；只写 origin，不改上游跟踪。
+
+## 外部打开仓库内文件（2026-12-02）
+
+冲突文件用系统默认应用打开时，路径要过两层：`check_repo_path` 挡绝对路径与 `..`，
+`canonicalize` 后必须仍在仓库根内（挡指向仓库外的符号链接），且最终必须是文件。
+失败给「文件已被删除 / 不能打开目录 / 只能打开当前仓库内的文件」这类可操作提示。

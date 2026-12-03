@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from "vue";
-import { Bot, ChevronDown, ListTree, List, Folder, PanelLeftClose, PanelLeftOpen } from "@lucide/vue";
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
+import { Bot, ChevronDown, ListTree, List, Folder, PanelLeftClose, PanelLeftOpen, Plus } from "@lucide/vue";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import * as api from "../gitApi";
 import { AI_PROMPTS, aiComplete, clipForAI, aiCacheRead, aiCacheWrite, isAbortError } from "../ai";
@@ -33,7 +33,7 @@ async function saveExplainToFile() {
     err.value = humanizeMsg(e);
   }
 }
-import { Badge, Button, Spinner, Md, Tooltip } from "@/components/ui";
+import { Badge, Button, Spinner, Md, Tooltip, toast } from "@/components/ui";
 import DiffSearchBar from "./DiffSearchBar.vue";
 import DiffDialogActions from "./DiffDialogActions.vue";
 import DiffLineText from "./DiffLineText.vue";
@@ -59,7 +59,7 @@ const props = defineProps<{
   file?: DiffTarget;
   commit?: CommitTarget;
 }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; refresh: [] }>();
 
 const text = ref("");
 const loading = ref(true);
@@ -68,15 +68,44 @@ const err = ref("");
 // 与「折行」一样是纯展示状态，关掉弹层即恢复默认尺寸，不持久化
 const fullscreen = ref(false);
 
+// 逐块暂存只对「已跟踪文本文件的工作区 diff」开放。预览与展示共用同一份后端 diff，
+// 界面上的 hunk 标题与下方返回的下标天然对齐；cached / untracked / conflict 不取预览。
+const hunkPreview = ref<api.HunkPreview | null>(null);
+const stageBusy = ref<number | null>(null);
+const stageNote = ref<{ kind: "ok" | "err"; text: string } | null>(null);
+const diffScroll = ref<HTMLElement | null>(null);
+
+const isWorktreeDiff = computed(
+  () => !!props.file && !props.file.cached && !props.file.untracked && !props.file.conflict,
+);
+
+// 切仓库后这份 diff 已经不属于当前仓库：直接关闭，避免把 A 仓库的块按旧指纹暂存进 B 仓库
+watch(() => props.repo, () => emit("close"));
+
+async function reloadWorktreeDiff(keepScroll = false) {
+  if (!props.file) return;
+  const top = diffScroll.value?.scrollTop ?? 0;
+  const p = await api.worktreePreview(props.repo, props.file.path);
+  hunkPreview.value = p;
+  text.value = p.text;
+  await nextTick();
+  if (keepScroll && diffScroll.value) diffScroll.value.scrollTop = top;
+}
+
 onMounted(async () => {
   try {
     if (props.commit) {
       text.value = await api.show(props.repo, props.commit.hash);
     } else if (props.file) {
-      // 未跟踪文件没有 git diff，后端读文件内容合成“全新增”预览
-      text.value = props.file.untracked
-        ? await api.diffUntracked(props.repo, props.file.path)
-        : await api.diff(props.repo, [props.file.path], props.file.cached);
+      if (isWorktreeDiff.value) {
+        // 预览接口同时给 diff 与暂存指纹，避免展示内容和可暂存内容来自两次不同的 git diff
+        await reloadWorktreeDiff();
+      } else {
+        // 未跟踪文件没有 git diff，后端读文件内容合成“全新增”预览
+        text.value = props.file.untracked
+          ? await api.diffUntracked(props.repo, props.file.path)
+          : await api.diff(props.repo, [props.file.path], props.file.cached);
+      }
     }
   } catch (e) {
     err.value = humanizeMsg(e);
@@ -201,6 +230,84 @@ const rootEl = ref<HTMLElement | null>(null);
 // 正在渲染的是第几段（左列表选中的文件）
 const curSectionIdx = computed(() => sections.value.findIndex((s) => s.file === selectedFile.value));
 const curLines = computed(() => sections.value[curSectionIdx.value]?.lines ?? []);
+
+// hunk 标题行 → 后端 headers 的下标。只认标准 unified 的 `@@ -a,b +c,d @@`；
+// stageable=false（二进制、冲突、重命名等）时一个都不标，界面不出现按钮。
+const hunkIndexByLine = computed(() => {
+  const m = new Map<number, number>();
+  if (!hunkPreview.value?.stageable) return m;
+  let n = 0;
+  curLines.value.forEach((l, i) => {
+    if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(l.text)) m.set(i, n++);
+  });
+  return m;
+});
+function hunkOrdinal(li: number): number | undefined {
+  return hunkIndexByLine.value.get(li);
+}
+function hunkLabel(li: number): string {
+  const n = hunkOrdinal(li);
+  return n === undefined ? "" : `暂存第 ${n + 1} 个块`;
+}
+
+/** 只暂存某一块。成功后重取预览（该块会从工作区 diff 消失），并让 App 走统一刷新。 */
+async function stageHunkAt(li: number) {
+  const ordinal = hunkOrdinal(li);
+  const p = hunkPreview.value;
+  if (ordinal === undefined || !p || !p.stageable || stageBusy.value !== null) return;
+  stageBusy.value = ordinal;
+  stageNote.value = null;
+  const top = diffScroll.value?.scrollTop ?? 0;
+  let staged = false;
+  try {
+    await api.stageHunks(props.repo, props.file!.path, [ordinal], p.token);
+    staged = true;
+    emit("refresh");
+    toast("已暂存所选块");
+    await reloadWorktreeDiff(true);
+  } catch (e) {
+    const msg = humanizeMsg(e);
+    if (staged) {
+      // 暂存已经成功，只是重新取预览失败：别让错误文案听起来像没暂存上
+      stageNote.value = { kind: "err", text: `已暂存所选块，但刷新预览失败：${msg}` };
+    } else if (msg.includes("预览已过期")) {
+      // 过期说明工作区/索引已变，直接载入最新预览；让用户看清后重新选择
+      try {
+        await reloadWorktreeDiff(true);
+        stageNote.value = {
+          kind: "err",
+          text: "预览已过期，已载入最新内容；请确认后重新选择要暂存的块。",
+        };
+      } catch (e2) {
+        stageNote.value = { kind: "err", text: `${msg} ${humanizeMsg(e2)}` };
+      }
+    } else {
+      stageNote.value = { kind: "err", text: msg };
+    }
+  } finally {
+    stageBusy.value = null;
+    await nextTick();
+    if (diffScroll.value) {
+      diffScroll.value.scrollTop = top;
+      // 原按钮可能已随 hunk 消失，焦点交回 diff 区域，键盘用户不会掉到页面开头
+      diffScroll.value.focus({ preventScroll: true });
+    }
+  }
+}
+
+async function refreshPreview() {
+  if (!isWorktreeDiff.value || stageBusy.value !== null) return;
+  stageNote.value = null;
+  const top = diffScroll.value?.scrollTop ?? 0;
+  try {
+    await reloadWorktreeDiff(true);
+  } catch (e) {
+    stageNote.value = { kind: "err", text: humanizeMsg(e) };
+  } finally {
+    await nextTick();
+    if (diffScroll.value) diffScroll.value.scrollTop = top;
+  }
+}
 const { searchOpen, q, cur, found, count, hitRow, segsFor, goTo, toggleSearch, closeSearch } =
   useDiffSearch({
     sections,
@@ -461,6 +568,26 @@ onUnmounted(() => {
         @close="closeSearch"
       />
 
+      <!-- 逐块暂存的就地反馈：过期时可直接重取预览，避免用户只能关窗重开 -->
+      <div
+        v-if="stageNote"
+        class="flex shrink-0 items-start gap-2 border-b border-border px-3 py-1.5 text-xs"
+        :class="stageNote.kind === 'err' ? 'text-destructive' : 'text-muted-foreground'"
+        role="status"
+        aria-live="polite"
+      >
+        <span class="min-w-0 flex-1 leading-relaxed">{{ stageNote.text }}</span>
+        <Button
+          v-if="stageNote.kind === 'err' && isWorktreeDiff"
+          variant="ghost"
+          size="sm"
+          class="h-5 shrink-0 px-1.5 text-xs"
+          @click="refreshPreview"
+        >
+          刷新预览
+        </Button>
+      </div>
+
         <!-- 双栏：左文件列表 / 右选中文件的 diff（参考 FileHistoryModal 布局） -->
         <div class="flex min-h-0 flex-1">
         <aside
@@ -521,10 +648,12 @@ onUnmounted(() => {
         </aside>
         <!-- 文件列表拖宽把手 -->
         <div v-if="listOpen && sections.length > 1" class="w-1 shrink-0 cursor-col-resize transition-colors duration-fast hover:bg-primary/40" @mousedown="startListResize" />
-        <div class="min-w-0 flex-1 select-text overflow-auto p-3 font-mono text-xs leading-5">
+        <div ref="diffScroll" tabindex="-1" class="min-w-0 flex-1 select-text overflow-auto p-3 font-mono text-xs leading-5 focus:outline-none">
           <Spinner v-if="loading" label="加载中…" />
           <div v-else-if="err" class="text-destructive">{{ err }}</div>
-          <div v-else-if="!sections.length" class="text-muted-foreground">没有文件变更。</div>
+          <div v-else-if="!sections.length" class="text-muted-foreground">
+            {{ isWorktreeDiff ? "这个文件没有未暂存的改动。" : "没有文件变更。" }}
+          </div>
           <template v-else>
             <div
               class="mb-2 truncate rounded-md bg-muted/60 px-2 py-1 font-mono text-xs text-muted-foreground"
@@ -544,7 +673,16 @@ onUnmounted(() => {
               :segs="segsFor(li)"
               :current="cur"
               :text="l.text"
-            /></span></span></pre>
+            /></span><Button
+              v-if="hunkOrdinal(li) !== undefined"
+              variant="ghost"
+              size="icon"
+              class="ml-2 size-5 shrink-0 text-foreground"
+              :disabled="stageBusy !== null"
+              :aria-label="hunkLabel(li)"
+              title="只暂存这一块改动"
+              @click.stop="stageHunkAt(li)"
+            ><Spinner v-if="stageBusy === hunkOrdinal(li)" :size="12" /><Plus v-else class="size-3.5" /></Button></span></pre>
           </template>
         </div>
       </div>

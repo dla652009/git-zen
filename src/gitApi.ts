@@ -64,6 +64,12 @@ export const log = (
   });
 export const remoteUrl = (repo: string) =>
   invoke<string>("git_remote_url", { repo });
+// 写 origin 地址：没有就 add，有就 set-url；只改配置，不碰上游和网络
+export const remoteSet = (repo: string, url: string) =>
+  invoke<void>("git_remote_set", { repo, url });
+/** 用系统默认关联应用打开仓库内文件（冲突文件等）。路径必须是仓库内已存在的文件 */
+export const openRepoPath = (repo: string, path: string) =>
+  invoke<void>("git_open_path", { repo, path });
 export const branches = (repo: string) =>
   invoke<Branch[]>("git_branches", { repo });
 export const diff = (repo: string, paths: string[], cached: boolean) =>
@@ -92,6 +98,25 @@ export const show = (repo: string, hash: string) =>
   invoke<string>("git_show", { repo, hash });
 export const diffUntracked = (repo: string, path: string) =>
   invoke<string>("git_diff_untracked", { repo, path });
+
+// 逐块暂存：预览返回工作区 diff、指纹和可暂存的 hunk 标题；text 只用于展示。
+// 不可暂存时 stageable=false，reason 是一句给人看的原因。
+export interface HunkPreview {
+  text: string;
+  token: string;
+  stageable: boolean;
+  reason: string;
+  headers: string[];
+}
+export const worktreePreview = (repo: string, path: string) =>
+  invoke<HunkPreview>("git_worktree_preview", { repo, path });
+// indices 是 preview.headers 的下标；token 原样带回，过期会被后端拒绝且不改索引
+export const stageHunks = (
+  repo: string,
+  path: string,
+  indices: number[],
+  token: string,
+) => invoke<void>("git_stage_hunks", { repo, path, indices, token });
 export const stage = (repo: string, paths: string[]) =>
   invoke<void>("git_stage", { repo, paths });
 export const unstage = (repo: string, paths: string[]) =>

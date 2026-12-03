@@ -9,9 +9,11 @@ defineProps<{
   detail: string;
   // 只有 run() 包起来的操作才有重试入口，校验类错误不传
   canRetry: boolean;
+  /** 比「重试」更直接的出口（如推送缺 origin → 打开设置里的远程页），空 = 不显示 */
+  actionText?: string;
 }>();
 
-const emit = defineEmits<{ retry: [] }>();
+const emit = defineEmits<{ retry: []; action: [] }>();
 </script>
 
 <template>
@@ -37,6 +39,7 @@ const emit = defineEmits<{ retry: [] }>();
           </details>
         </div>
         <footer class="dialog-footer">
+          <Button v-if="actionText" variant="default" size="sm" @click="emit('action')">{{ actionText }}</Button>
           <Button v-if="canRetry" variant="secondary" size="sm" @click="emit('retry')">重试</Button>
           <Button variant="secondary" size="sm" @click="open = false">知道了</Button>
         </footer>

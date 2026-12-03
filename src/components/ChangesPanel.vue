@@ -68,6 +68,7 @@ const emit = defineEmits<{
   stashDrop: [index: number, subject: string]; // 删除 stash 记录（App 侧确认）
   abortMerge: []; // 放弃合并（App 侧确认）
   opContinue: []; // 完成进行中的操作（App 侧调用 + 刷新）
+  openExternal: [repo: string, path: string]; // 用系统默认应用打开冲突文件（App 侧调后端，只读）
   // 丢弃暂存区全部改动（App 侧确认：新增文件删不删要用户定）
   discardStaged: [p: { paths: string[]; count: number; newCount: number; conflictCount: number }];
   resetClean: []; // 重置到干净状态（App 侧确认：破坏面最大，文案要写清范围）
@@ -81,6 +82,8 @@ watch(
     stashPushOpen.value = false;
     stashPopConfirm.value = null;
     commitMenuPos.value = null;
+    // 文件右键菜单也是按当时仓库打开的；切走后旧菜单不能继续操作新仓库
+    fileCtx.value = null;
     // AI 报错属于上一个仓库的那次尝试，不该跟着新仓库继续挂着
     aiErr.value = "";
     aiHint.value = false;
@@ -238,7 +241,13 @@ function onRowClick(key: string, open: () => void) {
 }
 
 // 未暂存文件右键菜单
-const fileCtx = ref<{ x: number; y: number; f: StatusFile; cached: boolean } | null>(null);
+const fileCtx = ref<{
+  x: number;
+  y: number;
+  f: StatusFile;
+  cached: boolean;
+  repo: string; // 打开菜单时的仓库，点击时不能改读 props.repo
+} | null>(null);
 
 // 提交信息草稿按仓库隔离（切选项卡互不串）。
 // 注意必须是 reactive Map：computed setter 写入才能触发响应式失效，否则 AI 生成结果不会渲染
@@ -379,15 +388,28 @@ function bannerStyle(color: string) {
 }
 
 // 进行中的多步操作：冲突态不只是 merge，cherry-pick / revert 也会停在半路。
-// 把「还差几个文件」「能不能收尾」直接说清楚，用户不用回终端猜下一步。
+// 按后端真正支持的能力给动作：rebase / am 目前只能回终端收尾，就不显示会报错的「完成」。
 const opInfo = computed(() => {
   const op = props.op?.display || props.op?.operation || "";
-  const meta: Record<string, { title: string; noun: string }> = {
-    merge: { title: "正在合并", noun: "合并" },
-    "cherry-pick": { title: "正在拣选提交", noun: "拣选" },
-    revert: { title: "正在撤销提交", noun: "撤销" },
-    rebase: { title: "正在变基", noun: "变基" },
-    am: { title: "正在应用补丁", noun: "补丁应用" },
+  const meta: Record<
+    string,
+    { title: string; noun: string; finishable: boolean; guide?: string }
+  > = {
+    merge: { title: "正在合并", noun: "合并", finishable: true },
+    "cherry-pick": { title: "正在拣选提交", noun: "拣选", finishable: true },
+    revert: { title: "正在撤销提交", noun: "撤销", finishable: true },
+    rebase: {
+      title: "正在变基",
+      noun: "变基",
+      finishable: false,
+      guide: "收尾运行 git rebase --continue；放弃本次变基运行 git rebase --abort",
+    },
+    am: {
+      title: "正在应用补丁",
+      noun: "补丁应用",
+      finishable: false,
+      guide: "收尾运行 git am --continue；放弃本次补丁应用运行 git am --abort",
+    },
   };
   const m = meta[op];
   return m ? { ...m, left: props.op?.conflicts.length ?? 0 } : null;
@@ -567,10 +589,15 @@ async function genCommitMsg() {
         </span>
       </div>
       <p class="mt-1 px-2.5 text-2xs leading-snug text-muted-foreground">
-        <template v-if="opInfo.left">解决冲突后暂存，全部暂存完即可收尾</template>
+        <template v-if="opInfo.left">
+          {{ opInfo.finishable ? "解决冲突后暂存，全部暂存完即可收尾" : "解决冲突后暂存，再按下面命令收尾" }}
+        </template>
         <template v-else>冲突已全部解决</template>
       </p>
-      <div class="mt-1.5 flex justify-end px-2.5 pb-2">
+      <p v-if="opInfo.guide" class="mt-0.5 px-2.5 text-2xs leading-snug text-muted-foreground">
+        {{ opInfo.guide }}
+      </p>
+      <div v-if="opInfo.finishable" class="mt-1.5 flex justify-end px-2.5 pb-2">
         <Button
           v-if="opInfo.left"
           variant="ghost"
@@ -740,7 +767,7 @@ async function genCommitMsg() {
           :class="selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover'"
           :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
           @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: !isUnmerged(row.item), untracked: false, conflict: isUnmerged(row.item) }))"
-          @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: true }"
+          @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: true, repo: props.repo }"
         >
           <component :is="statusMeta(row.item).icon" :class="statusMeta(row.item).cls" class="size-4 shrink-0" />
           <Tooltip :text="`${statusMeta(row.item).desc} · ${row.item.path}`">
@@ -842,7 +869,7 @@ async function genCommitMsg() {
           :class="selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover'"
           :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
           @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: false, untracked: row.item.x === '?', conflict: isUnmerged(row.item) }))"
-          @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: false }"
+          @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: false, repo: props.repo }"
         >
           <component :is="statusMeta(row.item).icon" :class="statusMeta(row.item).cls" class="size-4 shrink-0" />
           <Tooltip :text="`${statusMeta(row.item).desc} · ${row.item.path}`">
@@ -883,6 +910,12 @@ async function genCommitMsg() {
         { label: '查看文件变更历史', fn: () => emit('fileHistory', filePath(fileCtx!.f)) },
         { label: '在历史区按此文件过滤', fn: () => emit('filterHistory', filePath(fileCtx!.f)) },
         { label: '复制路径', fn: () => copyPath(fileCtx!.f.path) },
+        ...(isUnmerged(fileCtx!.f)
+          ? [{
+              label: '用默认应用打开',
+              fn: () => emit('openExternal', fileCtx!.repo, filePath(fileCtx!.f)),
+            } as MenuItem]
+          : []),
         ...(fileCtx!.f.x === '?'
           ? [{
               label: '加入 .gitignore',

@@ -32,7 +32,8 @@ interface ParsedOrigin {
 
 /** 归一 origin：scp 风格与 http(s) 都变成 host + 仓库路径（去 .git、去尾斜杠） */
 function parseOrigin(originUrl: string): ParsedOrigin | null {
-  const raw = originUrl.trim();
+  // https://user:token@host/... 的 userinfo 不能带进网页链接（会泄露到地址栏/历史记录）
+  const raw = originUrl.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@?#\s]*@/i, "$1");
   if (!raw) return null;
 
   let host = "";

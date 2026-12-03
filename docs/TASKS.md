@@ -1320,12 +1320,12 @@
 ### Git 核心补全
 
 - blame 独立视图（DiffViewer 内逐行 blame 已覆盖主场景，独立视图边际价值待评估）
-- 多 remote 支持：push/pull 时可选 remote（目前写死 origin）
+- 远程配置与多 remote 支持见 [路线图](ROADMAP.md#远程配置与首次推送)。
 - tag 补全：重命名、推送全部（--tags）、删除远程同名标签（push origin :refs/tags/）
 
 ### 效率
 
-- 文件列表目录树/平铺双视图切换
+- 文件列表目录树 / 平铺切换已交付，见 [M18](#m18-变更列表的目录层级用户需求)。
 - 拖拽文件到暂存区批量 stage（「全部暂存」已覆盖主场景，优先级低）
 
 ### AI 拓展（衔接 M6，已完成）
@@ -1350,7 +1350,7 @@
 - i18n 英文界面
 - 自定义主题色（目前固定紫罗兰）
 - ~~worktree 支持（列出/切换工作树）~~ → 见 M28
-- GitHub/GitLab 集成：PR 列表、CI 状态徽标（需 token，较重）
+- PR 列表和 CI 状态徽标随 PR/MR API 集成暂缓，见 [路线图](ROADMAP.md#暂缓方向)。
 - [-] ~~多窗口展示~~（明确不做：状态全是模块级单例——repoCache/activateSeq/settings watcher，
   多窗口=第二份 JS 上下文需 store 重构，且违背「轻」定位；多仓库跳转由 Ctrl+P 切换器 +
   选项卡分组承接，见 M8）
@@ -1572,8 +1572,65 @@ Win7 主题下是 Aero caption，其它主题是中性样式（`decorations` 是
 - [ ] 手工冒烟：主仓库 + 2 个工作树，三边各自 commit / stash / push 不串台；
       新建到非空目录应失败且**分支列表不残留**；移除当前目录要先切走
 
+## M29 逐块暂存、远程地址与冲突收尾（已实现，2026-12-02）
+
+对应 `docs/ROADMAP.md` 的三项「近期候选」。首版范围按路线图收敛，未引入逐行选择、
+多 remote 管理、自动选边或三方编辑器。
+
+**逐块暂存**
+
+- [x] 后端 `git_worktree_preview`：重新生成工作区 diff，返回展示文本、FNV-1a64 指纹、
+      完整 hunk 标题与不可暂存原因；只接受已跟踪文本文件，未跟踪 / 已暂存视图 /
+      重命名 / 二进制 / 冲突 / 子模块 / 新增（工作区 diff 中）等一律 `stageable=false`
+- [x] 后端 `git_stage_hunks`：客户端只传 hunk 下标与指纹，补丁始终由后端用本次
+      `git diff` 的字节重新拼装；指纹过期、下标越界、`git apply --cached` 失败都返回错误
+      且不改索引。`--cached` 只写索引，工作区不变，同文件既有暂存内容保留
+- [x] 前端 DiffViewer 仅在工作区 diff 的 hunk 标题行显示「暂存此块」；暂存成功后重取
+      预览并走 App `refresh`，保留滚动位置，焦点交回 diff 区域；过期时就地提示并
+      提供「刷新预览」
+- [x] 路径按字面匹配：`git diff` / `git ls-files` 都用 `:(literal)`，`report[1].txt`
+      不会把 `report1.txt` 带进来；预览再核对 diff 实际只含一个文件。文件头的
+      mode change 没有独立 hunk，拼补丁时剥掉，暂存内容块不会顺带改索引里的文件模式
+- [x] Rust 回归：双 hunk 只暂存所选块、已有暂存保留、过期拒写、`index.lock` 写入失败
+      不脏索引、CRLF 工作区、中文与空格路径、`[]` 文件名、混合 mode change、
+      未跟踪 / 二进制 / 冲突的入口拦截
+
+**远程配置与首次推送**
+
+- [x] 后端 `git_remote_set`：无 origin 时 `remote add`，已有时 `set-url`；空地址、
+      `-` 开头、控制字符、超长地址在进入 git 前拒绝（实测空地址会被 git 写成字面量 origin）
+- [x] 设置 › 远程拆成「Git 远程地址（origin）」与「仓库网页链接」两个字段；地址有独立
+      保存按钮与就地状态，保存成功后 `remote-changed` 同步 App 并刷新，用户主动重试推送
+- [x] 推送不再在开始前无条件检查 origin：先让 `git push` 按分支已有上游路由；
+      只有真实错误明确指向 origin（或缺推送目标）时才提供「配置远程」。只有
+      upstream 等其他远程且上游有效时直接推送；该远程不可用时错误文案点名它，
+      不把用户引去改 origin
+- [x] 推送失败归类使用开始时的仓库与 origin 快照；期间切仓库后「配置远程」不会
+      作用到新仓库。设置里保存 origin 时保留本次正在编辑的网页链接草稿，Git 地址、
+      网页链接与提交者信息都写回打开设置时的仓库；未修改地址（含 `insteadOf`
+      展开值）不会触发 `remote set-url`
+- [x] 错误提示与原始 stderr、自动推断的网页链接、MR 链接都去掉 URL 的 userinfo；
+      scp 写法（git@host:path）保持不变
+- [x] Rust 回归：origin 新增与修改、空地址 / 选项形地址拒绝、本地裸仓库首次推送
+      建立上游、非 origin 已有上游在无 origin 时直接推送；URL 推断与错误翻译自检
+
+**冲突处理**
+
+- [x] 横幅按实际能力显示：merge / cherry-pick / revert 保留继续与放弃；rebase / am
+      隐藏应用内「完成」按钮，明确给出 `git rebase|am --continue/--abort` 的终端路径
+- [x] 冲突文件右键菜单新增「用默认应用打开」，后端校验路径必须在仓库内且是已存在文件，
+      目录、缺失文件、越界路径给出可操作的中文提示；菜单打开时记录所属仓库，点击用
+      该仓库发送请求，切仓库同时关闭旧菜单，避免拿 A 的文件名去 B 打开
+- [x] Rust 回归：仓库内文件通过，目录 / 缺失 / `..` 越界拒绝
+
+**验证**
+
+- [x] `pnpm verify`：契约（69 command / 14 struct）、对比度、`vue-tsc`、全部前端自检、
+      `vite build` 全绿
+- [x] `cd src-tauri && cargo check`、`cargo test --lib`（89 项）全绿
+- [ ] 手工冒烟（未完成）：真实 Tauri 窗口内点「暂存此块」、首次推送直达设置、
+      冲突文件外部打开三条路径尚未由人实际点击确认；后端与构建层已覆盖
+
 ## 后续扩展方向（未排期）
 
-见 [ROADMAP.md](ROADMAP.md)。记录于 2026-12-02，只有方向与取舍，没有排期承诺。
-最值得做的一条是**逐块暂存（hunk staging）**：现在暂存粒度是整文件，遇到「只想提交文件里的一部分改动」
-就必须回终端 `git add -p`。
+优先级、首版范围和启动条件见 [ROADMAP.md](ROADMAP.md)。功能排期后，在对应里程碑记录验收项。

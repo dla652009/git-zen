@@ -56,6 +56,8 @@ const emit = defineEmits<{
   /** 用户在「关于」页点了「安装 X」 */
   "install-update": [];
   "open-url": [url: string];
+  /** origin 地址保存成功；App 侧按仓库校验后同步 remoteRaw 并刷新状态 */
+  "remote-changed": [repo: string, url: string];
 }>();
 
 // 草稿编辑，保存才写回（写回后 watcher 自动持久化+生效）
@@ -164,13 +166,28 @@ async function testConn() {
 
 // 仓库网页链接：按仓库存 localStorage（gz.remoteLinks），留空自动推断
 const remoteLink = ref("");
+const remoteLinkCustom = ref(false);
+// 本次打开后用户是否亲手改过网页链接：保存 origin 时不能拿旧状态覆盖这份草稿
+const remoteLinkDirty = ref(false);
 const originUrl = ref("");
+// 记录这份地址是从哪个仓库读出来的：切仓库后旧输入不能写到新仓库
+const originRepo = ref("");
+// Git 远程地址与网页链接分开：前者是 push/pull 真正用的 origin，后者只用于打开网页
+const originInput = ref("");
+const originSaving = ref(false);
+const originMsg = ref("");
+const originErr = ref("");
+const originChanged = computed(() => originInput.value.trim() !== originUrl.value);
+const originHasCredentials = computed(() =>
+  /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+@/i.test(originInput.value.trim()),
+);
 
 // 用户信息是仓库级 git config，不属于应用设置，单独存取
 const userName = ref("");
 const userEmail = ref("");
 onMounted(async () => {
   if (props.repo) {
+    originRepo.value = props.repo;
     try {
       originUrl.value = await api.remoteUrl(props.repo);
     } catch (e) {
@@ -178,11 +195,14 @@ onMounted(async () => {
       originUrl.value = "";
       console.warn("[git-zen] 读取 origin 失败:", e);
     }
+    originInput.value = originUrl.value;
   }
   const custom =
     readJsonObject<Record<string, string>>("gz.remoteLinks", {})[props.repo] ?? "";
+  remoteLinkCustom.value = !!custom;
   // 默认填充 origin URL；用户改过则显示自定义值
   remoteLink.value = custom || originUrl.value;
+  remoteLinkDirty.value = false;
   if (!props.repo) return;
   try {
     const [n, e] = await api.getUser(props.repo);
@@ -197,7 +217,51 @@ onMounted(async () => {
   }
 });
 
-function save() {
+/** 保存 origin 地址。返回 true 表示可以继续关闭设置；false 时留在弹窗并就地显示原因。 */
+async function saveOrigin(): Promise<boolean> {
+  // 地址输入框属于打开设置时的仓库；异步期间即使切走，也只写回这个仓库
+  const target = originRepo.value;
+  if (!target) {
+    originErr.value = "请先在左侧选择一个仓库";
+    return false;
+  }
+  if (originSaving.value) return false;
+  const url = originInput.value.trim();
+  originErr.value = "";
+  originMsg.value = "";
+  // originUrl 来自 git remote get-url（已展开 insteadOf）；没改动时这里直接返回，
+  // 不会把展开后的 URL 反写进 git 配置
+  if (url === originUrl.value) {
+    originMsg.value = "地址未变化";
+    return true;
+  }
+  originSaving.value = true;
+  try {
+    await api.remoteSet(target, url);
+    originUrl.value = url;
+    // 网页链接若是自动推断（跟随 origin）且本次没被用户编辑，跟着换；
+    // 用户自定义过或正在编辑的草稿不动
+    if (!remoteLinkCustom.value && !remoteLinkDirty.value) remoteLink.value = url;
+    emit("remote-changed", target, url);
+    originMsg.value = "已保存。关闭设置后回到推送流程重新点击即可。";
+    return true;
+  } catch (e) {
+    originErr.value = humanizeMsg(e);
+    return false;
+  } finally {
+    originSaving.value = false;
+  }
+}
+
+async function save() {
+  // 地址属于独立配置：改了就先写 git，失败就别关窗，否则用户会以为保存成功了
+  if (originRepo.value && originChanged.value) {
+    const ok = await saveOrigin();
+    if (!ok) {
+      tab.value = "remote";
+      return;
+    }
+  }
   // 保存不再顺手做网络验通：断网时连主题、字号都改不了是本末倒置，
   // 连通性交给 AI 页的「测试连接」按钮，结果就地显示。
   Object.assign(settings, draft);
@@ -205,16 +269,18 @@ function save() {
   // settings 的 watcher 只在「值真的变了」时触发，预览过的情况下它可能认为没变
   // （比如预览成 A → 又点回 B → 保存时 settings 里本来也是 B）
   restoreSettings();
-  if (props.repo && (userName.value.trim() || userEmail.value.trim())) {
-    api.configUser(props.repo, userName.value.trim(), userEmail.value.trim()).catch(() => {});
+  // 用户信息与网页链接都按「打开设置时的仓库」写回；异步切仓库也不能串到新仓库
+  const remoteRepo = originRepo.value;
+  if (remoteRepo && (userName.value.trim() || userEmail.value.trim())) {
+    api.configUser(remoteRepo, userName.value.trim(), userEmail.value.trim()).catch(() => {});
   }
   // 仓库链接写回 per-repo map
   const links = readJsonObject<Record<string, string>>("gz.remoteLinks", {});
   const link = remoteLink.value.trim();
-  if (props.repo) {
+  if (remoteRepo) {
     // 与 origin 相同 → 视为自动推断（存空）
-    if (link && link !== originUrl.value) links[props.repo] = link;
-    else delete links[props.repo];
+    if (link && link !== originUrl.value) links[remoteRepo] = link;
+    else delete links[remoteRepo];
     localStorage.setItem("gz.remoteLinks", JSON.stringify(links));
     remoteLink.value = link;
   }
@@ -1306,11 +1372,46 @@ const NAV = [
           <!-- 远程 -->
           <template v-else-if="tab === 'remote'">
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">远程仓库路径</h3>
-              <Input v-model="remoteLink" :placeholder="originUrl || '未配置 origin 远程'" />
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">Git 远程地址（origin）</h3>
+              <div class="flex gap-2">
+                <Input
+                  v-model="originInput"
+                  class="min-w-0 flex-1"
+                  placeholder="https://… 或 git@…（未配置则留空）"
+                  spellcheck="false"
+                  @keydown.enter.prevent="saveOrigin"
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  class="shrink-0"
+                  :disabled="originSaving || !props.repo"
+                  @click="saveOrigin"
+                >
+                  <Spinner v-if="originSaving" :size="12" />
+                  <span>{{ originSaving ? "保存中" : "保存地址" }}</span>
+                </Button>
+              </div>
+              <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
+                用于 push / pull。没有 origin 时新建，已有时只改地址；认证继续沿用系统 Git 的
+                SSH key 或凭据配置。保存后回到推送流程主动重试，首次推送会自动建立上游。
+              </p>
+              <p v-if="originHasCredentials" class="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+                地址中的账号或令牌只写入本机 Git 配置，网页链接和错误提示不会显示这部分。
+              </p>
+              <p v-if="originMsg" class="mt-1.5 text-xs text-muted-foreground" role="status">
+                {{ originMsg }}
+              </p>
+              <p v-if="originErr" class="mt-1.5 text-xs text-destructive" role="alert">
+                {{ originErr }}
+              </p>
+            </section>
+            <section class="mt-5">
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">仓库网页链接</h3>
+              <Input v-model="remoteLink" :placeholder="originUrl || '未配置 origin 远程'" @input="remoteLinkDirty = true" />
               <p class="mt-2 text-xs text-muted-foreground">
-                默认填充 origin URL（{{ originUrl || "未配置" }}），可改为任意网页链接；
-                主页状态栏「远程」按钮会打开它。清空保存则恢复自动推断。
+                默认跟随 origin 地址，可改为任意网页链接；主页状态栏「远程」按钮会打开它。
+                清空保存则恢复自动推断。
               </p>
             </section>
             <section class="mt-5">
