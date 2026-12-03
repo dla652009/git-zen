@@ -9,6 +9,12 @@
 /** AI 后缀的合法形状：小写单词，单个连字符连接，可用数字；首尾与连续 - 都不允许 */
 const SUFFIX_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+/**
+ * 自定义命名规则下允许的字符：Unicode 字母（含中文）、数字、- _ .。
+ * 斜杠刻意不放开：前缀由界面单独选择并拼接，名字里再带路径段会和前缀去重逻辑打架。
+ */
+const GIT_SAFE_SUFFIX_RE = /^[\p{L}\p{N}._-]+$/u;
+
 /** 分支名后缀的长度上限：够表达意图，又不至于把分支列表挤满 */
 export const SUFFIX_MAX = 40;
 
@@ -22,14 +28,27 @@ const WRAPPERS: Record<string, string> = {
 };
 
 /**
- * 清理 AI 返回文本的最小包裹，再严格校验成 kebab-case 后缀。
+ * 自定义命名规则下的 Git 合法性兜底（check-ref-format 的关键规则子集）。
+ * 字符集之外还要挡「单段分支名」里会非法的位置：`-`/`.` 开头、`.` 或 `.lock` 结尾、连续点。
+ */
+function isGitSafeSuffix(s: string): boolean {
+  if (s === "HEAD" || !GIT_SAFE_SUFFIX_RE.test(s)) return false;
+  if (s.startsWith("-") || s.startsWith(".")) return false;
+  if (s.endsWith(".") || /\.lock$/i.test(s)) return false;
+  if (s.includes("..")) return false;
+  return true;
+}
+
+/**
+ * 清理 AI 返回文本的最小包裹，再严格校验成合法后缀。
  * 只收拾「模型习惯性加的东西」：代码块围栏、行内反引号、成对引号、末尾句号、多行。
  * 不做宽容纠错（不会把 `feat/` 剥掉、不会把下划线换成连字符）——越宽容，
  * 越容易把一个「模型没按要求来」的信号静默修成一个看似正常的分支名。
- * 大小写统一转小写：git 分支名大小写敏感，同一个名字两种写法迟早对不上。
- * 不合格直接抛，由界面把原因写在行内。
+ * 传了非空 `customRule` 时保留大小写与分隔符，只按 Git 合法性校验（如 PROJ-123-功能简述）；
+ * 否则沿用默认规则：统一转小写 + 小写 kebab-case。不合格直接抛，由界面把原因写在行内。
  */
-export function cleanAiBranchSuffix(raw: string): string {
+export function cleanAiBranchSuffix(raw: string, customRule?: string): string {
+  const custom = Boolean(customRule?.trim());
   let s = raw.replace(/\r\n?/g, "\n").trim();
   // 代码块围栏：``` 或 ```text，允许语言标记与收尾的 ```
   const fence = s.match(/^```[^\n]*\n([\s\S]*?)(?:\n```\s*)?$/);
@@ -46,16 +65,24 @@ export function cleanAiBranchSuffix(raw: string): string {
   }
   // 末尾句号：句子里才会出现的东西，出现即说明模型当句子写了
   s = s.replace(/[.。]$/, "").trim();
-  s = s.toLowerCase();
+  // 默认格式统一小写：git 分支名大小写敏感，同一个名字两种写法迟早对不上。
+  // 自定义规则要保留用户要求的大小写，不能在这里改写。
+  if (!custom) s = s.toLowerCase();
 
   const shown = raw.trim().slice(0, 80);
   if (!s) throw new Error(`AI 返回了空内容（原始输出：${shown || "空"}）`);
   if (s.length > SUFFIX_MAX)
     throw new Error(`AI 返回的名称太长（${s.length} 字符，上限 ${SUFFIX_MAX}）：${s.slice(0, 80)}`);
-  if (!SUFFIX_RE.test(s))
+  if (custom) {
+    if (!isGitSafeSuffix(s))
+      throw new Error(
+        `AI 返回的名称不是合法的 Git 分支名（${s}）：只接受字母、数字、-、_、.，且不能以 - 或 . 开头、不能以 . 或 .lock 结尾`,
+      );
+  } else if (!SUFFIX_RE.test(s)) {
     throw new Error(
       `AI 返回的不是合法的分支名后缀（${s}）：只接受英文小写 kebab-case，如 fix-login-timeout`,
     );
+  }
   return s;
 }
 

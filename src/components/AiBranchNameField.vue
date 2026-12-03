@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// 「需求名（可选）+ AI 生成」：两个「新建分支」入口共用同一块 UI。
+// 「需求名（可选）+ 命名规则（可选）+ AI 生成」：两个「新建分支」入口共用同一块 UI。
 // 工具栏「新建分支」弹窗与工作流执行确认里每个运行时 createBranch 槽都渲染它，
 // 提示词、校验、回填与失败处理因此只有一份，不会两个入口两种行为。
 //
-// 只有点「AI 生成」才调 AI。需求名是纯草稿：只喂给模型，不进 git，生成过也不清空。
+// 只有点「AI 生成」才调 AI。需求名与命名规则都是纯草稿：只喂给模型，不进 git，生成过也不清空。
 // 生成结果只写回本组件绑定的那个 name（父层的某一个槽），不碰别处 ——
 // 工作流里多个槽各自一个实例、各自 loading，互不串扰。
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
@@ -14,6 +14,7 @@ import { Button, Input, Spinner } from "@/components/ui";
 
 const name = defineModel<string>("name", { required: true });
 const requirementId = useId();
+const ruleId = useId();
 
 const props = defineProps<{
   /** 当前选中的分支前缀：只用于「最终分支名」预览（拼接与创建同一份函数） */
@@ -26,19 +27,29 @@ const props = defineProps<{
 
 // 需求名草稿（本实例独有）
 const requirement = ref("");
+// 命名规则草稿：选填，留空时提示词与校验完全走默认规则；不持久化、不进 git
+const rule = ref("");
 const loading = ref(false);
 const error = ref("");
 // 本次结果回填的那个值。界面上的「已生成」靠它判断 —— 用户一改分支名就不再成立
 const filledValue = ref<string | null>(null);
 const filled = computed(() => filledValue.value !== null && filledValue.value === name.value);
+const filledText = computed(() =>
+  rule.value.trim() ? "已按命名规则生成，可继续修改" : "已按需求名生成，可继续修改",
+);
 
-// 改动计数：需求名或分支名被改过一次就 +1。在途结果回来时计数变了就丢弃。
+// 改动计数：需求名 / 命名规则 / 分支名被改过一次就 +1。在途结果回来时计数变了就丢弃。
 // 用「改过没有」而不是「值一样吗」判断：改了又改回原值时，值判定会把旧结果盖回去。
 let editSeq = 0;
 // 关弹窗 / 切工作流会卸载本组件：在途请求回来时不许再回填
 let disposed = false;
 
 watch(requirement, () => {
+  editSeq++;
+  filledValue.value = null;
+  error.value = "";
+}, { flush: "sync" });
+watch(rule, () => {
   editSeq++;
   filledValue.value = null;
   error.value = "";
@@ -68,10 +79,14 @@ async function generate() {
   loading.value = true;
   error.value = "";
   try {
-    // 业务输入只有需求名：diff、分支列表一律不喂
-    const raw = await aiComplete(AI_PROMPTS.branchName.system, `需求名：${req}`);
-    const suffix = cleanAiBranchSuffix(raw); // 格式不合格在这里抛
-    if (disposed || at !== editSeq) return; // 期间改过需求名或分支名：结果已过期，静默丢弃
+    // 业务输入只有需求名与命名规则：diff、分支列表一律不喂
+    const raw = await aiComplete(
+      AI_PROMPTS.branchName.system(rule.value),
+      AI_PROMPTS.branchName.user(req),
+    );
+    // 有自定义规则时保留大小写与分隔符；留空时仍走原来的小写 kebab-case
+    const suffix = cleanAiBranchSuffix(raw, rule.value); // 格式不合格在这里抛
+    if (disposed || at !== editSeq) return; // 期间改过需求名 / 命名规则 / 分支名：结果已过期，静默丢弃
     filledValue.value = suffix;
     name.value = suffix;
   } catch (e) {
@@ -120,10 +135,19 @@ async function generate() {
         <span class="truncate font-mono text-foreground" :title="preview">{{ preview }}</span>
       </span>
     </div>
+    <label :for="ruleId" class="mt-2 mb-1 block text-xs text-muted-foreground">命名规则（可选）</label>
+    <Input
+      :id="ruleId"
+      v-model="rule"
+      class="h-7 w-full text-xs"
+      placeholder="例如：PROJ-123-功能简述，或保留需求单号"
+      :aria-label="label ? `${label}：命名规则（可选）` : '命名规则（可选）'"
+      @keydown.enter.prevent
+    />
     <!-- 状态行固定高度：出现/消失不推挤上下内容 -->
-    <p class="min-h-4 text-xs leading-4" aria-live="polite">
+    <p class="mt-1 min-h-4 text-xs leading-4" aria-live="polite">
       <span v-if="error" class="text-destructive">{{ error }}</span>
-      <span v-else-if="filled" class="text-primary">已按需求名生成，可继续修改</span>
+      <span v-else-if="filled" class="text-primary">{{ filledText }}</span>
     </p>
   </div>
 </template>
