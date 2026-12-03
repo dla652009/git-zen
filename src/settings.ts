@@ -24,6 +24,8 @@ export interface Settings {
   aiApiKey: string;
   aiModel: string;
   aiCommitLang: string; // AI 生成提交信息的语言：中文 / English
+  /** AI 生成分支名时的自定义命名规则：全局共用、自动存本机；空 = 默认小写 kebab-case */
+  aiBranchRule: string;
   aiEnabled: string; // "on" / "off"，AI 功能总开关
   /** 新建 MR 前是否先用 AI 生成标题与描述（开 = 弹预览确认框；关 = 直接跳转） */
   mrAiGen: "on" | "off";
@@ -146,6 +148,7 @@ const DEFAULTS: Settings = {
   aiApiKey: "",
   aiModel: "gpt-4o-mini",
   aiCommitLang: "中文",
+  aiBranchRule: "",
   aiEnabled: "on",
   mrAiGen: "off",
   changeView: "flat",
@@ -202,6 +205,8 @@ function load(): Settings {
     aiApiKey: pickStr(saved.aiApiKey, DEFAULTS.aiApiKey),
     aiModel: pickStr(saved.aiModel, DEFAULTS.aiModel),
     aiCommitLang: pickStr(saved.aiCommitLang, DEFAULTS.aiCommitLang),
+    // 旧存储没有这个键 / 被手改成非字符串时回退空串，保持默认生成规则
+    aiBranchRule: pickStr(saved.aiBranchRule, DEFAULTS.aiBranchRule),
     aiEnabled: pickStr(saved.aiEnabled, DEFAULTS.aiEnabled),
     // 新功能默认关：老用户升级后行为不变，想要的人在设置里显式打开
     mrAiGen: saved.mrAiGen === "on" ? "on" : "off",

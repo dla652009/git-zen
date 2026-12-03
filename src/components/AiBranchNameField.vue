@@ -3,13 +3,15 @@
 // 工具栏「新建分支」弹窗与工作流执行确认里每个运行时 createBranch 槽都渲染它，
 // 提示词、校验、回填与失败处理因此只有一份，不会两个入口两种行为。
 //
-// 只有点「AI 生成」才调 AI。需求名与命名规则都是纯草稿：只喂给模型，不进 git，生成过也不清空。
+// 只有点「AI 生成」才调 AI。需求名是纯草稿：只喂给模型，不进 git，不落盘，生成过也不清空。
+// 命名规则则写回 settings（全局共用、自动存本机），清空即恢复默认生成规则。
 // 生成结果只写回本组件绑定的那个 name（父层的某一个槽），不碰别处 ——
 // 工作流里多个槽各自一个实例、各自 loading，互不串扰。
 import { computed, onBeforeUnmount, ref, useId, watch } from "vue";
 import { Sparkles } from "@lucide/vue";
 import { AI_PROMPTS, aiComplete, aiUnavailableReason, isAbortError } from "../ai";
 import { cleanAiBranchSuffix, composeBranchName } from "../lib/branchName";
+import { settings } from "../settings";
 import { Button, Input, Spinner } from "@/components/ui";
 
 const name = defineModel<string>("name", { required: true });
@@ -25,10 +27,16 @@ const props = defineProps<{
   disabled?: boolean;
 }>();
 
-// 需求名草稿（本实例独有）
+// 需求名草稿（本实例独有，不持久化）
 const requirement = ref("");
-// 命名规则草稿：选填，留空时提示词与校验完全走默认规则；不持久化、不进 git
-const rule = ref("");
+// 命名规则：全局共用，写 settings 即自动存本机；清空后回到默认小写 kebab-case。
+// 两个入口 / 工作流多个槽读写同一个值，重开弹窗或应用都能回填
+const rule = computed({
+  get: () => settings.aiBranchRule,
+  set: (v: string) => {
+    settings.aiBranchRule = v;
+  },
+});
 const loading = ref(false);
 const error = ref("");
 // 本次结果回填的那个值。界面上的「已生成」靠它判断 —— 用户一改分支名就不再成立
@@ -49,7 +57,7 @@ watch(requirement, () => {
   filledValue.value = null;
   error.value = "";
 }, { flush: "sync" });
-watch(rule, () => {
+watch(() => settings.aiBranchRule, () => {
   editSeq++;
   filledValue.value = null;
   error.value = "";
@@ -144,10 +152,13 @@ async function generate() {
       :aria-label="label ? `${label}：命名规则（可选）` : '命名规则（可选）'"
       @keydown.enter.prevent
     />
-    <!-- 状态行固定高度：出现/消失不推挤上下内容 -->
+    <!-- 状态行固定高度：出现/消失不推挤上下内容；无状态时说明规则的保存范围 -->
     <p class="mt-1 min-h-4 text-xs leading-4" aria-live="polite">
       <span v-if="error" class="text-destructive">{{ error }}</span>
       <span v-else-if="filled" class="text-primary">{{ filledText }}</span>
+      <span v-else class="text-muted-foreground">
+        命名规则自动保存在本机；需求名不会保存。
+      </span>
     </p>
   </div>
 </template>

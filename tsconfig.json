@@ -31,6 +31,7 @@
     "src/lib/safeJson.test.ts",
     "src/lib/useDiffSearch.test.ts",
     "src/workflow.test.ts",
+    "src/settings.test.ts",
     "src/composables/useRepoTabs.test.ts",
     "src/composables/useBranchHighlight.test.ts"
   ]

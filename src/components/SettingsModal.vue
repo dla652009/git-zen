@@ -264,7 +264,9 @@ async function save() {
   }
   // 保存不再顺手做网络验通：断网时连主题、字号都改不了是本末倒置，
   // 连通性交给 AI 页的「测试连接」按钮，结果就地显示。
-  Object.assign(settings, draft);
+  // 命名规则由 AI 生成面板直接写 settings，不在本弹窗的草稿里（draft 是打开时的快照）。
+  // 整对象写回旧快照会覆盖掉期间在其他入口改过的规则；这里保留保存瞬间的实时值。
+  Object.assign(settings, draft, { aiBranchRule: settings.aiBranchRule });
   // 外观可能早被 previewAppearance 画上去了，这里用权威值再画一次：
   // settings 的 watcher 只在「值真的变了」时触发，预览过的情况下它可能认为没变
   // （比如预览成 A → 又点回 B → 保存时 settings 里本来也是 B）
