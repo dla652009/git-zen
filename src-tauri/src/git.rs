@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
@@ -808,6 +808,190 @@ pub async fn git_stage_hunks(
         )
         .map(|_| ())
         .map_err(|e| format!("暂存失败，暂存区未改变：{e}。请刷新预览后重试。"))
+    })
+    .await
+}
+
+// ---------- 逐行暂存：只把选中的行组装成补丁应用到暂存区 ----------
+//
+// 与逐块暂存同一套安全模型：客户端只传「哪一块的第几行」（块内行下标，0-based，
+// 含上下文行），补丁始终由后端用本次重新取到的 diff 字节组装，客户端无法注入补丁。
+// 未选中的删除行**保留为上下文**（它仍存在于新文件里），未选中的新增行整行丢弃；
+// hunk 头的行数/起始行按结果重算，前序 hunk 丢掉的新增行会让后序 hunk 的 + 起始行前移。
+
+#[derive(Deserialize)]
+pub struct LineSelection {
+    hunk: u32,
+    rows: Vec<u32>,
+}
+
+/// 解析 `@@ -a,b +c,d @@suffix`，返回旧侧起始行、新侧起始行与 `@@` 之后的函数上下文。
+fn parse_hunk_range(header: &str) -> Option<(u32, u32, String)> {
+    let body = header.strip_prefix("@@ -")?;
+    let (old_spec, rest) = body.split_once(" +")?;
+    let (new_spec, suffix) = rest.split_once(" @@")?;
+    let old_start = old_spec.split(',').next()?.parse().ok()?;
+    let new_start = new_spec.split(',').next()?.parse().ok()?;
+    Some((old_start, new_start, suffix.to_string()))
+}
+
+fn hunk_body_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    bytes.split_inclusive(|b| *b == b'\n').skip(1).collect()
+}
+
+/// 按选中行组装补丁。`selected[hi]` 是第 hi 个 hunk 内选中的行下标集合。
+fn build_line_patch(
+    header: &[u8],
+    hunks: &[Hunk],
+    selected: &std::collections::HashMap<usize, std::collections::HashSet<u32>>,
+) -> Result<Vec<u8>, String> {
+    let mut patch = without_mode_change(header);
+    // 已输出 hunk 的净增删：新侧起始行 = 旧侧起始行 + 之前的净增删。
+    // 不能只减「丢弃的新增行」——未选的删除行被保留为上下文时，相对工作区版本是
+    // **多**了一行（它本来已被删掉），只减丢弃数会让后序 hunk 的 + 起始行整体偏小。
+    let mut net_before: i64 = 0;
+    let mut any_change = false;
+
+    for (hi, hunk) in hunks.iter().enumerate() {
+        let Some((old_start, _new_start, suffix)) = parse_hunk_range(&hunk.header) else {
+            return Err("无法解析补丁块标题，暂存区未改变".into());
+        };
+        let rows = selected.get(&hi);
+        let mut body = Vec::new();
+        let mut old_count: i64 = 0;
+        let mut new_count: i64 = 0;
+        let mut net_here: i64 = 0;
+        let mut changed = false;
+        // `\ No newline at end of file` 只对它前面的那一行有效：前一行被丢弃时标记也要丢
+        let mut last_kept = false;
+        let mut last_converted_del = false;
+        // 未选的删除行本身没有末尾换行，却在它之后插入了新增行：
+        // 这等于偷偷给那一行补换行（改动了没选的行），直接拒绝。
+        let mut converted_no_newline = false;
+
+        for (ri, line) in hunk_body_lines(&hunk.bytes).into_iter().enumerate() {
+            match line.first().copied() {
+                Some(b' ') => {
+                    body.extend_from_slice(line);
+                    old_count += 1;
+                    new_count += 1;
+                    last_kept = true;
+                    last_converted_del = false;
+                }
+                Some(b'-') => {
+                    old_count += 1;
+                    if rows.is_some_and(|r| r.contains(&(ri as u32))) {
+                        body.extend_from_slice(line);
+                        changed = true;
+                        net_here -= 1;
+                        last_converted_del = false;
+                    } else {
+                        // 未选中的删除行：在新文件里仍然存在，改写成上下文行
+                        let mut ctx = line.to_vec();
+                        ctx[0] = b' ';
+                        body.extend_from_slice(&ctx);
+                        new_count += 1;
+                        last_converted_del = true;
+                    }
+                    last_kept = true;
+                }
+                Some(b'+') => {
+                    if rows.is_some_and(|r| r.contains(&(ri as u32))) {
+                        if converted_no_newline {
+                            return Err(
+                                "文件末尾没有换行：这一行之后无法单独插入新行，请连同被替换的行一起选择"
+                                    .into(),
+                            );
+                        }
+                        body.extend_from_slice(line);
+                        new_count += 1;
+                        net_here += 1;
+                        changed = true;
+                        last_kept = true;
+                    } else {
+                        last_kept = false;
+                    }
+                    last_converted_del = false;
+                }
+                Some(b'\\') => {
+                    if last_kept {
+                        body.extend_from_slice(line);
+                    }
+                    if last_converted_del {
+                        converted_no_newline = true;
+                    }
+                    last_converted_del = false;
+                }
+                _ => {
+                    body.extend_from_slice(line);
+                    last_kept = true;
+                    last_converted_del = false;
+                }
+            }
+        }
+
+        if changed {
+            let new_start = old_start as i64 + net_before;
+            let h = format!("@@ -{old_start},{old_count} +{new_start},{new_count} @@{suffix}\n");
+            patch.extend_from_slice(h.as_bytes());
+            patch.extend_from_slice(&body);
+            any_change = true;
+        }
+        net_before += net_here;
+    }
+
+    if !any_change {
+        return Err("没有选择要暂存的行".into());
+    }
+    Ok(patch)
+}
+
+/// 只暂存选中的行。`token` 来自 `git_worktree_preview`，行下标按该预览的 hunk 顺序对齐。
+#[tauri::command]
+pub async fn git_stage_lines(
+    repo: String,
+    path: String,
+    hunks: Vec<LineSelection>,
+    token: String,
+) -> Result<(), String> {
+    offload(move || {
+        let (diff, preview) = worktree_preview_impl(&repo, &path)?;
+        if !preview.stageable {
+            return Err(format!("这个文件不支持逐行暂存：{}", preview.reason));
+        }
+        if token != preview.token {
+            return Err("预览已过期：文件或暂存区已变化，暂存区未改变。请刷新后重试。".into());
+        }
+        let (header, parsed) = split_hunks(&diff);
+        let mut selected: std::collections::HashMap<usize, std::collections::HashSet<u32>> =
+            std::collections::HashMap::new();
+        for sel in hunks {
+            let hi = sel.hunk as usize;
+            let Some(hunk) = parsed.get(hi) else {
+                return Err("预览已过期：块编号超出范围，暂存区未改变。请刷新后重试。".into());
+            };
+            for row in sel.rows {
+                let line = hunk_body_lines(&hunk.bytes).get(row as usize).copied();
+                match line.and_then(|l| l.first()).copied() {
+                    Some(b'+') | Some(b'-') => {
+                        selected.entry(hi).or_default().insert(row);
+                    }
+                    Some(_) => return Err("只能选择新增或删除行".into()),
+                    None => {
+                        return Err(
+                            "预览已过期：行编号超出范围，暂存区未改变。请刷新后重试。".into()
+                        )
+                    }
+                }
+            }
+        }
+        if selected.is_empty() {
+            return Err("没有选择要暂存的行".into());
+        }
+        let patch = build_line_patch(&header, &parsed, &selected)?;
+        run_bytes_stdin(&repo, &["apply", "--cached", "--whitespace=nowarn"], &patch)
+            .map(|_| ())
+            .map_err(|e| format!("暂存失败，暂存区未改变：{e}。请刷新预览后重试。"))
     })
     .await
 }
@@ -1766,6 +1950,210 @@ pub async fn git_blame(repo: String, rev: Option<String>, path: String) -> Resul
         Ok(lines)
     })
     .await
+}
+
+// ---------- 独立 blame 视图：按提交分组的整文件逐行归属 ----------
+//
+// 与 diff 内逐行归属（git_blame，按行返回）不同，这里一次给出「连续同提交合并后的段」，
+// 供独立弹窗整文件阅读。大文件先返回 too_large 让界面确认，确认后才真正跑 blame。
+
+/// 超过这两个阈值就先确认（2MB / 2 万行）。
+const BLAME_WARN_BYTES: u64 = 2 * 1024 * 1024;
+const BLAME_WARN_LINES: u32 = 20_000;
+/// 硬上限：即使确认也不加载，避免一次把几百 MB 的文件读进内存。
+const BLAME_HARD_BYTES: u64 = 32 * 1024 * 1024;
+
+#[derive(Serialize)]
+pub struct BlameViewLine {
+    line: u32,
+    text: String,
+}
+
+#[derive(Serialize)]
+pub struct BlameBlock {
+    hash: String,
+    author: String,
+    time: i64,
+    subject: String,
+    start: u32,
+    end: u32,
+    lines: Vec<BlameViewLine>,
+}
+
+#[derive(Serialize)]
+pub struct BlameView {
+    total_lines: u32,
+    bytes: u64,
+    /// 文件过大、尚未加载：blocks 为空，界面确认后用 force=true 再调一次
+    too_large: bool,
+    blocks: Vec<BlameBlock>,
+}
+
+struct BlameEntry {
+    line: u32,
+    hash: String,
+    text: String,
+}
+
+/// 行数统计：末尾没有换行的最后一行也算一行（空文件为 0）。
+fn count_lines(bytes: &[u8]) -> u32 {
+    if bytes.is_empty() {
+        return 0;
+    }
+    let n = bytes.iter().filter(|b| **b == b'\n').count();
+    (n + usize::from(bytes.last() != Some(&b'\n'))) as u32
+}
+
+/// 解析 `--line-porcelain`：每行一个归属块（头部 + 元信息 + `\t内容`）。
+/// 元信息按 sha 缓存（同一提交只解析一次），连续同提交且行号相邻的合并为一段。
+fn parse_blame_blocks(out: &str) -> Vec<BlameBlock> {
+    let mut meta: std::collections::HashMap<String, (String, i64, String)> =
+        std::collections::HashMap::new();
+    let mut cur: Option<(String, u32)> = None;
+    let mut entries: Vec<BlameEntry> = Vec::new();
+
+    for l in out.lines() {
+        if let Some(text) = l.strip_prefix('\t') {
+            if let Some((hash, line)) = cur.take() {
+                entries.push(BlameEntry { line, hash, text: text.to_string() });
+            }
+            continue;
+        }
+        let mut it = l.split(' ');
+        let tok0 = it.next().unwrap_or("");
+        if tok0.len() >= 40
+            && tok0.len() <= 64
+            && tok0.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            // 块头：<sha> <orig-line> <final-line> [count]
+            let _orig = it.next();
+            let final_line: u32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            cur = Some((tok0.to_string(), final_line));
+        } else if let Some((sha, _)) = cur.as_ref() {
+            let e = meta.entry(sha.clone()).or_default();
+            match tok0 {
+                "author" => e.0 = l["author".len()..].trim().to_string(),
+                "author-time" => e.1 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0),
+                "summary" => e.2 = l["summary".len()..].trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+
+    let mut blocks: Vec<BlameBlock> = Vec::new();
+    for e in entries {
+        let (author, time, subject) = meta.get(&e.hash).cloned().unwrap_or_default();
+        if let Some(last) = blocks.last_mut() {
+            if last.hash == e.hash && e.line == last.end.saturating_add(1) {
+                last.end = e.line;
+                last.lines.push(BlameViewLine { line: e.line, text: e.text });
+                continue;
+            }
+        }
+        blocks.push(BlameBlock {
+            hash: e.hash,
+            author,
+            time,
+            subject,
+            start: e.line,
+            end: e.line,
+            lines: vec![BlameViewLine { line: e.line, text: e.text }],
+        });
+    }
+    blocks
+}
+
+/// 取指定版本的 blob 内容。`rev:./path` 里的 `./` 让路径相对仓库根解析，
+/// 避免文件名本身含冒号时被当成 `<tree>:<path>` 的额外分隔。
+fn show_rev_file(repo: &str, rev: &str, path: &str) -> Result<String, String> {
+    run(repo, &["show", "--no-color", "--format=", &format!("{rev}:./{path}")])
+}
+
+fn blame_view_impl(
+    repo: &str,
+    rev: Option<&str>,
+    path: &str,
+    force: bool,
+) -> Result<BlameView, String> {
+    check_repo_path(path)?;
+    let rev = rev.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(r) = rev {
+        check_positional("提交版本", r)?;
+    }
+
+    // 先量大小/行数：大文件不确认就不跑 blame，避免白白卡住界面几十秒
+    let (bytes, lines) = match rev {
+        Some(r) => {
+            let size: u64 = run(repo, &["cat-file", "-s", &format!("{r}:./{path}")])
+                .map_err(|e| format!("这个版本里读不到 {path}：{e}"))?
+                .trim()
+                .parse()
+                .map_err(|_| "读取文件大小失败".to_string())?;
+            if size > BLAME_HARD_BYTES {
+                return Err(format!(
+                    "文件过大（{}），无法加载 blame。",
+                    human_bytes(size)
+                ));
+            }
+            let text = show_rev_file(repo, r, path)?;
+            (text.len() as u64, count_lines(text.as_bytes()))
+        }
+        None => {
+            let full = std::path::Path::new(repo).join(path);
+            let meta = std::fs::metadata(&full)
+                .map_err(|e| format!("读取 {path} 失败：{e}"))?;
+            if meta.len() > BLAME_HARD_BYTES {
+                return Err(format!(
+                    "文件过大（{}），无法加载 blame。",
+                    human_bytes(meta.len())
+                ));
+            }
+            let data = std::fs::read(&full).map_err(|e| format!("读取 {path} 失败：{e}"))?;
+            (data.len() as u64, count_lines(&data))
+        }
+    };
+
+    if !force && (bytes > BLAME_WARN_BYTES || lines > BLAME_WARN_LINES) {
+        return Ok(BlameView { total_lines: lines, bytes, too_large: true, blocks: Vec::new() });
+    }
+
+    let mut args = vec!["blame", "--line-porcelain"];
+    if let Some(r) = rev {
+        args.push(r);
+    }
+    // blame 不认 pathspec magic（实测 `:(literal)x` 报 no such path），
+    // 但 `--` 之后的原始路径按字面查找，`[ ]` 等字符不会当通配符。
+    args.push("--");
+    args.push(path);
+    let out = run(repo, &args)?;
+    Ok(BlameView {
+        total_lines: lines,
+        bytes,
+        too_large: false,
+        blocks: parse_blame_blocks(&out),
+    })
+}
+
+fn human_bytes(n: u64) -> String {
+    if n >= 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    } else if n >= 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
+    }
+}
+
+/// 独立 blame 视图：`rev` 为空 = 工作区内容，否则 blame 指定版本。
+/// `force=false` 时大文件只返回 too_large，由用户确认后再用 force=true 加载。
+#[tauri::command]
+pub async fn git_blame_view(
+    repo: String,
+    rev: Option<String>,
+    path: String,
+    force: bool,
+) -> Result<BlameView, String> {
+    offload(move || blame_view_impl(&repo, rev.as_deref(), &path, force)).await
 }
 
 /// 把文本写入指定路径（AI 报告/解释导出用；路径来自系统保存对话框）
@@ -5083,6 +5471,333 @@ prunable gitdir file points to non-existent location
         assert!(err.contains("不支持逐块暂存"), "{err}");
     }
 
+    // ---------- 逐行暂存 ----------
+
+    fn stage_lines(
+        repo: &TempRepo,
+        path: &str,
+        hunks: &[(u32, Vec<u32>)],
+        token: &str,
+    ) -> Result<(), String> {
+        let sel = hunks
+            .iter()
+            .map(|(h, rows)| LineSelection { hunk: *h, rows: rows.clone() })
+            .collect();
+        tauri::async_runtime::block_on(git_stage_lines(
+            repo.path().to_string(),
+            path.to_string(),
+            sel,
+            token.to_string(),
+        ))
+    }
+
+    /// 取工作区 diff 的原始字节并切块，用于按「行内容」定位块内行下标（与前端一致）
+    fn worktree_hunks(repo: &TempRepo, path: &str) -> Vec<Hunk> {
+        let diff = run_bytes(
+            repo.path(),
+            &["diff", "--no-color", "--", &literal_pathspec(path)],
+        )
+        .unwrap();
+        split_hunks(&diff).1
+    }
+
+    fn row_with(hunk: &Hunk, line: &str) -> u32 {
+        hunk_body_lines(&hunk.bytes)
+            .iter()
+            .position(|l| {
+                String::from_utf8_lossy(l).trim_end_matches(['\r', '\n']) == line
+            })
+            .unwrap_or_else(|| panic!("块里找不到行 {line:?}")) as u32
+    }
+
+    fn index_content(repo: &TempRepo, path: &str) -> String {
+        run(repo.path(), &["show", &format!(":{path}")]).unwrap()
+    }
+
+    #[test]
+    fn parse_hunk_range_reads_starts_and_suffix() {
+        assert_eq!(
+            parse_hunk_range("@@ -12,3 +7,5 @@ fn main()"),
+            Some((12, 7, " fn main()".into()))
+        );
+        assert_eq!(parse_hunk_range("@@ -1 +1 @@"), Some((1, 1, String::new())));
+        assert_eq!(parse_hunk_range("@@ 新文件 @@"), None);
+    }
+
+    /// 新侧起始行 = 旧侧起始行 + 之前 hunk 的净增删。
+    /// 整块不选时净增删为 0（新增丢弃、删除转上下文）；只选删除时净增删为 −1。
+    #[test]
+    fn build_line_patch_shifts_new_start_by_net_changes() {
+        let diff = b"diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n-b\n+B\n+C\n@@ -10,3 +11,3 @@\n x\n-y\n+Y\n z\n";
+        let (header, hunks) = split_hunks(diff);
+        assert_eq!(hunks.len(), 2);
+
+        // 第一块整块不选：净增删 0，后块起始行不变
+        let mut selected = std::collections::HashMap::new();
+        selected.insert(
+            1usize,
+            std::collections::HashSet::from([row_with(&hunks[1], "+Y")]),
+        );
+        let patch = build_line_patch(&header, &hunks, &selected).unwrap();
+        let text = String::from_utf8(patch).unwrap();
+        assert!(!text.contains("+B") && !text.contains("+C"), "未选块整块不应出现: {text}");
+        assert!(text.contains("@@ -10,3 +10,4 @@"), "整块跳过不应改变后块起始行: {text}");
+        assert!(text.contains("\n y\n"), "未选的删除行要保留为上下文: {text}");
+
+        // 第一块只选删除：净增删 −1，后块新侧起始行前移一行
+        let mut selected = std::collections::HashMap::new();
+        selected.insert(0usize, std::collections::HashSet::from([row_with(&hunks[0], "-b")]));
+        selected.insert(
+            1usize,
+            std::collections::HashSet::from([row_with(&hunks[1], "+Y")]),
+        );
+        let patch = build_line_patch(&header, &hunks, &selected).unwrap();
+        let text = String::from_utf8(patch).unwrap();
+        assert!(text.contains("@@ -1,2 +1,1 @@"), "只选删除时新侧应比旧侧少一行: {text}");
+        assert!(text.contains("@@ -10,3 +9,4 @@"), "后块起始行应按净 −1 前移: {text}");
+    }
+
+    #[test]
+    fn stage_lines_only_additions() {
+        let repo = TempRepo::new("linesadd");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40).replace("L5\n", "L5X\nL5Y\n"),
+        );
+        let p = preview(&repo, "f.txt").unwrap();
+        assert!(p.stageable, "{}", p.reason);
+        let hunks = worktree_hunks(&repo, "f.txt");
+        let rows = vec![row_with(&hunks[0], "+L5X"), row_with(&hunks[0], "+L5Y")];
+
+        stage_lines(&repo, "f.txt", &[(0, rows)], &p.token).expect("只暂存新增行应成功");
+
+        let idx = index_content(&repo, "f.txt");
+        assert!(idx.contains("L5\nL5X\nL5Y\n"), "新增行应进入暂存区: {idx}");
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L5X") && cached.contains("+L5Y"), "{cached}");
+        assert!(!cached.contains("-L5"), "未选的删除行不能进暂存区: {cached}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(wt.contains("-L5") && !wt.contains("-L5X"), "工作区应只剩未选的删除: {wt}");
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("f.txt")).unwrap(),
+            numbered_lines(40).replace("L5\n", "L5X\nL5Y\n"),
+            "工作区文件必须原样保留"
+        );
+    }
+
+    #[test]
+    fn stage_lines_only_deletions() {
+        let repo = TempRepo::new("linesdel");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40).replace("L5\n", "L5X\nL5Y\n"),
+        );
+        let p = preview(&repo, "f.txt").unwrap();
+        let hunks = worktree_hunks(&repo, "f.txt");
+        let del = row_with(&hunks[0], "-L5");
+
+        stage_lines(&repo, "f.txt", &[(0, vec![del])], &p.token).expect("只暂存删除行应成功");
+
+        let idx = index_content(&repo, "f.txt");
+        assert!(!idx.contains("\nL5\n"), "被选的删除行应从暂存区移除: {idx}");
+        assert!(!idx.contains("L5X"), "未选的新增行不能进暂存区: {idx}");
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("-L5") && !cached.contains("+L5X"), "{cached}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(
+            wt.contains("+L5X") && wt.contains("+L5Y") && !wt.contains("-L5"),
+            "索引已删掉 L5、但没有新增行，工作区应只剩这两行新增: {wt}"
+        );
+    }
+
+    #[test]
+    fn stage_lines_consecutive_rows() {
+        let repo = TempRepo::new("linesmulti");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40).replace("L5\nL6\n", "L5X\nL6X\n"),
+        );
+        let p = preview(&repo, "f.txt").unwrap();
+        let hunks = worktree_hunks(&repo, "f.txt");
+        let rows = vec![row_with(&hunks[0], "+L5X"), row_with(&hunks[0], "+L6X")];
+
+        stage_lines(&repo, "f.txt", &[(0, rows)], &p.token).expect("连续多行应成功");
+        let idx = index_content(&repo, "f.txt");
+        assert!(idx.contains("L5\nL6\nL5X\nL6X\n"), "连续新增行应一起进入暂存区: {idx}");
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L5X") && cached.contains("+L6X"), "{cached}");
+        assert!(!cached.contains("-L5") && !cached.contains("-L6"), "{cached}");
+    }
+
+    /// 两块各自独立：第一块选新增、第二块选删除，互不串块。
+    #[test]
+    fn stage_lines_across_hunks_independently() {
+        let repo = TempRepo::new("lineshunks");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40).replace("L3\n", "L3X\n").replace("L30\n", "L30X\n"),
+        );
+        let p = preview(&repo, "f.txt").unwrap();
+        assert_eq!(p.headers.len(), 2);
+        let hunks = worktree_hunks(&repo, "f.txt");
+        let a = row_with(&hunks[0], "+L3X");
+        let d = row_with(&hunks[1], "-L30");
+
+        stage_lines(&repo, "f.txt", &[(0, vec![a]), (1, vec![d])], &p.token)
+            .expect("跨块各自暂存应成功");
+
+        let idx = index_content(&repo, "f.txt");
+        assert!(idx.contains("L3X"), "第一块的新增应进入暂存区");
+        assert!(!idx.contains("L30X") && !idx.contains("\nL30\n"), "第二块只应删除 L30");
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L3X") && cached.contains("-L30"), "{cached}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(wt.contains("-L3") && wt.contains("+L30X"), "{wt}");
+    }
+
+    /// 第一块整块不选时，它的新增也不能被后面的暂存「带进来」；
+    /// 后块的 + 起始行必须按实际净增删计算，否则 apply 会定位到错误行。
+    #[test]
+    fn stage_lines_skips_unselected_hunk_without_shifting_later_ones() {
+        let repo = TempRepo::new("linesskip");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40).replace("L3\n", "L3X\n").replace("L30\n", "L30X\n"),
+        );
+        let p = preview(&repo, "f.txt").unwrap();
+        assert_eq!(p.headers.len(), 2);
+        let hunks = worktree_hunks(&repo, "f.txt");
+        let add = row_with(&hunks[1], "+L30X");
+
+        stage_lines(&repo, "f.txt", &[(1, vec![add])], &p.token).expect("只暂存第二块应成功");
+        let idx = index_content(&repo, "f.txt");
+        assert!(!idx.contains("L3X"), "未选的第一块不能进暂存区: {idx}");
+        assert!(idx.contains("L30\nL30X\n"), "后块应追加到正确位置: {idx}");
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L30X") && !cached.contains("+L3X"), "{cached}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(wt.contains("+L3X"), "未选块应留在工作区: {wt}");
+    }
+
+    /// CRLF：选中行按字节组装，末尾的 \r 不能被丢掉。
+    #[test]
+    fn stage_lines_handles_crlf() {
+        let repo = TempRepo::new("linescrlf");
+        run(repo.path(), &["config", "core.autocrlf", "true"]).unwrap();
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        std::fs::remove_file(repo.0.join("f.txt")).unwrap();
+        run(repo.path(), &["checkout", "--", "f.txt"]).unwrap();
+        let crlf = std::fs::read_to_string(repo.0.join("f.txt")).unwrap();
+        assert!(crlf.contains("\r\n"));
+
+        let edited = crlf.replace("L5\r\n", "L5X\r\nL5Y\r\n");
+        std::fs::write(repo.0.join("f.txt"), &edited).unwrap();
+        let p = preview(&repo, "f.txt").unwrap();
+        let hunks = worktree_hunks(&repo, "f.txt");
+        let rows = vec![row_with(&hunks[0], "+L5X"), row_with(&hunks[0], "+L5Y")];
+
+        stage_lines(&repo, "f.txt", &[(0, rows)], &p.token).expect("CRLF 应成功");
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L5X") && cached.contains("+L5Y"), "{cached}");
+        assert!(!cached.contains("-L5"), "{cached}");
+        assert_eq!(
+            std::fs::read_to_string(repo.0.join("f.txt")).unwrap(),
+            edited,
+            "工作区字节必须原样保留"
+        );
+    }
+
+    /// 文件末尾的行：新增行只在 EOF 时也要能暂存，且不产生越界行号。
+    #[test]
+    fn stage_lines_at_end_of_file() {
+        let repo = TempRepo::new("lineseof");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(&repo, "f.txt", &numbered_lines(40).replace("L40\n", "L40X\n"));
+        let p = preview(&repo, "f.txt").unwrap();
+        let hunks = worktree_hunks(&repo, "f.txt");
+        let add = row_with(&hunks[0], "+L40X");
+
+        stage_lines(&repo, "f.txt", &[(0, vec![add])], &p.token).expect("末尾新增行应成功");
+        let idx = index_content(&repo, "f.txt");
+        assert!(idx.ends_with("L40\nL40X\n"), "暂存区末尾应追加新增行: {idx}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(wt.contains("-L40"), "未选的删除行应留在工作区: {wt}");
+    }
+
+    /// 文件没有末尾换行时，只选新增行无法表达「在无换行行之后插入」：
+    /// git apply 拒绝是可接受的，但索引必须保持原样并给出刷新提示。
+    #[test]
+    fn stage_lines_without_trailing_newline_fails_safely() {
+        let repo = TempRepo::new("linesnonl");
+        commit_files(&repo, &[("f.txt", "a\nb")], "init");
+        write_file(&repo, "f.txt", "a\nB");
+        let p = preview(&repo, "f.txt").unwrap();
+        let hunks = worktree_hunks(&repo, "f.txt");
+        let add = row_with(&hunks[0], "+B");
+
+        let err = stage_lines(&repo, "f.txt", &[(0, vec![add])], &p.token)
+            .expect_err("无换行的末尾不能被改成有换行");
+        assert!(err.contains("没有换行"), "{err}");
+        assert_eq!(cached_diff(&repo, "f.txt").trim(), "", "失败时索引必须保持原样");
+    }
+
+    /// 同文件已有暂存内容时，逐行暂存只追加本次选中的行，不能把先前的暂存冲掉。
+    #[test]
+    fn stage_lines_preserves_existing_index_changes() {
+        let repo = TempRepo::new("linesidx");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(
+            &repo,
+            "f.txt",
+            &numbered_lines(40).replace("L3\n", "L3X\n").replace("L30\n", "L30X\nL30Y\n"),
+        );
+        let p = preview(&repo, "f.txt").unwrap();
+        stage_hunks(&repo, "f.txt", &[0], &p.token).expect("先暂存第一块应成功");
+
+        // 第一块暂存后预览与 token 都变了，重新取
+        let p = preview(&repo, "f.txt").unwrap();
+        let hunks = worktree_hunks(&repo, "f.txt");
+        let add = row_with(&hunks[0], "+L30Y"); // 第二块里只选一行
+        stage_lines(&repo, "f.txt", &[(0, vec![add])], &p.token).expect("逐行暂存应成功");
+
+        let cached = cached_diff(&repo, "f.txt");
+        assert!(cached.contains("+L3X"), "先前暂存的内容必须保留: {cached}");
+        assert!(cached.contains("+L30Y"), "本次选中的行应追加进暂存区: {cached}");
+        assert!(!cached.contains("+L30X"), "本次未选的行不能进暂存区: {cached}");
+        let wt = worktree_diff(&repo, "f.txt");
+        assert!(wt.contains("+L30X") && wt.contains("-L30"), "未选行应留在工作区: {wt}");
+    }
+
+    #[test]
+    fn stage_lines_rejects_stale_preview_and_context_rows() {
+        let repo = TempRepo::new("linesstale");
+        commit_files(&repo, &[("f.txt", &numbered_lines(40))], "init");
+        write_file(&repo, "f.txt", &numbered_lines(40).replace("L5\n", "L5X\n"));
+        let p = preview(&repo, "f.txt").unwrap();
+        let hunks = worktree_hunks(&repo, "f.txt");
+
+        // 上下文行不可选
+        let err = stage_lines(&repo, "f.txt", &[(0, vec![0])], &p.token).unwrap_err();
+        assert!(err.contains("只能选择新增或删除行"), "{err}");
+
+        // 预览过期：工作区已再次变化
+        write_file(&repo, "f.txt", &numbered_lines(40).replace("L6\n", "L6X\n"));
+        let add = row_with(&hunks[0], "+L5X");
+        let err = stage_lines(&repo, "f.txt", &[(0, vec![add])], &p.token).unwrap_err();
+        assert!(err.contains("预览已过期"), "{err}");
+        assert_eq!(cached_diff(&repo, "f.txt").trim(), "", "过期时索引不能改变");
+    }
+
     // ---------- 远程地址 ----------
 
     #[test]
@@ -6826,6 +7541,113 @@ pushonly\t/tmp/only.git (push)
         let err = tauri::async_runtime::block_on(git_tag_remote_delete(path.clone(), "v1".into()))
             .unwrap_err();
         assert!(err.contains("没有标签"), "{err}");
+    }
+
+    // ---------- 独立 blame 视图 ----------
+
+    fn blame_view(
+        repo: &TempRepo,
+        rev: Option<&str>,
+        path: &str,
+        force: bool,
+    ) -> Result<BlameView, String> {
+        tauri::async_runtime::block_on(git_blame_view(
+            repo.path().to_string(),
+            rev.map(str::to_string),
+            path.to_string(),
+            force,
+        ))
+    }
+
+    #[test]
+    fn count_lines_handles_empty_and_missing_trailing_newline() {
+        assert_eq!(count_lines(b""), 0);
+        assert_eq!(count_lines(b"a\n"), 1);
+        assert_eq!(count_lines(b"a\nb"), 2);
+        assert_eq!(count_lines(b"a\nb\n"), 2);
+        assert_eq!(count_lines(b"\n"), 1);
+    }
+
+    /// 连续同提交合并成段；内容行里的制表符/特殊字符原样保留；同提交断开后重新开段。
+    #[test]
+    fn parse_blame_blocks_merges_consecutive_lines() {
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let out = format!(
+            "{a} 1 1 1\nauthor Alice\nauthor-time 1700000000\nsummary first\n\tone\n\
+             {a} 2 2 1\nauthor Alice\nauthor-time 1700000000\nsummary first\n\t\t\ttabbed [x]\n\
+             {b} 3 3 1\nauthor Bob\nauthor-time 1700000100\nsummary second\n\tthree\n\
+             {a} 4 4 1\nauthor Alice\nauthor-time 1700000000\nsummary first\n\tfour\n"
+        );
+        let blocks = parse_blame_blocks(&out);
+        assert_eq!(blocks.len(), 3, "A 1-2 / B 3 / A 4");
+        assert_eq!((blocks[0].start, blocks[0].end), (1, 2));
+        assert_eq!(blocks[0].hash, a);
+        assert_eq!(blocks[0].author, "Alice");
+        assert_eq!(blocks[0].subject, "first");
+        assert_eq!(blocks[0].lines[1].text, "\t\ttabbed [x]", "内容里的制表符不能被吞");
+        assert_eq!((blocks[1].start, blocks[1].end), (3, 3));
+        assert_eq!(blocks[1].author, "Bob");
+        assert_eq!((blocks[2].start, blocks[2].end), (4, 4));
+        assert_eq!(blocks[2].lines[0].text, "four");
+    }
+
+    #[test]
+    fn blame_view_groups_worktree_lines_by_commit() {
+        let repo = TempRepo::new("blamegroup");
+        commit_files(&repo, &[("f.txt", "a\nb\nc\nd\n")], "init");
+        commit_files(&repo, &[("f.txt", "a\nB\nC\nd\n")], "second");
+
+        let v = blame_view(&repo, None, "f.txt", false).expect("blame 应成功");
+        assert_eq!(v.total_lines, 4);
+        assert!(!v.too_large);
+        assert_eq!(v.blocks.len(), 3, "第 2、3 行同属第二次提交，应合并为一段");
+        let ranges: Vec<(u32, u32)> = v.blocks.iter().map(|b| (b.start, b.end)).collect();
+        assert_eq!(ranges, vec![(1, 1), (2, 3), (4, 4)]);
+        assert_eq!(v.blocks[0].lines[0].text, "a");
+        assert_eq!(v.blocks[1].lines[1].text, "C");
+        assert!(v.blocks.iter().all(|b| !b.subject.is_empty()), "应带提交标题");
+        assert!(v.blocks.iter().all(|b| b.time > 0), "应带作者时间");
+    }
+
+    #[test]
+    fn blame_view_supports_rev_and_special_paths() {
+        let repo = TempRepo::new("blamespath");
+        let path = "目录/报告 [1].txt";
+        commit_files(&repo, &[(path, "a\nb\nc\n")], "first");
+        commit_files(&repo, &[(path, "a\nB\nc\n")], "second");
+
+        let v = blame_view(&repo, Some("HEAD~1"), path, false).expect("指定版本 blame 应成功");
+        assert_eq!(v.total_lines, 3);
+        let line2 = v
+            .blocks
+            .iter()
+            .flat_map(|b| b.lines.iter())
+            .find(|l| l.line == 2)
+            .expect("第 2 行");
+        assert_eq!(line2.text, "b", "应读取旧版本内容");
+        assert_eq!(v.blocks[0].subject, "first");
+
+        let v = blame_view(&repo, None, path, false).expect("带 []/中文/空格的路径应成功");
+        assert_eq!(v.total_lines, 3);
+        assert!(!v.blocks.is_empty());
+    }
+
+    #[test]
+    fn blame_view_asks_before_loading_large_files() {
+        let repo = TempRepo::new("blamebig");
+        let body = numbered_lines(20_001);
+        commit_files(&repo, &[("big.txt", &body)], "init");
+
+        let v = blame_view(&repo, None, "big.txt", false).expect("应返回确认信息而不是报错");
+        assert!(v.too_large, "超过 2 万行应先确认");
+        assert_eq!(v.total_lines, 20_001);
+        assert!(v.blocks.is_empty());
+
+        let v = blame_view(&repo, None, "big.txt", true).expect("确认后应加载");
+        assert!(!v.too_large);
+        assert_eq!(v.blocks.len(), 1, "同一提交的连续行应合并成一段");
+        assert_eq!(v.blocks[0].lines.len(), 20_001);
     }
 
 }

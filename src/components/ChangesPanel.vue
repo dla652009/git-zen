@@ -79,6 +79,7 @@ const emit = defineEmits<{
   openDiff: [target: DiffTarget];
   discard: [target: DiffTarget]; // 右键丢弃更改（App 侧二次确认）
   fileHistory: [path: string]; // 右键查看该文件历史
+  fileBlame: [path: string]; // 右键查看该文件 blame
   filterHistory: [path: string]; // 右键在历史区按此文件过滤
   amend: [p: { message: string; stagedCount: number; onDone: () => void }]; // 追加到上次提交（App 侧确认）
   undo: []; // 撤销上次提交（App 侧确认）
@@ -1135,6 +1136,10 @@ async function genCommitMsg() {
       :y="fileCtx.y"
       :items="[
         { label: '查看文件变更历史', fn: () => emit('fileHistory', filePath(fileCtx!.f)) },
+        // 新增文件在 HEAD 里不存在，blame 没有归属可查；未跟踪同理
+        ...(fileCtx!.f.x === '?' || fileCtx!.f.x === 'A'
+          ? []
+          : [{ label: '查看文件 blame', fn: () => emit('fileBlame', filePath(fileCtx!.f)) } as MenuItem]),
         { label: '在历史区按此文件过滤', fn: () => emit('filterHistory', filePath(fileCtx!.f)) },
         { label: '复制路径', fn: () => copyPath(fileCtx!.f.path) },
         ...(isUnmerged(fileCtx!.f)

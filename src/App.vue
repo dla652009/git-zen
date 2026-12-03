@@ -60,6 +60,7 @@ import type { DiffTarget, CommitTarget } from "./components/DiffViewer.vue";
 import RangeDiffDialog from "./components/RangeDiffDialog.vue";
 import SettingsModal from "./components/SettingsModal.vue";
 import FileHistoryModal from "./components/FileHistoryModal.vue";
+import BlameViewer from "./components/BlameViewer.vue";
 import BranchTree from "./components/BranchTree.vue";
 import CreateBranchDialog from "./components/CreateBranchDialog.vue";
 import CreateTagDialog from "./components/CreateTagDialog.vue";
@@ -181,7 +182,7 @@ const errorOpen = computed({
 
 // git stderr -> 人话；实现放在 src/lib/errors.ts，组件内联错误提示也用同一份规则
 import { humanize, needsRemoteConfig, stripUrlCredentials } from "./lib/errors";
-import { relDateText } from "./lib/relDate";
+import { relDateText, relFrom } from "./lib/relDate";
 import {
   renameRemoteHint,
   tagMenuAvailability,
@@ -272,6 +273,24 @@ const worktreeOwners = computed(() => branchOwners(worktrees.value));
 const historyMode = ref<"current" | "all">("current");
 // 文件变更历史弹窗（单文件 --follow）
 const fileHistoryModal = ref<string | null>(null);
+// 独立 blame 视图：rev 为空 = 工作区；文件历史里打开时带上所选提交
+const blameState = ref<{ path: string; rev: string | null } | null>(null);
+function openBlame(p: { path: string; rev: string | null }) {
+  blameState.value = p;
+}
+function openBlameWorktree(path: string) {
+  blameState.value = { path, rev: null };
+}
+// blame 的分组只带提交元信息，没有 parents：打开 diff 时不显示逐行归属，但提交内容完整
+function openCommitFromBlame(c: { hash: string; subject: string; author: string; time: number }) {
+  blameState.value = null;
+  // 文件历史（z-30）压着 diff（z-20）：从 blame 跳到提交时把它一并关掉，否则 diff 看不见
+  fileHistoryModal.value = null;
+  diffState.value = {
+    kind: "commit",
+    target: { hash: c.hash, subject: c.subject, author: c.author, date: relFrom(c.time), parents: [] },
+  };
+}
 // 历史区按文件路径过滤（git log -- path）：文件右键进入，chip 退出
 const historyFilePath = ref<string | null>(null);
 const remoteRaw = ref(""); // origin 的 URL（git remote get-url）
@@ -2843,6 +2862,10 @@ const overlayLayers: Record<OverlayName, OverlayLayer> = {
     open: () => !!fileHistoryModal.value,
     close: () => (fileHistoryModal.value = null),
   },
+  blame: {
+    open: () => !!blameState.value,
+    close: () => (blameState.value = null),
+  },
   reflog: { open: () => showReflog.value, close: () => (showReflog.value = false) },
   worktree: { open: () => showWorktree.value, close: () => (showWorktree.value = false) },
   repos: { open: () => showRepos.value, close: () => (showRepos.value = false) },
@@ -3555,6 +3578,7 @@ onUnmounted(() => {
           @action="(fn: () => Promise<unknown>) => run(fn)"
           @open-diff="(t: DiffTarget) => (diffState = { kind: 'file', target: t })"
           @file-history="(p: string) => (fileHistoryModal = p)"
+          @file-blame="openBlameWorktree"
           @filter-history="(p: string) => (historyFilePath = p)"
           @amend="askAmend"
           @undo="askUndoCommit"
@@ -3725,8 +3749,20 @@ onUnmounted(() => {
       :repo="repo"
       :path="fileHistoryModal"
       @close="fileHistoryModal = null"
+      @file-blame="openBlame"
     />
     </Transition>
+
+    <!-- 独立 blame 视图：可叠在文件历史之上；跳到提交时先关掉自己，避免两层遮挡 -->
+    <BlameViewer
+      v-if="blameState"
+      :key="blameState.path + '::' + (blameState.rev ?? '')"
+      :repo="repo"
+      :path="blameState.path"
+      :rev="blameState.rev"
+      @close="blameState = null"
+      @open-commit="openCommitFromBlame"
+    />
 
     <!-- 新建 MR 预览（AI 生成标题/描述，可编辑）：渲染在 MrPreviewDialog.vue -->
     <MrPreviewDialog

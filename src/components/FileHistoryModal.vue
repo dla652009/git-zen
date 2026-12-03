@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 文件变更历史双栏弹窗：左侧该文件的提交列表，右侧选中提交中此文件的 diff
 import { ref, computed, onMounted, onUnmounted } from "vue";
-import { X, Bot, PanelLeftClose, PanelLeftOpen } from "@lucide/vue";
+import { X, Bot, PanelLeftClose, PanelLeftOpen, History } from "@lucide/vue";
 import * as api from "../gitApi";
 import type { LogEntry } from "../gitApi";
 import { patchLines } from "../lib/patch";
@@ -23,7 +23,10 @@ import DiffDialogActions from "./DiffDialogActions.vue";
 import DiffLineText from "./DiffLineText.vue";
 
 const props = defineProps<{ repo: string; path: string }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{
+  close: [];
+  fileBlame: [p: { path: string; rev: string | null }];
+}>();
 
 const loading = ref(true);
 const err = ref("");
@@ -249,6 +252,18 @@ function closeEvo() {
             @close="emit('close')"
           >
             <template #before-search>
+              <Tooltip text="查看当前所选提交的 blame">
+                <Button
+                  variant="quiet"
+                  size="icon"
+                  class="h-6 w-6"
+                  aria-label="查看文件 blame"
+                  :disabled="!selected"
+                  @click="emit('fileBlame', { path, rev: selected || null })"
+                >
+                  <History class="size-3.5" />
+                </Button>
+              </Tooltip>
               <Tooltip text="AI 解读这个文件的演进">
                 <Button
                   variant="quiet"

@@ -1,11 +1,22 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
-import { Bot, ChevronDown, ListTree, List, Folder, PanelLeftClose, PanelLeftOpen, Plus } from "@lucide/vue";
+import { Bot, ChevronDown, ListTree, List, Folder, PanelLeftClose, PanelLeftOpen, Plus, ListChecks } from "@lucide/vue";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import * as api from "../gitApi";
 import { AI_PROMPTS, aiComplete, clipForAI, aiCacheRead, aiCacheWrite, isAbortError } from "../ai";
 import { settings } from "../settings";
 import { patchSections, type PatchLine, type PatchSection } from "../lib/patch";
+import {
+  buildStageHunks,
+  emptyState,
+  isRowSelected,
+  isSelectable,
+  rowIndexMaps,
+  setHunkSelected,
+  summarize,
+  toRequest,
+  toggleLine,
+} from "../lib/lineStage";
 import { useDiffSearch } from "../composables/useDiffSearch";
 // 左侧文件列表的层级与「变更列表」共用一套逻辑：元素类型不同，但「这是不是一个文件列表」
 // 的期待是一样的，第二份实现迟早会分叉
@@ -88,6 +99,8 @@ async function reloadWorktreeDiff(keepScroll = false) {
   const p = await api.worktreePreview(props.repo, props.file.path);
   hunkPreview.value = p;
   text.value = p.text;
+  // 预览变了，行下标与 token 一起失效；继续保留旧选中会把行暂存错位
+  lineSel.value = emptyState();
   await nextTick();
   if (keepScroll && diffScroll.value) diffScroll.value.scrollTop = top;
 }
@@ -308,6 +321,94 @@ async function refreshPreview() {
     if (diffScroll.value) diffScroll.value.scrollTop = top;
   }
 }
+// ---- 逐行暂存 ----
+// 行选择只在这里维护；补丁由后端按「块下标 + 块内行下标」用最新 diff 组装。
+// 下标对齐靠 lib/lineStage 与 Rust `split_hunks` 的同一套规则（含 `\ No newline` 标记行）。
+const lineMode = ref(false);
+const lineSel = ref(emptyState());
+const lineBusy = ref(false);
+const lineHunks = computed(() =>
+  isWorktreeDiff.value && hunkPreview.value?.stageable
+    ? buildStageHunks(curLines.value, (i) => hunkOrdinal(i))
+    : [],
+);
+const lineRowMap = computed(() => rowIndexMaps(lineHunks.value));
+const lineSummary = computed(() => summarize(lineHunks.value, lineSel.value.sel));
+
+function stageRowAt(li: number) {
+  return lineRowMap.value.get(li);
+}
+function lineChecked(li: number): boolean {
+  const hit = stageRowAt(li);
+  return !!hit && isRowSelected(lineSel.value, hit.hunk.ordinal, hit.row.index);
+}
+function selectableAt(li: number): boolean {
+  return isSelectable(stageRowAt(li)?.row);
+}
+function toggleLineMode() {
+  lineMode.value = !lineMode.value;
+  lineSel.value = emptyState();
+}
+function toggleStageRow(li: number, shift: boolean) {
+  const hit = stageRowAt(li);
+  if (!hit || !isSelectable(hit.row)) return;
+  lineSel.value = toggleLine(lineSel.value, hit.hunk, hit.row.index, shift);
+}
+function hunkSelectAll(li: number, on: boolean) {
+  const ordinal = hunkOrdinal(li);
+  const h = lineHunks.value.find((x) => x.ordinal === ordinal);
+  if (h) lineSel.value = setHunkSelected(lineSel.value, h, on);
+}
+// 可暂存状态消失（改动已全部暂存）时自动退出，避免停在一个点不动的模式里
+watch(
+  () => hunkPreview.value?.stageable,
+  (ok) => {
+    if (!ok) lineMode.value = false;
+  },
+);
+
+async function stageSelectedLines() {
+  const p = hunkPreview.value;
+  const req = toRequest(lineHunks.value, lineSel.value.sel);
+  const n = lineSummary.value.total;
+  if (!p || !p.stageable || !req.length || lineBusy.value || stageBusy.value !== null) return;
+  lineBusy.value = true;
+  stageNote.value = null;
+  const top = diffScroll.value?.scrollTop ?? 0;
+  let staged = false;
+  try {
+    await api.stageLines(props.repo, props.file!.path, req, p.token);
+    staged = true;
+    emit("refresh");
+    toast(`已暂存所选 ${n} 行`);
+    await reloadWorktreeDiff(true);
+  } catch (e) {
+    const msg = humanizeMsg(e);
+    if (staged) {
+      stageNote.value = { kind: "err", text: `已暂存所选行，但刷新预览失败：${msg}` };
+    } else if (msg.includes("预览已过期")) {
+      try {
+        await reloadWorktreeDiff(true);
+        stageNote.value = {
+          kind: "err",
+          text: "预览已过期，已载入最新内容；请确认后重新选择要暂存的行。",
+        };
+      } catch (e2) {
+        stageNote.value = { kind: "err", text: `${msg} ${humanizeMsg(e2)}` };
+      }
+    } else {
+      stageNote.value = { kind: "err", text: msg };
+    }
+  } finally {
+    lineBusy.value = false;
+    await nextTick();
+    if (diffScroll.value) {
+      diffScroll.value.scrollTop = top;
+      diffScroll.value.focus({ preventScroll: true });
+    }
+  }
+}
+
 const { searchOpen, q, cur, found, count, hitRow, segsFor, goTo, toggleSearch, closeSearch } =
   useDiffSearch({
     sections,
@@ -518,6 +619,22 @@ onUnmounted(() => {
             @toggle-fullscreen="fullscreen = !fullscreen"
             @close="emit('close')"
           >
+            <!-- 逐行暂存：点行选中，Shift 连选；只在可暂存的工作区 diff 上出现 -->
+            <Tooltip
+              v-if="isWorktreeDiff && hunkPreview?.stageable && !loading && !err"
+              :text="lineMode ? '退出逐行暂存' : '逐行暂存（点行选择）'"
+            >
+              <Button
+                variant="quiet"
+                size="icon"
+                class="h-6 w-6"
+                :aria-label="lineMode ? '退出逐行暂存' : '逐行暂存'"
+                :aria-pressed="lineMode"
+                @click="toggleLineMode"
+              >
+                <ListChecks class="size-3.5" :class="lineMode && 'text-primary'" />
+              </Button>
+            </Tooltip>
             <!-- 视图切换：只有一个文件时没有层级可省，按钮就不出现。
                  图标画的是「切过去会变成什么」，不是当前是什么 -->
             <Tooltip v-if="sections.length > 1" :text="flatView ? '切换到目录树' : '切换到平铺列表'">
@@ -666,14 +783,36 @@ onUnmounted(() => {
             ><span
               v-for="(l, li) in curLines"
               :key="li"
-              :class="l.cls"
+              :class="[
+                l.cls,
+                lineChecked(li) ? 'ring-1 ring-inset ring-primary/50' : '',
+                lineMode && selectableAt(li) ? 'cursor-pointer' : '',
+              ]"
               class="flex"
               :title="tipFor(l)"
-            ><span class="w-10 shrink-0 select-none pr-1.5 text-right tabular-nums opacity-45">{{ l.oldLine ?? "" }}</span><span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums opacity-45">{{ l.newLine ?? "" }}</span><span class="min-w-0 flex-1" :data-hit="hitRow === li ? '1' : undefined"><DiffLineText
+              @click="lineMode && toggleStageRow(li, $event.shiftKey)"
+            ><span v-if="lineMode" class="flex w-5 shrink-0 items-center justify-center select-none"><button
+              v-if="selectableAt(li)"
+              type="button"
+              role="checkbox"
+              :aria-checked="lineChecked(li)"
+              :aria-label="(l.text.startsWith('+') ? '选择新增行 ' : '选择删除行 ') + (l.newLine ?? l.oldLine ?? '')"
+              class="flex size-4 items-center justify-center rounded-xs border text-[10px] leading-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:outline-offset-1"
+              :class="lineChecked(li) ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-transparent hover:border-primary/60'"
+              @click.stop="toggleStageRow(li, $event.shiftKey)"
+            >✓</button><span v-else class="size-4" /></span><span class="w-10 shrink-0 select-none pr-1.5 text-right tabular-nums opacity-45">{{ l.oldLine ?? "" }}</span><span class="w-10 shrink-0 select-none pr-2 text-right tabular-nums opacity-45">{{ l.newLine ?? "" }}</span><span class="min-w-0 flex-1" :data-hit="hitRow === li ? '1' : undefined"><DiffLineText
               :segs="segsFor(li)"
               :current="cur"
               :text="l.text"
-            /></span><Button
+            /></span><template v-if="lineMode && hunkOrdinal(li) !== undefined"><button
+              type="button"
+              class="ml-2 shrink-0 rounded-xs border border-border px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary/60"
+              @click.stop="hunkSelectAll(li, true)"
+            >全选本块</button><button
+              type="button"
+              class="shrink-0 rounded-xs border border-border px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary/60"
+              @click.stop="hunkSelectAll(li, false)"
+            >清空</button></template><Button
               v-if="hunkOrdinal(li) !== undefined"
               variant="ghost"
               size="icon"
@@ -685,6 +824,42 @@ onUnmounted(() => {
             ><Spinner v-if="stageBusy === hunkOrdinal(li)" :size="12" /><Plus v-else class="size-3.5" /></Button></span></pre>
           </template>
         </div>
+      </div>
+
+      <!-- 逐行暂存操作条：只在模式内出现，选中变化不改变高度 -->
+      <div
+        v-if="lineMode"
+        class="flex h-9 shrink-0 items-center gap-2 border-t border-border px-3 text-xs"
+      >
+        <span class="text-muted-foreground">
+          已选 <span class="text-foreground tabular-nums">{{ lineSummary.total }}</span> 行
+        </span>
+        <span class="text-muted-foreground tabular-nums" aria-hidden="true">
+          +{{ lineSummary.adds }} / −{{ lineSummary.dels }}
+        </span>
+        <span class="flex-1" />
+        <Button
+          variant="ghost"
+          size="sm"
+          class="h-6 px-2 text-xs"
+          :disabled="lineBusy || !lineSummary.total"
+          @click="lineSel = emptyState()"
+        >
+          清空选择
+        </Button>
+        <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" :disabled="lineBusy" @click="toggleLineMode">
+          退出逐行
+        </Button>
+        <Button
+          size="sm"
+          class="h-6 gap-1 px-2 text-xs"
+          :disabled="lineBusy || stageBusy !== null || !lineSummary.total"
+          @click="stageSelectedLines"
+        >
+          <Spinner v-if="lineBusy" :size="12" />
+          <Plus v-else class="size-3" />
+          暂存所选行
+        </Button>
       </div>
 
       <!-- AI 解释面板 -->

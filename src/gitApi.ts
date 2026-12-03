@@ -47,6 +47,31 @@ export interface CommitDay {
 export const commitStats = (repo: string, since: string, author?: string) =>
   invoke<CommitDay[]>("git_commit_stats", { repo, since, author: author ?? null });
 
+// 独立 blame 视图：连续同提交的行合并为一段
+export interface BlameViewLine {
+  line: number; // 1-based
+  text: string;
+}
+
+export interface BlameBlock {
+  hash: string;
+  author: string;
+  time: number; // author-time（epoch 秒）
+  subject: string;
+  start: number;
+  end: number;
+  lines: BlameViewLine[];
+}
+
+export interface BlameView {
+  total_lines: number;
+  bytes: number;
+  too_large: boolean; // 需要确认后才加载
+  blocks: BlameBlock[];
+}
+
+
+
 import { invoke } from "@tauri-apps/api/core";
 
 export const status = (repo: string) => invoke<Status>("git_status", { repo });
@@ -106,6 +131,9 @@ export const readRepoFile = (repo: string, path: string, maxBytes?: number) =>
   });
 export const blame = (repo: string, rev: string | null, path: string) =>
   invoke<BlameLine[]>("git_blame", { repo, rev: rev ?? null, path });
+/** 独立 blame 视图：rev 为空 = 工作区；force=true 越过「大文件先确认」 */
+export const blameView = (repo: string, rev: string | null, path: string, force = false) =>
+  invoke<BlameView>("git_blame_view", { repo, rev: rev ?? null, path, force });
 export const fetchAll = (repo: string) => invoke<void>("git_fetch", { repo });
 export const show = (repo: string, hash: string) =>
   invoke<string>("git_show", { repo, hash });
@@ -130,6 +158,17 @@ export const stageHunks = (
   indices: number[],
   token: string,
 ) => invoke<void>("git_stage_hunks", { repo, path, indices, token });
+/** 逐行暂存：hunks 里是「块下标 + 块内行下标（含上下文行）」，token 来自预览 */
+export interface LineSelection {
+  hunk: number;
+  rows: number[];
+}
+export const stageLines = (
+  repo: string,
+  path: string,
+  hunks: LineSelection[],
+  token: string,
+) => invoke<void>("git_stage_lines", { repo, path, hunks, token });
 export const stage = (repo: string, paths: string[]) =>
   invoke<void>("git_stage", { repo, paths });
 export const unstage = (repo: string, paths: string[]) =>

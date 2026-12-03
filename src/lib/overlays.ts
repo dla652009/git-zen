@@ -34,6 +34,8 @@ export const overlayOrder = [
   "flowRun",
   "flowBatch",
   "settings",
+  // blame 可以叠在文件历史之上打开：Esc 先关它，再关历史
+  "blame",
   "fileHistory",
   "reflog",
   "worktree",

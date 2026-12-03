@@ -23,7 +23,7 @@
     "src/lib/errors.test.ts",
     "src/lib/fetchFreshness.test.ts",
     "src/lib/fileTree.test.ts",
-    "src/lib/fileDrag.test.ts",
+    "src/lib/lineStage.test.ts",    "src/lib/fileDrag.test.ts",
     "src/lib/accent.test.ts",
     "src/lib/remotes.test.ts",
     "src/lib/mrUrl.test.ts",
