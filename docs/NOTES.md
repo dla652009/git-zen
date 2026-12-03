@@ -2097,6 +2097,8 @@ OpenCode Go 的生成接口要求 `x-opencode-session` 与自有 `User-Agent`，
   HTTP、子域、相似域、额外路径/端口/查询串一律不认 —— 会话 ID 是标识，不能发给别的端点。
 - **会话 ID 只存内存。** 应用会话内稳定，重启换新，不落 localStorage；User-Agent 用运行时
   `getVersion()` 拼成 `git-zen/<版本>`，不伪装成 OpenCode。
+- **Go 请求禁止重定向。** 会话头只属于官方端点；用 tauri-plugin-http 的 `maxRedirections: 0`
+  防止 3xx 把请求带到别的 origin 后仍带着 `x-opencode-session`。普通提供方不设此限制。
 - **Tauri HTTP 插件会尊重显式 User-Agent。** 2.5.9 只在请求头没有 `User-Agent` 时补默认的
   `tauri-plugin-http/<版本>`（见插件 `commands.rs`），所以 `git-zen/...` 会原样发出。
 - **普通提供方保持原样。** OpenAI/DeepSeek/本地 Ollama 等仍只有 `Content-Type` / `Authorization`；

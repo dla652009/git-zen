@@ -1,7 +1,14 @@
 import { defineConfig } from "vite";
 import { fileURLToPath, URL } from "node:url";
+import { readFileSync } from "node:fs";
 import vue from "@vitejs/plugin-vue";
 import tailwindcss from "@tailwindcss/vite";
+
+// OpenCode Go 的 User-Agent 需要真实版本号。静态读 package.json 注入，
+// 避免运行时多一次 Tauri IPC（也避免关窗时在 await 期间仍把请求发出去）。
+const pkg = JSON.parse(
+  readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+);
 
 // 从模块 id 里取 npm 包名。pnpm 的真实路径长这样：
 //   <root>/node_modules/.pnpm/vue@3.5.13/node_modules/vue/dist/runtime-dom.esm-bundler.js
@@ -43,6 +50,7 @@ const isWindows = process.env.TAURI_ENV_PLATFORM === "windows";
 
 export default defineConfig({
   plugins: [vue(), tailwindcss()],
+  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
   clearScreen: false,
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },

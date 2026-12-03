@@ -1,7 +1,6 @@
 // M6 AI 能力统一入口：OpenAI 兼容 chat/completions，前端直调（tauri-plugin-http 放行跨域）。
 // 约定：所有 AI 功能只读消费 diff/log 文本、产文本，不写工作区；一律经 aiComplete() 调用。
-import { fetch } from "@tauri-apps/plugin-http";
-import { getVersion } from "@tauri-apps/api/app";
+import { fetch, type ClientOptions } from "@tauri-apps/plugin-http";
 import { readJsonObject } from "./lib/safeJson";
 import {
   buildChatRequest,
@@ -19,17 +18,6 @@ const inflight = new Set<AbortController>();
 // 取消序号：abortAi() 递增。跨过取消点之后才失败的杂项错误（例如响应体读到一半被掐断）
 // 同样算「用户取消」，否则关掉弹窗后还会冒出一个无意义的错误框。
 let abortSeq = 0;
-
-// 只有 OpenCode Go 需要真实客户端标识；版本从运行中的 app 取，缓存一次。
-// 取不到时退到 0.0.0，仍然保持「git-zen/版本」的形态，不伪装成 OpenCode。
-let userAgentPromise: Promise<string> | null = null;
-function aiUserAgent(baseUrl: string): Promise<string> {
-  if (!isOpenCodeGoBaseUrl(baseUrl)) return Promise.resolve("");
-  userAgentPromise ??= getVersion()
-    .then((v) => openCodeGoUserAgent(v))
-    .catch(() => openCodeGoUserAgent("0.0.0"));
-  return userAgentPromise;
-}
 
 /** 用户主动取消（关弹窗）——UI 见到它应当静默，不要弹错误 */
 export class AiAbortError extends Error {
@@ -79,7 +67,7 @@ function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
  */
 async function aiFetch(
   url: string,
-  init: RequestInit,
+  init: RequestInit & ClientOptions,
   netMsg: string,
 ): Promise<Response> {
   const ac = new AbortController();
@@ -178,7 +166,10 @@ export async function aiComplete(
 
 // 显式传参的版本：设置页验连用的是草稿值，不能读已保存的 settings
 async function chatComplete(o: ChatOptions): Promise<string> {
-  const userAgent = await aiUserAgent(o.baseUrl);
+  // 先快照取消序号：后续若再引入 await，关窗后也不能把请求发出去
+  const seq = abortSeq;
+  const isGo = isOpenCodeGoBaseUrl(o.baseUrl);
+  const userAgent = isGo ? openCodeGoUserAgent(__APP_VERSION__) : "";
   const req = buildChatRequest(
     o.baseUrl,
     o.apiKey,
@@ -188,13 +179,14 @@ async function chatComplete(o: ChatOptions): Promise<string> {
     userAgent,
   );
 
-  const seq = abortSeq;
   const res = await aiFetch(
     req.url,
     {
       method: "POST",
       headers: req.headers,
       body: req.body,
+      // Go 的会话头只属于官方端点：禁止跟随重定向，避免被带到别的 origin 后仍带着它
+      ...(isGo ? { maxRedirections: 0 } : {}),
     },
     "网络不通：无法连接 AI 服务",
   );
