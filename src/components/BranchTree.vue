@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { ChevronDown, FolderGit2 } from "@lucide/vue";
-import { Tooltip } from "@/components/ui";
+import { Badge, Tooltip } from "@/components/ui";
 import type { Branch } from "../gitApi";
 import type { BNode } from "../branchTree";
 
@@ -25,7 +25,7 @@ const GROUP_GUIDE = GROUP_INSET + 6;
 // 但行高必须取同一个绝对值：两种行高交替出现，扫读时节奏就是断的。
 // 为什么不用 leading-* 工具类：它与 text-xs 自带的 line-height 谁生效，取决于产物 CSS 里的先后顺序；
 // 而无单位的 1.25 又会各自乘自己的字号（13px×1.25 ≠ 16px×1.25），根本统一不了。
-const ROW_LEADING = "1.25rem";
+const ROW_LEADING = "1.4rem";
 const props = withDefaults(
   defineProps<{
     nodes: BNode[];
@@ -122,16 +122,18 @@ function toggle(path: string) {
       @dblclick="onBranchDblClick(n.branch!)"
       @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
     >
-      <span class="truncate">{{ n.branch!.name }}</span>
+      <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{{ n.branch!.name }}</span>
       <!-- 已在别的目录检出：点一下切不过去，先标出来 -->
       <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
-      <span class="ml-auto shrink-0 pl-1 text-2xs leading-none tabular-nums">
-        <!-- 当前分支有选中底色时，语义色 c-mod 在 light/latte/xp 上不足 4.5；
-             方向由 ↑/↓ 箭头表达，颜色让位给前景色。 -->
-        <span v-if="n.branch!.ahead" class="mr-0.5" :class="n.branch!.current ? 'text-foreground' : 'text-[var(--c-mod)]'">↑{{ n.branch!.ahead }}</span>
-        <span v-if="n.branch!.behind" :class="n.branch!.current ? 'text-foreground' : 'text-[var(--c-conf)]'">↓{{ n.branch!.behind }}</span>
+      <span v-if="n.branch!.ahead || n.branch!.behind" class="flex shrink-0 items-center gap-1">
+        <Badge v-if="n.branch!.ahead" variant="info" :title="`待推送 ${n.branch!.ahead} 个提交`">
+          <span aria-hidden="true">↑</span><span class="sr-only">待推送 </span>{{ n.branch!.ahead }}
+        </Badge>
+        <Badge v-if="n.branch!.behind" variant="warning" :title="`待拉取 ${n.branch!.behind} 个提交`">
+          <span aria-hidden="true">↓</span><span class="sr-only">待拉取 </span>{{ n.branch!.behind }}
+        </Badge>
       </span>
     </li>
   </template>
@@ -151,7 +153,7 @@ function toggle(path: string) {
           :style="{ left: x + 'px' }"
         />
         <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsed.has(n.path) && '-rotate-90'" />
-        <span class="truncate text-muted-foreground" :title="`${n.seg}（含 ${n.count} 个分支）`">{{ n.seg }}</span>
+        <span class="min-w-0 flex-1 text-muted-foreground [overflow-wrap:anywhere]" :title="`${n.seg}（含 ${n.count} 个分支）`">{{ n.seg }}</span>
         <!-- 数量与一级分组同一列右对齐：目录层级再深，数字也不会跟着名字左右漂 -->
         <span class="ml-auto shrink-0 pl-2 text-2xs text-muted-foreground tabular-nums">{{ n.count }}</span>
       </div>
@@ -196,15 +198,17 @@ function toggle(path: string) {
         class="pointer-events-none absolute inset-y-0 w-px bg-border-soft"
         :style="{ left: x + 'px' }"
       />
-      <span class="truncate">{{ n.seg }}</span>
+      <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{{ n.seg }}</span>
       <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
-      <span class="ml-auto shrink-0 pl-1 text-2xs leading-none tabular-nums">
-        <!-- 当前分支有选中底色时，语义色 c-mod 在 light/latte/xp 上不足 4.5；
-             方向由 ↑/↓ 箭头表达，颜色让位给前景色。 -->
-        <span v-if="n.branch!.ahead" class="mr-0.5" :class="n.branch!.current ? 'text-foreground' : 'text-[var(--c-mod)]'">↑{{ n.branch!.ahead }}</span>
-        <span v-if="n.branch!.behind" :class="n.branch!.current ? 'text-foreground' : 'text-[var(--c-conf)]'">↓{{ n.branch!.behind }}</span>
+      <span v-if="n.branch!.ahead || n.branch!.behind" class="flex shrink-0 items-center gap-1">
+        <Badge v-if="n.branch!.ahead" variant="info" :title="`待推送 ${n.branch!.ahead} 个提交`">
+          <span aria-hidden="true">↑</span><span class="sr-only">待推送 </span>{{ n.branch!.ahead }}
+        </Badge>
+        <Badge v-if="n.branch!.behind" variant="warning" :title="`待拉取 ${n.branch!.behind} 个提交`">
+          <span aria-hidden="true">↓</span><span class="sr-only">待拉取 </span>{{ n.branch!.behind }}
+        </Badge>
       </span>
     </li>
   </template>
