@@ -39,8 +39,10 @@ const props = withDefaults(
     /** 只给这个分支名的当前行打高亮锚点；不传 = 正常的当前分支行。
      *  置顶区与原树可能同时渲染同一个当前分支，高亮必须跟随用户实际点击的那一处。 */
     currentName?: string;
+    /** 最近一次成功 Fetch 的相对时间文案（含空态「尚未获取」），进同步提示的 title */
+    freshness?: string;
   }>(),
-  { depth: 0, flat: false, ordered: false },
+  { depth: 0, flat: false, ordered: false, freshness: "" },
 );
 
 /** 这一行是否是高亮层要量的当前行（重复渲染时由 currentName 指定归属） */
@@ -134,7 +136,11 @@ function toggle(path: string) {
       <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
-      <BranchSyncBadge :ahead="n.branch!.ahead" :behind="n.branch!.behind" />
+      <BranchSyncBadge
+        :ahead="n.branch!.ahead"
+        :behind="n.branch!.behind"
+        :freshness="props.freshness"
+      />
     </li>
   </template>
   <template v-else v-for="n in nodes" :key="n.path">
@@ -166,6 +172,7 @@ function toggle(path: string) {
               :depth="depth + 1"
               :owned-elsewhere="props.ownedElsewhere"
               :current-name="props.currentName"
+              :freshness="props.freshness"
               @switch="emit('switch', $event)"
               @menu="(b, x, y) => emit('menu', b, x, y)"
             />
@@ -193,7 +200,11 @@ function toggle(path: string) {
       <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
-      <BranchSyncBadge :ahead="n.branch!.ahead" :behind="n.branch!.behind" />
+      <BranchSyncBadge
+        :ahead="n.branch!.ahead"
+        :behind="n.branch!.behind"
+        :freshness="props.freshness"
+      />
     </li>
   </template>
 </template>

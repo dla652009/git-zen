@@ -66,6 +66,8 @@ export function useWorkflowRun(opts: {
   refresh: () => Promise<void>;
   /** 批次跑完后回调（App 用来重取「所有仓库」总览行；单仓库入口不需要） */
   onBatchDone?: () => void | Promise<void>;
+  /** 工作流内成功 Fetch 后回调（同步远程状态新鲜度；App 注入会话层的记录函数） */
+  onFetchSuccess?: (repo: string) => void;
   /**
    * 打开新建 MR 页。构造 URL、判断主机是否认识都在 App 侧（`buildMrUrl` + origin 都在那儿），
    * 这里只传「哪个仓库、哪两个分支、标题是什么」，返回值决定这一步算成功还是失败。
@@ -350,6 +352,7 @@ export function useWorkflowRun(opts: {
         // 先 fetch：这个节点的语义是「拿到远程那份」，用旧的 origin/* 引用就失去意义了。
         // fetch 失败 = 网络问题，要单独报出来，别让用户以为分支有问题
         await api.fetchAll(path);
+        opts.onFetchSuccess?.(path);
         const note = await api.checkoutRemote(path, name);
         // 后端返回人话（已快进 / 有 N 个未推送提交 / 与远程一致）。
         // 这是**成功**带备注，不是跳过 —— 标成 skip 会让整条流程看起来什么都没做

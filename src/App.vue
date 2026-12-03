@@ -1614,6 +1614,10 @@ const {
   loadingMore,
   loadMorePage,
   fetchOnce,
+  fetchFreshness,
+  fetchFreshnessText,
+  fetchingRemote,
+  markFetchSuccess,
   activate,
 } = useRepoSession({
   repo,
@@ -1665,6 +1669,7 @@ const {
   busy,
   runningAction,
   refresh,
+  onFetchSuccess: markFetchSuccess,
   onBatchDone: loadRepoRows,
   // 工作流里删掉本地分支后同步清理置顶。当前仓库直接用已知身份；
   // 批量流程里是别的仓库（或执行期间已切走），现查一次工作树列表再解析。
@@ -3022,6 +3027,24 @@ onUnmounted(() => {
       >
         <div class="flex items-center gap-1 px-3 pt-3.5 pb-2 text-xs font-semibold tracking-wide text-muted-foreground">
           <span>分支</span>
+          <!-- 远程 Fetch 失败的就地重试：只在失败时出现，不常驻错误条、不新开弹窗。
+               放在标题右侧（不是列表上方），成功即消失，不挤动下方分支行。 -->
+          <button
+            v-if="fetchFreshness.failed"
+            type="button"
+            class="ml-1 flex min-w-0 cursor-pointer items-center gap-1 rounded-xs px-0.5 text-2xs font-normal tracking-normal text-muted-foreground transition-colors duration-fast hover:bg-hover hover:text-foreground disabled:cursor-default disabled:opacity-70"
+            :disabled="fetchingRemote"
+            :title="fetchingRemote ? '正在重新获取远程状态' : '上次获取远程状态失败，点击重试'"
+            :aria-label="fetchingRemote ? '正在重新获取远程状态' : '上次获取远程状态失败，点击重试'"
+            @click="fetchOnce()"
+          >
+            <RefreshCw
+              class="size-3 shrink-0"
+              :class="fetchingRemote && 'animate-spin'"
+              aria-hidden="true"
+            />
+            <span class="truncate">{{ fetchingRemote ? "获取中…" : "获取失败，重试" }}</span>
+          </button>
           <!-- 视图切换：目录树（按 / 分层）/ 平铺（一行一个完整分支名）。
                偏好存设置里跨重启保留；与变更列表的 tree/flat 相互独立。 -->
           <Tooltip :text="settings.branchView === 'flat' ? '切换到目录树' : '切换到平铺列表'">
@@ -3086,6 +3109,7 @@ onUnmounted(() => {
                     ordered
                     :current-name="pinMarkerName"
                     :owned-elsewhere="branchOwnedElsewhere"
+                    :freshness="fetchFreshnessText"
                     @switch="(b) => switchBranch(b, true, true)"
                     @menu="(b, x, y) => (branchMenu = { x, y, b })"
                   />
@@ -3120,6 +3144,7 @@ onUnmounted(() => {
                   :nodes="localNodes"
                   :flat="settings.branchView === 'flat'"
                   :owned-elsewhere="branchOwnedElsewhere"
+                  :freshness="fetchFreshnessText"
                   @switch="(b) => switchBranch(b, true)"
                   @menu="(b, x, y) => (branchMenu = { x, y, b })"
                 />
@@ -3149,6 +3174,7 @@ onUnmounted(() => {
                     v-model="collapsedGroups"
                     :nodes="remoteNodeMap.get(prefix) ?? []"
                     :flat="settings.branchView === 'flat'"
+                    :freshness="fetchFreshnessText"
                     @switch="(b) => switchBranch(b, true)"
                     @menu="(b, x, y) => (branchMenu = { x, y, b })"
                   />

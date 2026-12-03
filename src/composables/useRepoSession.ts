@@ -2,11 +2,18 @@
 // 从 App.vue 抽出来的第五批：注入当前仓库与历史/视图相关的 ref、缓存函数与报错回调，
 // git 调用、localStorage 读取都是无状态模块，直接 import。
 
-import { nextTick, ref } from "vue";
+import { computed, nextTick, onScopeDispose, reactive, ref } from "vue";
 import type { Ref } from "vue";
 import * as api from "../gitApi";
 import type { Branch, LogEntry, Status, TagEntry, WorktreeEntry } from "../gitApi";
 import { readJsonObject } from "../lib/safeJson";
+import {
+  createFetchFreshnessStore,
+  fetchFreshnessLabel,
+  readFetchFreshness,
+  recordFetchFailure,
+  recordFetchSuccess,
+} from "../lib/fetchFreshness";
 
 import type { RepoCache } from "./useRepoCache";
 
@@ -53,6 +60,20 @@ export function useRepoSession(opts: {
     showError,
   } = opts;
 
+  // 每个仓库最近一次成功 Fetch 的时间（只存内存，按归一化路径隔离仓库与 worktree）。
+  // reactive Map：入队/更新后，分支同步提示里的相对时间会跟着刷新。
+  const fetchStore = reactive(createFetchFreshnessStore());
+  const fetchFreshness = computed(() => readFetchFreshness(fetchStore, repo.value));
+  // 相对时间只靠本地时钟推进，不触发任何网络请求；30 秒足够让「刚刚」变成「1 分钟前」。
+  const freshnessNow = ref(Date.now());
+  const freshnessTimer = setInterval(() => {
+    freshnessNow.value = Date.now();
+  }, 30_000);
+  onScopeDispose(() => clearInterval(freshnessTimer));
+  const fetchFreshnessText = computed(() =>
+    fetchFreshnessLabel(fetchFreshness.value, freshnessNow.value),
+  );
+
   // 刷新按钮动画 + 整页刷新遮罩
   const refreshing = ref(false);
   async function doRefresh() {
@@ -63,6 +84,23 @@ export function useRepoSession(opts: {
     } finally {
       refreshing.value = false;
     }
+  }
+
+  /** 执行一次 Fetch 并记录结果。失败不打扰界面，但保留失败标记供就地重试。 */
+  async function fetchRemote(path: string): Promise<boolean> {
+    try {
+      await api.fetchAll(path);
+      recordFetchSuccess(fetchStore, path);
+      return true;
+    } catch {
+      recordFetchFailure(fetchStore, path);
+      return false;
+    }
+  }
+
+  /** 其他入口（如工作流的 checkoutRemote）成功 Fetch 后同步新鲜度，避免界面低估远程状态。 */
+  function markFetchSuccess(path: string) {
+    recordFetchSuccess(fetchStore, path);
   }
 
   // 统一的历史拉取入口：带上 视图范围（--all）、文件历史（--follow -- path）与文件路径过滤。
@@ -93,7 +131,7 @@ export function useRepoSession(opts: {
     if (!path) return;
     const seq = ++refreshSeq;
     if (opts.fetch) {
-      await api.fetchAll(path).catch(() => {});
+      await fetchRemote(path);
       if (repo.value !== path || seq !== refreshSeq) return;
     }
     remoteLink.value = readJsonObject<Record<string, string>>("gz.remoteLinks", {})[path] ?? "";
@@ -146,27 +184,37 @@ export function useRepoSession(opts: {
 
   // 打开/切回仓库时后台 fetch 一次，成功后把 status 一并重拉——
   // 否则 refs 已更新而头部 ahead/behind 徽标还停在 fetch 前的旧值（分支树与徽标不一致）。
-  // 静默失败（离线时保留本地视图）；切换期间的过期结果按 path 守卫丢弃
-  function fetchOnce() {
+  // 静默失败（离线时保留本地视图），失败标记留给侧栏的就地重试入口；切换期间的过期结果按 path 守卫丢弃。
+  const fetchingRemote = ref(false);
+  let fetchSeq = 0;
+  async function fetchOnce() {
     const path = repo.value;
     if (!path) return;
-    api.fetchAll(path)
-      .then(async () => {
-        if (repo.value !== path || busy.value) return;
-        const [s, b] = await Promise.all([api.status(path), api.branches(path)]);
-        if (repo.value !== path) return;
-        status.value = s;
-        branchList.value = b;
-        // 缓存快照同步更新，避免切回时又恢复 fetch 前的旧 status
-        const c = cachePeek(path);
-        if (c) cachePut(path, { ...c, status: s, branchList: b });
-      })
-      .catch(() => {});
+    const seq = ++fetchSeq;
+    fetchingRemote.value = true;
+    // 远程地址与 fetch 并行，fetch 失败也照常更新
     api.remoteUrl(path)
       .then((u) => {
         if (repo.value === path) remoteRaw.value = u;
       })
       .catch(() => {});
+    try {
+      const ok = await fetchRemote(path);
+      if (!ok) return;
+      if (repo.value !== path || busy.value) return;
+      const [s, b] = await Promise.all([api.status(path), api.branches(path)]);
+      if (repo.value !== path) return;
+      status.value = s;
+      branchList.value = b;
+      // 缓存快照同步更新，避免切回时又恢复 fetch 前的旧 status
+      const c = cachePeek(path);
+      if (c) cachePut(path, { ...c, status: s, branchList: b });
+    } catch {
+      // fetch 成功但本地重拉失败：保留现有视图，下一次刷新再补
+    } finally {
+      // 切到别的仓库后，旧请求不能关掉新仓库的「获取中」状态
+      if (seq === fetchSeq) fetchingRemote.value = false;
+    }
   }
 
   // 切换仓库：两段式刷新——先拉轻量数据（status/branches）让侧栏/状态栏立即就位，
@@ -259,6 +307,10 @@ export function useRepoSession(opts: {
     loadingMore,
     loadMorePage,
     fetchOnce,
+    fetchFreshness,
+    fetchFreshnessText,
+    fetchingRemote,
+    markFetchSuccess,
     activate,
   };
 }

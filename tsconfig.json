@@ -20,6 +20,7 @@
     "src/lib/conflict.test.ts",
     "src/lib/diffSearch.test.ts",
     "src/lib/errors.test.ts",
+    "src/lib/fetchFreshness.test.ts",
     "src/lib/fileTree.test.ts",
     "src/lib/mrUrl.test.ts",
     "src/lib/repoGroups.test.ts",
