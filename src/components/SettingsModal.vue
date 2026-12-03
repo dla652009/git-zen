@@ -27,6 +27,21 @@ import { aiVerify, isAbortError } from "../ai";
 import { readJsonObject } from "../lib/safeJson";
 import { humanizeMsg } from "../lib/errors";
 import {
+  ACCENT_FALLBACK,
+  ACCENT_PRESETS,
+  pickPrimaryForeground,
+} from "../lib/accent";
+import {
+  remoteNameError,
+  renameDefaultRemotePref,
+  resolveDefaultRemote,
+  setDefaultRemotePref,
+} from "../lib/remotes";
+import {
+  readDefaultRemotePrefs,
+  writeDefaultRemotePrefs,
+} from "../remoteOps";
+import {
   activePresetOf,
   hasErrors,
   readIdentityStore,
@@ -80,13 +95,14 @@ const draft = reactive<Settings>({ ...settings });
 // 点错一次就改不回来）。取消或关闭一律还原成已保存的值。
 // 只监听这四个字段：其它设置项（AI Key、工作流等）改动跟界面观感无关。
 watch(
-  () => [draft.themeMode, draft.themeScheme, draft.fontFamily, draft.fontSize],
+  () => [draft.themeMode, draft.themeScheme, draft.fontFamily, draft.fontSize, draft.accentColor],
   () => {
     previewAppearance({
       themeMode: draft.themeMode,
       themeScheme: draft.themeScheme,
       fontFamily: draft.fontFamily,
       fontSize: draft.fontSize,
+      accentColor: draft.accentColor,
     });
   },
 );
@@ -194,6 +210,161 @@ const originHasCredentials = computed(() =>
   /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+@/i.test(originInput.value.trim()),
 );
 
+// ---- 多远程：列表 / 默认远程 / 重命名 / 删除 ----
+// 这些动作直接写 git 配置（重命名/删除）或本机偏好（默认远程），
+// 不藏在「保存」里 —— 它们与外观草稿无关，取消设置也不该把用户确认过的远程操作撤掉。
+const remotes = ref<api.RemoteEntry[]>([]);
+const remotesLoading = ref(false);
+const remotesErr = ref("");
+const defaultRemote = ref("");
+const remoteBusy = ref(false);
+const remoteMsg = ref("");
+const remoteErr = ref("");
+const renaming = ref<{ name: string; value: string; err: string } | null>(null);
+const deleting = ref<string | null>(null);
+
+function syncDefaultRemote() {
+  const saved = readDefaultRemotePrefs()[props.repo] ?? "";
+  defaultRemote.value = resolveDefaultRemote(
+    remotes.value.map((r) => r.name),
+    saved,
+  );
+}
+
+async function loadRemotes() {
+  if (!props.repo) return;
+  const target = props.repo;
+  remotesLoading.value = true;
+  remotesErr.value = "";
+  try {
+    const list = await api.remoteList(target);
+    if (target !== props.repo) return; // 读取期间切了仓库：旧结果不能盖到新仓库上
+    remotes.value = list;
+    syncDefaultRemote();
+  } catch (e) {
+    if (target !== props.repo) return;
+    remotes.value = [];
+    remotesErr.value = humanizeMsg(e);
+  } finally {
+    if (target === props.repo) remotesLoading.value = false;
+  }
+}
+
+// 设置弹窗开着时切仓库：远程列表必须跟着换，否则会拿上一个仓库的名字去操作新仓库
+watch(
+  () => props.repo,
+  (r) => {
+    renaming.value = null;
+    deleting.value = null;
+    remoteMsg.value = "";
+    remoteErr.value = "";
+    if (r) void loadRemotes();
+    else remotes.value = [];
+  },
+);
+
+function setDefaultRemote(name: string) {
+  if (!props.repo || remoteBusy.value) return;
+  const next = setDefaultRemotePref(readDefaultRemotePrefs(), props.repo, name);
+  writeDefaultRemotePrefs(next);
+  defaultRemote.value = name;
+  remoteErr.value = "";
+  remoteMsg.value = `默认远程已设为「${name}」。只影响本应用发起、且当前分支没有上游的操作。`;
+}
+
+/** 重命名/删除远程后，origin 地址与远程列表都可能变了；不覆盖用户正在编辑的草稿 */
+async function refreshOriginAfterRemoteChange(target: string) {
+  if (target !== props.repo) return; // 已经切走：旧仓库的地址不该写进新仓库的界面
+  const before = originUrl.value;
+  try {
+    const url = await api.remoteUrl(target);
+    if (target !== props.repo) return;
+    originUrl.value = url;
+    if (originInput.value.trim() === before.trim()) originInput.value = url;
+  } catch {
+    if (target !== props.repo) return;
+    originUrl.value = "";
+    if (originInput.value.trim() === before.trim()) originInput.value = "";
+  }
+}
+
+function startRename(r: api.RemoteEntry) {
+  remoteMsg.value = "";
+  remoteErr.value = "";
+  renaming.value = { name: r.name, value: r.name, err: "" };
+  nextTick(() => document.getElementById("remote-rename-input")?.focus());
+}
+
+async function confirmRename() {
+  const st = renaming.value;
+  const target = props.repo;
+  if (!st || !target || remoteBusy.value) return;
+  const newName = st.value.trim();
+  const err = remoteNameError(newName);
+  if (err) {
+    st.err = err;
+    return;
+  }
+  if (newName === st.name) {
+    renaming.value = null;
+    return;
+  }
+  if (remotes.value.some((r) => r.name === newName)) {
+    st.err = `已存在远程「${newName}」`;
+    return;
+  }
+  remoteBusy.value = true;
+  st.err = "";
+  try {
+    await api.remoteRename(target, st.name, newName);
+    writeDefaultRemotePrefs(
+      renameDefaultRemotePref(readDefaultRemotePrefs(), target, st.name, newName),
+    );
+    if (target !== props.repo) return;
+    renaming.value = null;
+    remoteErr.value = "";
+    remoteMsg.value = `远程「${st.name}」已重命名为「${newName}」；指向它的上游已一并更新。`;
+    await refreshOriginAfterRemoteChange(target);
+    await loadRemotes();
+  } catch (e) {
+    if (target === props.repo) st.err = humanizeMsg(e);
+  } finally {
+    remoteBusy.value = false;
+  }
+}
+
+function startDelete(name: string) {
+  remoteMsg.value = "";
+  remoteErr.value = "";
+  deleting.value = name;
+  nextTick(() => document.getElementById("remote-delete-cancel")?.focus());
+}
+
+async function confirmDelete() {
+  const name = deleting.value;
+  const target = props.repo;
+  if (!name || !target || remoteBusy.value) return;
+  remoteBusy.value = true;
+  try {
+    await api.remoteDelete(target, name);
+    const prefs = readDefaultRemotePrefs();
+    if (prefs[target] === name) {
+      delete prefs[target];
+      writeDefaultRemotePrefs(prefs);
+    }
+    if (target !== props.repo) return;
+    deleting.value = null;
+    remoteErr.value = "";
+    remoteMsg.value = `已删除远程「${name}」及其远程跟踪引用。`;
+    await refreshOriginAfterRemoteChange(target);
+    await loadRemotes();
+  } catch (e) {
+    if (target === props.repo) remoteErr.value = humanizeMsg(e);
+  } finally {
+    remoteBusy.value = false;
+  }
+}
+
 // 用户信息是仓库级 git config，不属于应用设置，单独存取
 const userName = ref("");
 const userEmail = ref("");
@@ -245,6 +416,8 @@ onMounted(async () => {
     userEmail.value = "";
     console.warn("[git-zen] 读取提交者信息失败:", e);
   }
+  // 远程列表与 origin 地址互不依赖：origin 读失败时列表仍可能有别的远程
+  await loadRemotes();
 });
 
 /** 保存 origin 地址。返回 true 表示可以继续关闭设置；false 时留在弹窗并就地显示原因。 */
@@ -1002,7 +1175,65 @@ const NAV = [
               </p>
             </section>
 
-            <section>
+            <section class="mt-5">
+              <div class="mb-2 flex items-baseline gap-2">
+                <h3 class="text-xs tracking-wide text-muted-foreground">强调色</h3>
+                <span class="text-2xs text-muted-foreground">深浅主题下自动微调明度，保证可读</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  v-for="p in ACCENT_PRESETS"
+                  :key="p.id"
+                  type="button"
+                  class="grid size-7 cursor-pointer place-items-center rounded-full ring-1 ring-black/15 ring-inset transition-transform duration-fast hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary/60"
+                  :style="{ background: p.hex }"
+                  :aria-label="`强调色：${p.label}`"
+                  :aria-pressed="draft.accentColor === p.hex"
+                  :title="p.label"
+                  @click="draft.accentColor = p.hex"
+                >
+                  <Check
+                    v-if="draft.accentColor === p.hex"
+                    class="size-3.5"
+                    :style="{ color: pickPrimaryForeground(p.hex) }"
+                    aria-hidden="true"
+                  />
+                </button>
+                <label
+                  class="relative flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border px-2 text-xs transition-colors duration-fast hover:bg-hover focus-within:ring-2 focus-within:ring-focus-ring"
+                  title="用取色器选择任意颜色"
+                >
+                  <span
+                    class="size-4 rounded-full ring-1 ring-black/15 ring-inset"
+                    :style="{ background: draft.accentColor || ACCENT_FALLBACK }"
+                    aria-hidden="true"
+                  />
+                  <span>自定义</span>
+                  <input
+                    type="color"
+                    class="absolute inset-0 cursor-pointer opacity-0"
+                    :value="draft.accentColor || ACCENT_FALLBACK"
+                    aria-label="自定义强调色"
+                    @input="draft.accentColor = ($event.target as HTMLInputElement).value"
+                  />
+                </label>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="h-7 text-xs"
+                  :disabled="!draft.accentColor"
+                  title="恢复当前主题自带的紫罗兰"
+                  @click="draft.accentColor = ''"
+                >
+                  恢复默认
+                </Button>
+              </div>
+              <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
+                只改强调色，不动画布、卡片与语义色；选中后立即预览，保存后生效。清空即恢复默认。
+              </p>
+            </section>
+
+            <section class="mt-5">
               <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">字体</h3>
               <div class="space-y-3">
                 <div class="settings-field-row flex items-center gap-3">
@@ -1462,6 +1693,154 @@ const NAV = [
           <!-- 远程 -->
           <template v-else-if="tab === 'remote'">
             <section>
+              <div class="mb-2 flex items-center gap-2">
+                <h3 class="text-xs tracking-wide text-muted-foreground">远程</h3>
+                <span v-if="remotes.length" class="text-2xs text-muted-foreground">
+                  {{ remotes.length }} 个
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  class="ml-auto h-6 w-6 text-muted-foreground"
+                  :disabled="remotesLoading || remoteBusy"
+                  aria-label="刷新远程列表"
+                  title="刷新远程列表"
+                  @click="loadRemotes"
+                >
+                  <RefreshCw class="size-3.5" :class="remotesLoading && 'animate-spin'" />
+                </Button>
+              </div>
+              <p class="mb-2 text-xs leading-relaxed text-muted-foreground">
+                点圆圈把某个远程设为「默认远程」。默认远程只影响本应用发起、且当前分支还没有上游的
+                push / pull；已有上游不会被改写。
+              </p>
+              <p v-if="remotesLoading" class="py-3 text-xs text-muted-foreground">读取中…</p>
+              <p v-else-if="remotesErr" class="py-3 text-xs text-destructive" role="alert">
+                {{ remotesErr }}
+              </p>
+              <p v-else-if="!remotes.length" class="py-3 text-xs text-muted-foreground">
+                还没有远程。可在下方「origin 地址」新建一个。
+              </p>
+              <ul v-else class="divide-y divide-border rounded-md border border-border">
+                <li v-for="r in remotes" :key="r.name" class="px-2.5 py-2">
+                  <div class="flex items-center gap-2">
+                    <button
+                      type="button"
+                      class="flex min-w-0 shrink-0 items-center gap-1.5 rounded-xs px-1 py-0.5 text-left hover:bg-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary/60"
+                      role="button"
+                      :aria-pressed="defaultRemote === r.name"
+                      :disabled="remoteBusy"
+                      :title="defaultRemote === r.name ? '当前默认远程' : `把「${r.name}」设为默认远程`"
+                      @click="setDefaultRemote(r.name)"
+                    >
+                      <span
+                        class="grid size-3.5 shrink-0 place-items-center rounded-full border"
+                        :class="defaultRemote === r.name ? 'border-primary' : 'border-border'"
+                        aria-hidden="true"
+                      >
+                        <span
+                          v-if="defaultRemote === r.name"
+                          class="size-2 rounded-full bg-primary"
+                        />
+                      </span>
+                      <span class="truncate font-mono text-xs">{{ r.name }}</span>
+                    </button>
+                    <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground" :title="r.url">
+                      {{ r.url }}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      class="size-6 shrink-0 text-muted-foreground"
+                      :disabled="remoteBusy"
+                      :aria-label="`重命名远程 ${r.name}`"
+                      title="重命名远程（上游与远程跟踪引用会一起更新）"
+                      @click="startRename(r)"
+                    >
+                      <Pencil class="size-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      class="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+                      :disabled="remoteBusy"
+                      :aria-label="`删除远程 ${r.name}`"
+                      title="删除远程（本地分支与提交保留）"
+                      @click="startDelete(r.name)"
+                    >
+                      <Trash2 class="size-3.5" />
+                    </Button>
+                  </div>
+
+                  <div v-if="renaming?.name === r.name" class="mt-2 flex items-start gap-2">
+                    <div class="min-w-0 flex-1">
+                      <Input
+                        id="remote-rename-input"
+                        v-model="renaming.value"
+                        class="h-7 font-mono text-xs"
+                        spellcheck="false"
+                        :aria-invalid="!!renaming.err"
+                        @keydown.enter.prevent="confirmRename"
+                        @keydown.esc.prevent.stop="renaming = null"
+                      />
+                      <p v-if="renaming.err" class="mt-1 text-xs text-destructive" role="alert">
+                        {{ renaming.err }}
+                      </p>
+                    </div>
+                    <Button size="sm" class="h-7 text-xs" :disabled="remoteBusy" @click="confirmRename">
+                      重命名
+                    </Button>
+                    <Button variant="ghost" size="sm" class="h-7 text-xs" @click="renaming = null">
+                      取消
+                    </Button>
+                  </div>
+
+                  <div
+                    v-if="deleting === r.name"
+                    class="mt-2 rounded-md border border-destructive/40 bg-destructive/5 p-2"
+                  >
+                    <p class="text-xs leading-relaxed text-destructive">
+                      删除远程「{{ r.name }}」？它的远程跟踪分支和指向它的上游配置会一并清除；
+                      本地分支与提交不受影响。
+                    </p>
+                    <div class="mt-1.5 flex justify-end gap-1.5">
+                      <Button
+                        id="remote-delete-cancel"
+                        variant="ghost"
+                        size="sm"
+                        class="h-6 text-xs"
+                        @click="deleting = null"
+                      >
+                        取消
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        class="h-6 text-xs"
+                        :disabled="remoteBusy"
+                        @click="confirmDelete"
+                      >
+                        删除远程
+                      </Button>
+                    </div>
+                  </div>
+                </li>
+              </ul>
+              <p
+                v-if="!defaultRemote && remotes.length"
+                class="mt-1.5 text-xs leading-relaxed text-muted-foreground"
+              >
+                当前没有 origin，也没有显式默认远程：没有上游的首次推送 / 拉取会失败，请点选一个远程。
+              </p>
+              <p v-if="remoteMsg" class="mt-1.5 text-xs text-muted-foreground" role="status">
+                {{ remoteMsg }}
+              </p>
+              <p v-if="remoteErr" class="mt-1.5 text-xs text-destructive" role="alert">
+                {{ remoteErr }}
+              </p>
+            </section>
+
+            <section class="mt-5">
               <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">Git 远程地址（origin）</h3>
               <div class="flex gap-2">
                 <Input

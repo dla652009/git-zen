@@ -32,6 +32,11 @@ import {
   Pin,
 } from "@lucide/vue";
 import * as api from "./gitApi";
+import {
+  defaultRemoteName,
+  pullWithDefaultRemote,
+  pushWithDefaultRemote,
+} from "./remoteOps";
 import { AI_PROMPTS, abortAi, aiComplete, aiUnavailableReason, clipForAI, isAbortError } from "./ai";
 import type { Status, LogEntry, Branch, TagEntry, ReflogEntry } from "./gitApi";
 import { parseBranchPrefixes, restoreSettings, settings } from "./settings";
@@ -544,7 +549,7 @@ async function run(
 // 头部 Pull/Push：成功给轻量 toast（失败仍走确认框）
 function doPull() {
   run(async () => {
-    await api.pull(repo.value);
+    await pullWithDefaultRemote(repo.value);
     toast("已拉取");
   }, "pull");
 }
@@ -589,7 +594,7 @@ async function doPush() {
   };
   const pushNow = () =>
     run(async () => {
-      await api.push(path, branch);
+      await pushWithDefaultRemote(path, branch);
       toast("已推送");
     }, "push", onPushError);
 
@@ -597,6 +602,11 @@ async function doPush() {
     pushNow();
     return;
   }
+
+  // 没有上游时要先知道会推到哪个远程：预览文案与后端兜底用的是同一个解析结果。
+  // 有上游的时刻意不解析 —— 那时默认远程不参与，显示了反而误导。
+  const fallbackRemote = upstream ? "" : await defaultRemoteName(path);
+  if (repo.value !== path) return;
 
   // 预览失败（无上游、range 不合法等）一律不挡推送本身
   let details: { hash: string; text: string }[] = [];
@@ -624,14 +634,14 @@ async function doPush() {
     action: "push",
     body: upstream
       ? `${branch} → ${upstream}`
-      : originAtPush
-        ? `${branch} 还没有上游分支。推送会在 origin 上新建 origin/${branch} 并建立跟踪。`
-        : `${branch} 还没有上游分支。应用会先尝试在 origin 上建立跟踪；若你只配置了其他远程，取消后先在终端执行 git push -u <远程> <分支>。`,
+      : fallbackRemote
+        ? `${branch} 还没有上游分支。推送会在「${fallbackRemote}」上新建 ${fallbackRemote}/${branch} 并建立跟踪。`
+        : `${branch} 还没有上游分支，仓库里也没有可用的远程。请先在 设置 › 远程 添加或设置默认远程。`,
     details,
     stats,
     note: "可在 设置 › 个性化 关闭推送前预览。",
     onError: onPushError,
-    ok: () => api.push(path, branch).then(() => toast("已推送")),
+    ok: () => pushWithDefaultRemote(path, branch).then(() => toast("已推送")),
   });
 }
 
@@ -2532,7 +2542,7 @@ async function pullAllRepos() {
   try {
     for (const t of targets) {
       try {
-        await api.pull(t.path);
+        await pullWithDefaultRemote(t.path);
         ok += 1;
       } catch {
         // 单个失败不打断整批：失败的那个留在列表里仍然是「落后」，用户能看出来
@@ -2594,7 +2604,9 @@ function askForcePush() {
       `将用本地 ${status.value?.branch ?? "当前分支"} 覆盖远程 ${upstream}，改写远程提交历史。` +
       "若期间他人推送过新提交，本次推送会失败而不会覆盖他们的工作。",
     ok: async () => {
-      await api.pushForce(repo.value, status.value?.branch ?? "");
+      // branch 留空 = 推当前分支的上游；不能传分支名，否则后端会显式落到 origin，
+      // 上游在别的远程（例如 upstream）时就推错了地方。
+      await api.pushForce(repo.value, "");
     },
   });
 }

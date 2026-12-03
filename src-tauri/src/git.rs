@@ -1128,6 +1128,139 @@ pub async fn git_commit_stats(
     .await
 }
 
+/// 仓库里的一个远程（`git remote -v` 的 fetch 地址；只有 pushurl 时退回 push 地址）
+#[derive(Serialize)]
+pub struct RemoteEntry {
+    pub name: String,
+    pub url: String,
+}
+
+/// 远程名校验：与 `git remote add` 实测规则一致（不能有空白/控制字符/`~^:?*[\`、
+/// 不能以 - 或 / 开头、不能以 / 或 . 结尾、不能有 `..`/`@{`/连续斜杠，
+/// 路径分段不能为空、不能以 . 开头或 .lock 结尾）。前端 `lib/remotes.ts` 有一份同样的规则。
+fn check_remote_name(name: &str) -> Result<(), String> {
+    check_positional("远程名", name)?;
+    if name.starts_with('/') {
+        return Err("远程名不能以 / 开头".into());
+    }
+    if name.ends_with('/') {
+        return Err("远程名不能以 / 结尾".into());
+    }
+    if name.ends_with('.') {
+        return Err("远程名不能以 . 结尾".into());
+    }
+    if name.contains("//") {
+        return Err("远程名不能包含连续斜杠".into());
+    }
+    if name.contains("@{") {
+        return Err("远程名不能包含 @{".into());
+    }
+    if name
+        .chars()
+        .any(|c| c.is_whitespace() || "~^:?*[\\".contains(c))
+    {
+        return Err("远程名不能包含空白或 ~ ^ : ? * [ \\ 等字符".into());
+    }
+    for seg in name.split('/') {
+        if seg.is_empty() {
+            return Err("远程名的路径分段不能为空".into());
+        }
+        if seg.starts_with('.') {
+            return Err("远程名的路径分段不能以 . 开头".into());
+        }
+        if seg.ends_with(".lock") {
+            return Err("远程名的路径分段不能以 .lock 结尾".into());
+        }
+    }
+    Ok(())
+}
+
+/// 解析 `git remote -v`。同一远程有 fetch/push 两行，优先 fetch 地址；
+/// URL 与标记之间固定是空格，名字与 URL 之间是 tab（URL 里可能有空格，不能按空白切）。
+fn parse_remote_verbose(out: &str) -> Vec<RemoteEntry> {
+    let mut entries: Vec<(String, String, bool)> = Vec::new(); // (name, url, has_fetch)
+    for line in out.lines() {
+        let Some((name, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        let (url, is_fetch) = if let Some(u) = rest.strip_suffix(" (fetch)") {
+            (u, true)
+        } else if let Some(u) = rest.strip_suffix(" (push)") {
+            (u, false)
+        } else {
+            continue;
+        };
+        if let Some(e) = entries.iter_mut().find(|e| e.0 == name) {
+            if is_fetch && !e.2 {
+                e.1 = url.to_string();
+                e.2 = true;
+            }
+        } else {
+            entries.push((name.to_string(), url.to_string(), is_fetch));
+        }
+    }
+    entries
+        .into_iter()
+        .map(|(name, url, _)| RemoteEntry { name, url })
+        .collect()
+}
+
+/// 列出全部远程（名字 + fetch 地址），供仓库设置里的远程列表使用
+#[tauri::command]
+pub async fn git_remote_list(repo: String) -> Result<Vec<RemoteEntry>, String> {
+    offload(move || {
+        let out = run(&repo, &["-c", "alias.remote=remote", "remote", "-v"])?;
+        Ok(parse_remote_verbose(&out))
+    })
+    .await
+}
+
+/// 重命名远程。git 会自己更新 `remote.<old>.*` 配置与远程跟踪引用；
+/// 已有分支上游指向旧名时也会一并改到新名 —— 这一步不碰任何提交。
+#[tauri::command]
+pub async fn git_remote_rename(repo: String, old: String, new: String) -> Result<(), String> {
+    offload(move || {
+        let old = old.trim();
+        let new = new.trim();
+        check_remote_name(old)?;
+        check_remote_name(new)?;
+        if old == new {
+            return Err("新远程名与原名称相同".into());
+        }
+        if run(&repo, &["remote", "get-url", old]).is_err() {
+            return Err(format!("远程「{old}」不存在"));
+        }
+        if run(&repo, &["remote", "get-url", new]).is_ok() {
+            return Err(format!("已存在远程「{new}」，请换一个名字"));
+        }
+        run(
+            &repo,
+            &["-c", "alias.remote=remote", "remote", "rename", old, new],
+        )
+        .map(|_| ())
+    })
+    .await
+}
+
+/// 删除远程（一次只删一个）。远程跟踪分支由 git 一并清理，本地分支与提交不受影响。
+/// 默认不提供批量入口 —— 误删多个远程的恢复成本远高于多点几次。
+#[tauri::command]
+pub async fn git_remote_delete(repo: String, name: String) -> Result<(), String> {
+    offload(move || {
+        let name = name.trim();
+        check_remote_name(name)?;
+        if run(&repo, &["remote", "get-url", name]).is_err() {
+            return Err(format!("远程「{name}」不存在"));
+        }
+        run(
+            &repo,
+            &["-c", "alias.remote=remote", "remote", "remove", name],
+        )
+        .map(|_| ())
+    })
+    .await
+}
+
 /// origin 远程的 URL（无远程返回空串）；前端据此推断网页链接
 #[tauri::command]
 pub async fn git_remote_url(repo: String) -> Result<String, String> {
@@ -1261,9 +1394,22 @@ pub async fn git_commit(repo: String, message: String) -> Result<(), String> {
     .await
 }
 
+/// 推送当前分支。已有上游时走普通 `git push`（上游指向哪个远程就推哪个，
+/// 默认远程不参与 —— 绝不改写已有上游）。没有上游时用前端解析出的默认远程
+/// （为空则保持旧行为 origin）建立跟踪：`push -u <remote> <branch>`。
 #[tauri::command]
-pub async fn git_push(repo: String, branch: String) -> Result<(), String> {
+pub async fn git_push(
+    repo: String,
+    branch: String,
+    remote: Option<String>,
+) -> Result<(), String> {
     offload(move || {
+        let fallback = remote
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("origin");
+        check_remote_name(fallback)?;
         // 远程还没有这个分支时，普通 push 会报 no upstream；自动改用 -u 建立跟踪并推送
         match run(&repo, &["push"]) {
             Ok(_) => Ok(()),
@@ -1273,7 +1419,11 @@ pub async fn git_push(repo: String, branch: String) -> Result<(), String> {
                     return Err(e);
                 }
                 check_positional("分支名", b)?;
-                run(&repo, &["push", "-u", "origin", "--end-of-options", b]).map(|_| ())
+                run(
+                    &repo,
+                    &["push", "-u", fallback, "--end-of-options", b],
+                )
+                .map(|_| ())
             }
             Err(e) => Err(e),
         }
@@ -1301,10 +1451,33 @@ pub async fn git_push_force(repo: String, branch: String) -> Result<(), String> 
     .await
 }
 
+/// 拉取。已有上游时原样 `git pull`（不改上游）；当前分支没有上游时，
+/// 退回「从默认远程拉同名分支」——只这一次合并，不自动建立上游。
 #[tauri::command]
-pub async fn git_pull(repo: String) -> Result<(), String> {
+pub async fn git_pull(repo: String, remote: Option<String>) -> Result<(), String> {
     // --no-edit：合并由 pull 自己发起时，别弹出编辑器卡住无终端的 GUI 进程
-    offload(move || run(&repo, &["pull", "--no-edit"]).map(|_| ())).await
+    offload(move || {
+        match run(&repo, &["pull", "--no-edit"]) {
+            Ok(_) => Ok(()),
+            Err(e) if e.contains("no tracking information") || e.contains("no upstream") => {
+                let r = remote
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("origin");
+                check_remote_name(r)?;
+                let b = run(&repo, &["-c", "alias.branch=branch", "branch", "--show-current"])?;
+                let b = b.trim();
+                if b.is_empty() {
+                    return Err(e); // 游离 HEAD：没有「同名分支」可拉
+                }
+                check_positional("分支名", b)?;
+                run(&repo, &["pull", "--no-edit", r, b]).map(|_| ())
+            }
+            Err(e) => Err(e),
+        }
+    })
+    .await
 }
 
 /// 拒绝以 `refs/` 开头的完整引用名。
@@ -4980,7 +5153,198 @@ prunable gitdir file points to non-existent location
         let _ = std::fs::remove_dir_all(&bare);
     }
 
-    /// 首次推送：没有上游时后端自动 `push -u origin`，并建立跟踪。
+    // ---------- 多远程：列表 / 改名 / 删除 / 默认远程 ----------
+
+    #[test]
+    fn parse_remote_verbose_prefers_fetch_and_keeps_order() {
+        let out = "\
+origin\thttps://example.com/a.git (fetch)
+origin\thttps://example.com/a.git (push)
+upstream\tgit@example.com:b.git (fetch)
+pushonly\t/tmp/only.git (push)
+";
+        let list = parse_remote_verbose(out);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].name, "origin");
+        assert_eq!(list[0].url, "https://example.com/a.git");
+        assert_eq!(list[1].name, "upstream");
+        assert_eq!(list[2].name, "pushonly");
+        assert_eq!(list[2].url, "/tmp/only.git");
+        assert!(parse_remote_verbose("").is_empty());
+        assert!(parse_remote_verbose("garbage\n").is_empty());
+    }
+
+    #[test]
+    fn check_remote_name_matches_git_remote_add() {
+        for ok in ["origin", "upstream", "foo/bar", "中文远程", "release-1.0", "@"] {
+            assert!(check_remote_name(ok).is_ok(), "应接受：{ok}");
+        }
+        for bad in [
+            "", " origin", "origin ", "-x", "foo bar", ".foo", "foo/", "/foo", "foo//bar",
+            "foo..bar", "foo.", "foo.lock", "a/b.lock/x", "foo@{x", "a~b", "a^b", "a:b", "a?b",
+            "a*b", "a[b", "a\\b", "a\tb",
+        ] {
+            assert!(check_remote_name(bad).is_err(), "应拒绝：{bad:?}");
+        }
+    }
+
+    /// 重命名远程：git 自己更新上游与远程跟踪引用；删除远程：配置与跟踪引用一起清掉。
+    #[test]
+    fn remote_rename_and_delete_keep_repo_consistent() {
+        let repo = TempRepo::new("remoterm");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        let branch = branch_name(&repo);
+        let bare =
+            std::env::temp_dir().join(format!("gz-test-remoterm-{}.git", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        run(repo.path(), &["init", "--bare", bare.to_str().unwrap()]).unwrap();
+        run(
+            repo.path(),
+            &["remote", "add", "origin", bare.to_str().unwrap()],
+        )
+        .unwrap();
+        run(repo.path(), &["push", "-u", "origin", &branch]).unwrap();
+
+        let listed = tauri::async_runtime::block_on(git_remote_list(repo.path().to_string()))
+            .expect("列出远程应成功");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "origin");
+        assert!(listed[0].url.ends_with(".git"), "应返回真实 URL：{}", listed[0].url);
+
+        tauri::async_runtime::block_on(git_remote_rename(
+            repo.path().to_string(),
+            "origin".into(),
+            "fork".into(),
+        ))
+        .expect("重命名应成功");
+
+        assert!(run(repo.path(), &["remote", "get-url", "origin"]).is_err());
+        assert!(run(repo.path(), &["remote", "get-url", "fork"]).is_ok());
+        let up = run(
+            repo.path(),
+            &["config", "--get", &format!("branch.{branch}.remote")],
+        )
+        .unwrap();
+        assert_eq!(up.trim(), "fork", "已有上游应跟随远程改名");
+        assert!(
+            run(
+                repo.path(),
+                &["rev-parse", "--verify", &format!("refs/remotes/fork/{branch}")],
+            )
+            .is_ok(),
+            "远程跟踪引用应改到新名字下"
+        );
+
+        tauri::async_runtime::block_on(git_remote_delete(
+            repo.path().to_string(),
+            "fork".into(),
+        ))
+        .expect("删除远程应成功");
+        assert!(run(repo.path(), &["remote", "get-url", "fork"]).is_err());
+        assert!(
+            run(
+                repo.path(),
+                &["rev-parse", "--verify", &format!("refs/remotes/fork/{branch}")],
+            )
+            .is_err(),
+            "远程跟踪引用应一并清掉"
+        );
+        assert!(
+            run(
+                repo.path(),
+                &["config", "--get", &format!("branch.{branch}.remote")],
+            )
+            .is_err(),
+            "git 会同时清掉指向该远程的上游配置"
+        );
+
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    /// 首次推送用前端传来的默认远程，而不是写死 origin。
+    #[test]
+    fn push_first_time_uses_supplied_default_remote() {
+        let repo = TempRepo::new("pushdef");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        let branch = branch_name(&repo);
+        let bare = std::env::temp_dir().join(format!("gz-test-pushdef-{}.git", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        run(repo.path(), &["init", "--bare", bare.to_str().unwrap()]).unwrap();
+        run(
+            repo.path(),
+            &["remote", "add", "upstream", bare.to_str().unwrap()],
+        )
+        .unwrap();
+
+        tauri::async_runtime::block_on(git_push(
+            repo.path().to_string(),
+            branch.clone(),
+            Some("upstream".into()),
+        ))
+        .expect("应推送到默认远程");
+
+        let upstream = run(
+            repo.path(),
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+        )
+        .unwrap();
+        assert_eq!(upstream.trim(), format!("upstream/{branch}"));
+
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
+    /// 没有上游时 pull 退回「默认远程 + 同名分支」，且不顺手建立上游。
+    #[test]
+    fn pull_without_upstream_uses_default_remote() {
+        let repo = TempRepo::new("pulldef");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        let branch = branch_name(&repo);
+        let bare = std::env::temp_dir().join(format!("gz-test-pulldef-{}.git", std::process::id()));
+        let _ = std::fs::remove_dir_all(&bare);
+        run(repo.path(), &["init", "--bare", bare.to_str().unwrap()]).unwrap();
+        run(
+            repo.path(),
+            &["remote", "add", "origin", bare.to_str().unwrap()],
+        )
+        .unwrap();
+        run(repo.path(), &["push", "-u", "origin", &branch]).unwrap();
+
+        commit_files(&repo, &[("a.txt", "b")], "next");
+        let remote_head = run(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        run(repo.path(), &["push"]).unwrap();
+        // 本地退回上一个提交，并清掉上游配置：此时普通 pull 会报 no tracking information
+        run(repo.path(), &["reset", "--hard", "HEAD~1"]).unwrap();
+        run(
+            repo.path(),
+            &["config", "--unset", &format!("branch.{branch}.remote")],
+        )
+        .unwrap();
+        run(
+            repo.path(),
+            &["config", "--unset", &format!("branch.{branch}.merge")],
+        )
+        .unwrap();
+
+        tauri::async_runtime::block_on(git_pull(
+            repo.path().to_string(),
+            Some("origin".into()),
+        ))
+        .expect("无上游时应从默认远程拉取同名分支");
+
+        let local = run(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(local.trim(), remote_head.trim(), "应快进到远程最新提交");
+        assert!(
+            run(
+                repo.path(),
+                &["config", "--get", &format!("branch.{branch}.remote")],
+            )
+            .is_err(),
+            "拉取不应顺手建立上游"
+        );
+
+        let _ = std::fs::remove_dir_all(&bare);
+    }
+
     #[test]
     fn push_first_time_creates_upstream_on_origin() {
         let repo = TempRepo::new("pushfirst");
@@ -4995,7 +5359,7 @@ prunable gitdir file points to non-existent location
         )
         .unwrap();
 
-        tauri::async_runtime::block_on(git_push(repo.path().to_string(), branch.clone()))
+        tauri::async_runtime::block_on(git_push(repo.path().to_string(), branch.clone(), None))
             .expect("首次推送应成功");
 
         let upstream = run(
@@ -5033,7 +5397,7 @@ prunable gitdir file points to non-existent location
         );
 
         commit_files(&repo, &[("a.txt", "b")], "next");
-        tauri::async_runtime::block_on(git_push(repo.path().to_string(), branch.clone()))
+        tauri::async_runtime::block_on(git_push(repo.path().to_string(), branch.clone(), None))
             .expect("有非 origin 上游时应直接推送成功");
 
         let remote_head = run(bare.to_str().unwrap(), &["rev-parse", &format!("refs/heads/{branch}")]).unwrap();

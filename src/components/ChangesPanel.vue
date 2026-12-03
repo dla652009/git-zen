@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, reactive, watch, nextTick, onMounted, type Component } from "vue";
+import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount, type Component } from "vue";
 import {
   Plus,
   Undo2,
@@ -25,6 +25,7 @@ import {
   User,
 } from "@lucide/vue";
 import * as api from "../gitApi";
+import { pushWithDefaultRemote } from "../remoteOps";
 import type { Status, StatusFile, StashEntry } from "../gitApi";
 import type { DiffTarget } from "./DiffViewer.vue";
 import { AI_PROMPTS, aiComplete, clipForAI } from "../ai";
@@ -41,6 +42,12 @@ import {
 } from "../lib/commitIdentity";
 import { relDateText } from "../lib/relDate";
 import { buildFileRows, displayPath, tailName, type FileRow } from "../lib/fileTree";
+import {
+  canDrop,
+  dragActivated,
+  hitTestSection,
+  type ChangeSection,
+} from "../lib/fileDrag";
 import {
   Button,
   Badge,
@@ -94,6 +101,8 @@ watch(
     commitMenuPos.value = null;
     // 文件右键菜单也是按当时仓库打开的；切走后旧菜单不能继续操作新仓库
     fileCtx.value = null;
+    // 拖拽过程中切仓库：这次拖拽属于旧仓库，立即取消，避免松手后操作到新仓库
+    cancelDrag();
     // AI 报错属于上一个仓库的那次尝试，不该跟着新仓库继续挂着
     aiErr.value = "";
     aiHint.value = false;
@@ -309,10 +318,123 @@ function copyPath(p: string) {
 
 // 文件行单击选中、双击同一行才打开 diff——防扫视误触弹大窗（与 HistoryGraph 同策略）
 const selKey = ref("");
+// 拖拽结束会补发一次 click（mousedown/mouseup 不同元素时浏览器会这样派发），
+// 用 setTimeout(0) 复位：click 在 mouseup 之后、定时器之前到达
+let suppressClick = false;
 function onRowClick(key: string, open: () => void) {
+  if (suppressClick) return;
   if (selKey.value === key) open();
   else selKey.value = key;
 }
+function onDirClick(key: string) {
+  if (suppressClick) return;
+  toggleDir(key);
+}
+
+// ---- 拖拽文件到暂存 / 未暂存区 ----
+// 不用 HTML5 DnD（WebView2 里不可靠，见 NOTES），用鼠标事件 + 阈值：
+// 超过 5px 才算拖，松手落在另一个区才执行；不预先改列表，失败时状态本来就没动。
+const stagedZone = ref<HTMLElement | null>(null);
+const unstagedZone = ref<HTMLElement | null>(null);
+const drag = ref<{
+  source: ChangeSection;
+  row: FileRow;
+  repo: string;
+  startX: number;
+  startY: number;
+  active: boolean;
+  target: ChangeSection | null;
+} | null>(null);
+
+function stopDragListeners() {
+  window.removeEventListener("mousemove", onDragMove);
+  window.removeEventListener("mouseup", onDragEnd);
+  window.removeEventListener("keydown", onDragKey, true);
+  window.removeEventListener("blur", cancelDrag);
+}
+
+function cancelDrag() {
+  if (!drag.value) return;
+  const wasActive = drag.value.active;
+  stopDragListeners();
+  drag.value = null;
+  if (wasActive) {
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false), 0);
+  }
+}
+
+function onRowMouseDown(ev: MouseEvent, row: FileRow, source: ChangeSection) {
+  if (ev.button !== 0 || props.busy || drag.value) return;
+  // 行内的按钮/链接有自己的点击语义，不从它们开始拖
+  if ((ev.target as HTMLElement | null)?.closest("button,a,input,textarea,select")) return;
+  // 阻止文字选中拖拽；click 仍会正常派发，拖拽结束后再用 suppressClick 吞掉
+  ev.preventDefault();
+  // preventDefault 会顺带阻止鼠标点击带来的聚焦；目录行靠键盘展开/收起，焦点不能丢
+  const host = ev.currentTarget as HTMLElement | null;
+  if (host && host.tabIndex >= 0) host.focus();
+  drag.value = {
+    source,
+    row,
+    repo: props.repo,
+    startX: ev.clientX,
+    startY: ev.clientY,
+    active: false,
+    target: null,
+  };
+  window.addEventListener("mousemove", onDragMove);
+  window.addEventListener("mouseup", onDragEnd);
+  window.addEventListener("keydown", onDragKey, true);
+  // 窗口失焦（Alt+Tab、系统弹窗）时收不到 mouseup，不取消会一直停在拖拽态
+  window.addEventListener("blur", cancelDrag);
+}
+
+function onDragMove(ev: MouseEvent) {
+  const d = drag.value;
+  if (!d) return;
+  if (!d.active) {
+    if (!dragActivated(d.startX, d.startY, ev.clientX, ev.clientY)) return;
+    d.active = true;
+  }
+  const hit = hitTestSection(ev.clientX, ev.clientY, {
+    staged: stagedZone.value?.getBoundingClientRect() ?? null,
+    unstaged: unstagedZone.value?.getBoundingClientRect() ?? null,
+  });
+  d.target = canDrop(d.source, hit) ? hit : null;
+}
+
+function onDragKey(ev: KeyboardEvent) {
+  if (ev.key !== "Escape" || !drag.value) return;
+  // 拖拽中的 Esc 只取消拖拽，不要顺手关掉下层弹层
+  ev.preventDefault();
+  ev.stopPropagation();
+  cancelDrag();
+}
+
+function onDragEnd() {
+  const d = drag.value;
+  stopDragListeners();
+  drag.value = null;
+  if (!d?.active) return;
+  // 拖完浏览器会补发一次 click（可能落在行的最近共同祖先上）：吞掉它
+  suppressClick = true;
+  setTimeout(() => (suppressClick = false), 0);
+  if (!d.target) return;
+  const { repo, row, source, target } = d;
+  if (source === "unstaged" && target === "staged") {
+    emit("action", async () => {
+      await api.stage(repo, [row.path]);
+      toast(row.kind === "dir" ? `已暂存目录 ${row.label}` : `已暂存 ${row.label}`);
+    });
+  } else if (source === "staged" && target === "unstaged") {
+    emit("action", async () => {
+      await api.unstage(repo, [row.path]);
+      toast(row.kind === "dir" ? `已取消暂存目录 ${row.label}` : `已取消暂存 ${row.label}`);
+    });
+  }
+}
+
+onBeforeUnmount(stopDragListeners);
 
 // 未暂存文件右键菜单
 const fileCtx = ref<{
@@ -559,7 +681,7 @@ function doCommit() {
   emit("action", async () => {
     await api.commit(repo, message.value);
     drafts.set(repo, ""); // 清的是这个仓库的草稿，不是「当前」仓库的
-    if (pushAfterCommit.value) await api.push(repo, branch);
+    if (pushAfterCommit.value) await pushWithDefaultRemote(repo, branch);
     toast(pushAfterCommit.value ? "已提交并推送" : "已提交");
   });
 }
@@ -637,7 +759,10 @@ async function genCommitMsg() {
 </script>
 
 <template>
-  <div class="flex h-full flex-col">
+  <div
+    class="flex h-full flex-col"
+    :class="drag?.active && 'cursor-grabbing select-none'"
+  >
     <!-- 进行中的多步操作横幅。
          右栏本来就窄（默认 300px 上下），所以：标题一行说清「在做什么 + 还剩几个」，
          解释压成一行小字（只在有冲突时出现，解决完了就不必再教一遍），
@@ -762,7 +887,8 @@ async function genCommitMsg() {
       </Tooltip>
     </div>
 
-    <!-- 已暂存 -->
+    <!-- 已暂存（整块是拖拽投放区：把未暂存文件拖进来即 stage） -->
+    <div ref="stagedZone" class="relative flex max-h-[34%] min-h-0 shrink-0 flex-col">
     <div class="flex shrink-0 items-center gap-2 px-3 pt-3 pb-1.5">
       <span class="text-xs font-semibold tracking-wide text-muted-foreground">已暂存</span>
       <!-- 计数只是数量，不是状态强调：暂存/未暂存都用中性徽标，
@@ -798,17 +924,19 @@ async function genCommitMsg() {
     </div>
     <!-- TransitionGroup 负责列表内重排的 FLIP 与行的进出场；relative 给离场行的
          position:absolute 提供包含块（行宽在 .row-leave-active 里钉住） -->
-    <TransitionGroup name="row" tag="ul" class="relative max-h-[34%] overflow-y-auto px-1.5">
+    <TransitionGroup name="row" tag="ul" class="relative min-h-0 flex-1 overflow-y-auto px-1.5">
       <template v-for="row in stagedRows" :key="row.key">
-        <!-- 目录行：点整行展开/收起，右侧按钮对整棵子树生效 -->
+        <!-- 目录行：点整行展开/收起，右侧按钮对整棵子树生效；拖拽按整目录处理 -->
         <li
           v-if="row.kind === 'dir'"
           class="group/li flex w-full cursor-pointer items-center gap-1 rounded-sm py-1.5 pr-2 text-xs whitespace-nowrap transition-colors duration-fast hover:bg-hover focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+          :class="drag?.active && drag.row === row && 'opacity-50'"
           :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
           tabindex="0"
           role="button"
           :aria-expanded="!row.collapsed"
-          @click="toggleDir(row.key)"
+          @mousedown="onRowMouseDown($event, row, 'staged')"
+          @click="onDirClick(row.key)"
           @keydown.enter.prevent="toggleDir(row.key)"
           @keydown.space.prevent="toggleDir(row.key)"
         >
@@ -838,8 +966,9 @@ async function genCommitMsg() {
         <li
           v-if="row.kind === 'file'"
           class="group/li flex w-full cursor-pointer items-center gap-2 overflow-hidden rounded-sm py-1.5 pr-2 whitespace-nowrap transition-colors duration-fast"
-          :class="selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover'"
+          :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
           :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
+          @mousedown="onRowMouseDown($event, row, 'staged')"
           @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: !isUnmerged(row.item), untracked: false, conflict: isUnmerged(row.item) }))"
           @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: true, repo: props.repo }"
         >
@@ -872,9 +1001,20 @@ async function genCommitMsg() {
         没有匹配的文件
       </li>
     </TransitionGroup>
+    <div
+      v-if="drag?.active && drag.target === 'staged'"
+      class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/5 ring-2 ring-primary/60 ring-inset"
+      aria-hidden="true"
+    >
+      <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
+        松开以暂存
+      </span>
+    </div>
+    </div>
 
-    <!-- 未暂存 -->
-    <div class="mt-2 flex shrink-0 items-center gap-2 border-t border-border px-3 pt-3 pb-1.5">
+    <!-- 未暂存（整块是拖拽投放区：把已暂存文件拖回来即 unstage） -->
+    <div ref="unstagedZone" class="relative mt-2 flex min-h-0 flex-1 flex-col border-t border-border">
+    <div class="flex shrink-0 items-center gap-2 px-3 pt-3 pb-1.5">
       <span class="text-xs font-semibold tracking-wide text-muted-foreground">未暂存</span>
       <!-- 普通变更不是危险状态：数量用中性徽标，红色只留给冲突与删除 -->
       <Badge v-if="unstaged.length" variant="muted">{{ unstaged.length }}</Badge>
@@ -902,15 +1042,17 @@ async function genCommitMsg() {
     </div>
     <TransitionGroup name="row" tag="ul" class="relative min-h-[80px] flex-1 overflow-y-auto px-1.5">
       <template v-for="row in unstagedRows" :key="row.key">
-        <!-- 目录行：点整行展开/收起，右侧按钮对整棵子树生效 -->
+        <!-- 目录行：点整行展开/收起，右侧按钮对整棵子树生效；拖拽按整目录处理 -->
         <li
           v-if="row.kind === 'dir'"
           class="group/li flex w-full cursor-pointer items-center gap-1 rounded-sm py-1.5 pr-2 text-xs whitespace-nowrap transition-colors duration-fast hover:bg-hover focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+          :class="drag?.active && drag.row === row && 'opacity-50'"
           :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
           tabindex="0"
           role="button"
           :aria-expanded="!row.collapsed"
-          @click="toggleDir(row.key)"
+          @mousedown="onRowMouseDown($event, row, 'unstaged')"
+          @click="onDirClick(row.key)"
           @keydown.enter.prevent="toggleDir(row.key)"
           @keydown.space.prevent="toggleDir(row.key)"
         >
@@ -940,8 +1082,9 @@ async function genCommitMsg() {
         <li
           v-if="row.kind === 'file'"
           class="group/li flex w-full cursor-pointer items-center gap-2 overflow-hidden rounded-sm py-1.5 pr-2 whitespace-nowrap transition-colors duration-fast"
-          :class="selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover'"
+          :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
           :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
+          @mousedown="onRowMouseDown($event, row, 'unstaged')"
           @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: false, untracked: row.item.x === '?', conflict: isUnmerged(row.item) }))"
           @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: false, repo: props.repo }"
         >
@@ -973,6 +1116,16 @@ async function genCommitMsg() {
         没有匹配的文件
       </li>
     </TransitionGroup>
+    <div
+      v-if="drag?.active && drag.target === 'unstaged'"
+      class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/5 ring-2 ring-primary/60 ring-inset"
+      aria-hidden="true"
+    >
+      <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
+        松开以取消暂存
+      </span>
+    </div>
+    </div>
 
     <!-- 文件右键菜单（ui/ContextMenu 统一渲染） -->
     <Transition name="dlg">

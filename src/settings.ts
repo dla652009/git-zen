@@ -1,6 +1,7 @@
 // 设置：localStorage 持久化，保存后立即生效
 import { reactive, watch } from "vue";
 import { readJsonObject } from "./lib/safeJson";
+import { normalizeHex, resolveAccent } from "./lib/accent";
 
 export interface Settings {
   /**
@@ -42,6 +43,11 @@ export interface Settings {
   /** 推送前先列出这次要推哪些提交。推送是唯一一个「做了就收不回」的日常操作，
    *  也是工具栏上唯一没有确认的按钮；嫌烦可在 设置 › 个性化 关掉 */
   pushPreview: boolean;
+  /**
+   * 自定义强调色（#rrggbb）。空串 = 用当前主题自带的 --primary（默认紫罗兰）。
+   * 实际绘制时会按当前主题的表面自动调整明度以保证 ≥4.5:1，详见 lib/accent.ts。
+   */
+  accentColor: string;
 }
 
 /**
@@ -155,6 +161,7 @@ const DEFAULTS: Settings = {
   branchView: "tree",
   repoView: "group",
   pushPreview: true,
+  accentColor: "",
 };
 
 const pickStr = (v: unknown, dflt: string): string =>
@@ -226,6 +233,8 @@ function load(): Settings {
         : DEFAULTS.repoView,
     // 缺省即开：老用户的 localStorage 里没有这个键，不该因此少掉预览
     pushPreview: saved.pushPreview !== false,
+    // 坏值（手改的、旧版本留下的）回退空串 = 主题默认色，不拿非法颜色去画
+    accentColor: normalizeHex(pickStr(saved.accentColor, "")) ?? "",
   };
 }
 
@@ -298,6 +307,53 @@ export function applySettings() {
     "--diff-del-bg",
     "--diff-del-text",
   ].forEach((k) => root.style.removeProperty(k));
+  paintAccent(settings.accentColor);
+}
+
+/**
+ * 把自定义强调色画到变量层：--primary 与派生（--primary-soft）都能自动跟随，
+ * 前景色取白/近黑中对比更高者。明度调整见 lib/accent.ts。
+ *
+ * 必须放在 dataset.theme 之后调用：表面色是按当前主题算出来的。
+ * 空值/非法值/无解时清掉内联覆盖，交还给主题自带的紫罗兰。
+ */
+function paintAccent(value: string) {
+  const root = typeof document === "undefined" ? null : document.documentElement;
+  const style = root?.style;
+  const clean = normalizeHex(value);
+  if (!root || !style || typeof style.setProperty !== "function") return;
+  if (!clean) {
+    clearAccentVars();
+    return;
+  }
+  // 非浏览器环境（单测桩）拿不到真实表面色：不画，也不报错
+  if (typeof getComputedStyle !== "function") return;
+  const cs = getComputedStyle(root);
+  const surfaces = ["--background", "--card", "--elevated", "--muted"]
+    .map((k) => cs.getPropertyValue(k).trim())
+    .filter(Boolean);
+  const resolved = resolveAccent(clean, surfaces);
+  if (!resolved) {
+    clearAccentVars();
+    return;
+  }
+  style.setProperty("--primary", resolved.primary);
+  style.setProperty("--primary-foreground", resolved.foreground);
+  // hook 主题会覆盖 --primary-soft（Aero/Luna 淡蓝）；自定义强调色时要一起跟随，
+  // 否则选中行还是皮肤原来的蓝色，和按钮/图标对不上。
+  style.setProperty(
+    "--primary-soft",
+    `color-mix(in srgb, ${resolved.primary} 16%, transparent)`,
+  );
+}
+
+function clearAccentVars() {
+  const root = typeof document === "undefined" ? null : document.documentElement;
+  const style = root?.style;
+  if (!style || typeof style.removeProperty !== "function") return;
+  ["--primary", "--primary-foreground", "--primary-soft"].forEach((k) =>
+    style.removeProperty(k),
+  );
 }
 
 /**
@@ -308,13 +364,17 @@ export function applySettings() {
  * 所以预览只碰 DOM，取消时调 restoreSettings() 用已保存的值覆盖回去。
  */
 export function previewAppearance(
-  p: Pick<Settings, "themeMode" | "themeScheme" | "fontFamily" | "fontSize">,
+  p: Pick<
+    Settings,
+    "themeMode" | "themeScheme" | "fontFamily" | "fontSize" | "accentColor"
+  >,
 ) {
   const root = document.documentElement;
   const mode: ThemeMode = p.themeMode === "system" ? (mql.matches ? "dark" : "light") : p.themeMode;
   root.dataset.theme = resolveScheme(mode, p.themeScheme);
   root.style.fontFamily = p.fontFamily;
   root.style.fontSize = clampFontSize(p.fontSize) + "px";
+  paintAccent(p.accentColor);
 }
 
 /** 用已保存的 settings 覆盖 DOM —— 取消预览时调 */
@@ -324,4 +384,6 @@ export function restoreSettings() {
 
 function applyTheme() {
   document.documentElement.dataset.theme = resolvedTheme();
+  // 深浅切换后表面色变了，强调色的明度可能需要重算
+  paintAccent(settings.accentColor);
 }

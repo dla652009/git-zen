@@ -64,6 +64,19 @@ export const log = (
   });
 export const remoteUrl = (repo: string) =>
   invoke<string>("git_remote_url", { repo });
+/** 仓库里的全部远程；url 优先取 fetch 地址 */
+export interface RemoteEntry {
+  name: string;
+  url: string;
+}
+export const remoteList = (repo: string) =>
+  invoke<RemoteEntry[]>("git_remote_list", { repo });
+/** 重命名远程：git 同步更新上游配置与远程跟踪引用，不碰提交 */
+export const remoteRename = (repo: string, oldName: string, newName: string) =>
+  invoke<void>("git_remote_rename", { repo, old: oldName, new: newName });
+/** 删除远程（一次一个）：远程跟踪分支与指向它的上游配置一并清掉 */
+export const remoteDelete = (repo: string, name: string) =>
+  invoke<void>("git_remote_delete", { repo, name });
 // 写 origin 地址：没有就 add，有就 set-url；只改配置，不碰上游和网络
 export const remoteSet = (repo: string, url: string) =>
   invoke<void>("git_remote_set", { repo, url });
@@ -123,13 +136,16 @@ export const unstage = (repo: string, paths: string[]) =>
   invoke<void>("git_unstage", { repo, paths });
 export const commit = (repo: string, message: string) =>
   invoke<void>("git_commit", { repo, message });
-export const push = (repo: string, branch: string) =>
-  invoke<void>("git_push", { repo, branch });
+/** 推送；remote 只在「当前分支没有上游」时作为默认远程使用（已有上游不受影响） */
+export const push = (repo: string, branch: string, remote?: string) =>
+  invoke<void>("git_push", { repo, branch, remote: remote ?? null });
 // 强制推送：后端用 --force-with-lease（远程被别人更新过会拒绝），不是裸 --force。
 // branch 为空 = 推当前分支到它的上游
 export const pushForce = (repo: string, branch: string) =>
   invoke<void>("git_push_force", { repo, branch });
-export const pull = (repo: string) => invoke<void>("git_pull", { repo });
+/** 拉取；没有上游时从 remote（默认远程）拉同名分支，且不建立上游 */
+export const pull = (repo: string, remote?: string) =>
+  invoke<void>("git_pull", { repo, remote: remote ?? null });
 export const checkout = (repo: string, name: string) =>
   invoke<void>("git_checkout", { repo, name });
 /** 从 origin 检出分支：本地没有就建跟踪分支，落后就快进，有本地提交只切换。

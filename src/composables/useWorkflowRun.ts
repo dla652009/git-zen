@@ -4,6 +4,10 @@
 
 import { ref, type Ref } from "vue";
 import * as api from "../gitApi";
+import {
+  pullWithDefaultRemote,
+  pushWithDefaultRemote,
+} from "../remoteOps";
 import type { Status } from "../gitApi";
 import { AI_PROMPTS, aiComplete, aiUnavailableReason, clipForAI } from "../ai";
 import { parseBranchPrefixes, settings } from "../settings";
@@ -359,13 +363,13 @@ export function useWorkflowRun(opts: {
         return { note };
       }
       case "pull":
-        await api.pull(path);
+        await pullWithDefaultRemote(path);
         return {};
       case "push": {
         // 现读分支名：流程里前面的 checkout 步骤已经切走了，status.value 还停在流程开始时的值，
         // 拿它当参数会让 git_push 的「无上游自动 -u」给一个不相干的分支建立跟踪
         const st = await api.status(path);
-        await api.push(path, st.branch);
+        await pushWithDefaultRemote(path, st.branch);
         return {};
       }
       case "merge":
@@ -508,7 +512,7 @@ export function useWorkflowRun(opts: {
         if (!alive()) throw new Error("执行期间切换了仓库，工作流已中止");
         if (!msg) throw new Error("提交信息为空");
         await api.commit(path, msg);
-        await api.push(path, branchNow); // 无上游自动 -u
+        await pushWithDefaultRemote(path, branchNow); // 无上游时用默认远程建立跟踪
         return {};
       }
       default:
