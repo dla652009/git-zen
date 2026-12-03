@@ -12,11 +12,13 @@ import { TriangleAlert, Workflow as WorkflowIcon } from "@lucide/vue";
 import { imeGuard } from "../lib/imeGuard";
 import { describeStep } from "../workflow";
 import type { InputSlot, Workflow } from "../workflow";
+import AiBranchNameField from "./AiBranchNameField.vue";
 import { Button, Input, Select } from "@/components/ui";
 
 const props = defineProps<{
   confirm: { wf: Workflow; slots: InputSlot[] } | null;
   ready: boolean;
+  busy?: boolean;
   statusBranch?: string;
   prefixOptions: string[];
   slotPlaceholder: (s: InputSlot) => string;
@@ -93,7 +95,13 @@ const imeConfirm = imeGuard(() => emit("confirm"));
           <div class="wf-confirm-params space-y-2">
             <!-- 整行不能再用 <label> 包：<button> 也是 labelable 元素，Select 的触发器会
                  把 label 的关联目标从输入框顶掉，点标签文字就会误开下拉。改成 for/id 显式关联 -->
-            <div v-for="(slot, k) in confirm.slots" :key="slot.index" class="wf-slot flex flex-wrap items-center gap-2">
+            <!-- key 带上流程 id：同序号的两个槽分属不同流程时不能被当成同一个实例复用，
+                 否则「切换工作流」后旧的生成结果会落进新流程的槽里 -->
+            <div
+              v-for="(slot, k) in confirm.slots"
+              :key="`${confirm.wf.id}-${slot.index}`"
+              class="wf-slot flex flex-wrap items-center gap-2"
+            >
               <!-- 标签允许换行：长参数名被 truncate 掉就分不清是哪个槽位（窄窗更明显） -->
               <label
                 :for="`wf-slot-${slot.index}`"
@@ -123,6 +131,17 @@ const imeConfirm = imeGuard(() => emit("confirm"));
                 class="h-7 min-w-32 flex-1 text-xs"
                 :placeholder="slotPlaceholder(slot)"
                 @keydown.enter.prevent="imeConfirm"
+              />
+              <!-- 只有「新建分支」槽有「需求名 + AI 生成」：写死名字的步骤不产生槽，
+                   其它槽（切到/合并某分支）的分支名是既有名字，不是新造的，维持原样 -->
+              <AiBranchNameField
+                v-if="slot.branch"
+                :name="inputs[slot.index] ?? ''"
+                :disabled="busy"
+                @update:name="inputs[slot.index] = $event"
+                class="wf-slot-ai"
+                :prefix="prefixes[slot.index]"
+                :label="slot.label"
               />
             </div>
           </div>
@@ -173,6 +192,22 @@ const imeConfirm = imeGuard(() => emit("confirm"));
    容器查询不支持时，上一行的 flex-wrap 仍会把输入框换到下一行，只是标签和下拉还同行。 */
 .wf-confirm-params {
   container-type: inline-size;
+}
+
+/* 「需求名 + AI 生成」整块独占一行（flex-basis 100% 在 flex-wrap 下必然换行），
+   宽度不够时挤在分支名输入框右边的下拉旁边只会都看不清 */
+.wf-slot-ai {
+  flex-basis: 100%;
+}
+
+/* 宽一点时缩进到分支名输入框那列的左侧：与上面的前缀下拉/输入框左对齐看着更整齐。
+   7rem = 标签列 w-28，0.5rem = 行内 gap-2。basis 同时扣掉这段缩进，
+   否则「整行宽 + 左缩进」会把内容顶出容器右边 */
+@container (min-width: 22rem) {
+  .wf-slot-ai {
+    flex-basis: calc(100% - 7.5rem);
+    margin-left: 7.5rem;
+  }
 }
 
 @container (max-width: 22rem) {

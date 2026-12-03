@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Status } from "../gitApi";
 import { imeGuard } from "../lib/imeGuard";
+import AiBranchNameField from "./AiBranchNameField.vue";
 import { Button, Input, Select } from "@/components/ui";
 
 // open 与草稿都留在 App.vue（overlayLayers 的 Esc 分层关闭表要指向 open，见 AGENTS.md 硬性规则 6）
@@ -46,6 +47,8 @@ const imeConfirm = imeGuard(() => emit("confirm"));
               <Input v-model="name" placeholder="输入分支名称" @keydown.enter.prevent="imeConfirm" />
             </label>
           </div>
+          <!-- 需求名 + AI 生成：与工作流「新建分支」槽同一块组件、同一套校验与回填 -->
+          <AiBranchNameField v-model:name="name" :prefix="prefix" label="分支名称" :disabled="busy" />
           <div class="rounded-sm border border-border bg-muted p-3 text-xs leading-relaxed">
             <span class="text-muted-foreground">基于当前分支</span>
             <div class="mt-1 break-all font-mono">{{ status?.branch || '—' }}</div>

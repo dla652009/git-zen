@@ -8,6 +8,7 @@ import type { Status } from "../gitApi";
 import { AI_PROMPTS, aiComplete, aiUnavailableReason, clipForAI } from "../ai";
 import { parseBranchPrefixes, settings } from "../settings";
 import { defaultBranchPrefix, flowInputSlots } from "../workflow";
+import { composeBranchName } from "../lib/branchName";
 import type { BranchRef, InputSlot, Workflow, WorkflowStep } from "../workflow";
 import { humanize } from "../lib/errors";
 import { toast } from "../components/ui";
@@ -367,15 +368,14 @@ export function useWorkflowRun(opts: {
         return {};
       case "createBranch": {
         // 名字写死时直接用（输入槽已经不生成，inputBranch 是空串）；
-        // 否则用确认弹窗里当场填的 + 当场选的前缀。
-        // 名字已含前缀时不重复加：完全可能有人直接把全名粘进来
+        // 否则用确认弹窗里当场填的（可能是手打，也可能是「AI 生成」回填的）+ 当场选的前缀。
+        // 拼接走 composeBranchName：与确认框里那行最终分支名预览是同一个函数，
+        // 名字已含前缀时也不重复加（完全可能有人把全名粘进来）
         const fixed = step.name?.trim();
-        let name = fixed || inputBranch;
-        if (!name) throw new Error("新建分支：分支名为空（流程里没写死名字，也没在确认框里填写）");
         // 写死名字时，步骤里配的 prefix 视为分支名的一部分（describeStep 也这么展示），
         // 所以只在「运行时输入」的分支上补前缀，免得固定名被加两遍前缀
-        const p = fixed ? "" : inputPrefix.trim();
-        if (p && !name.startsWith(p)) name = p + name;
+        const name = composeBranchName(fixed ? "" : inputPrefix, fixed || inputBranch);
+        if (!name) throw new Error("新建分支：分支名为空（流程里没写死名字，也没在确认框里填写）");
         await api.branchCreate(path, name);
         return {};
       }

@@ -44,7 +44,11 @@ pnpm tauri build                              # release（产物 src-tauri/targe
    git 慢调用会冻住整个窗口。
 3. **`src/gitApi.ts` 的 interface 与 `git.rs` 的 serde struct 是人工镜像**——改一边必须同步另一边，无代码生成。
 4. **刷新策略**：组件只 emit action，任何操作**结束后（无论成功还是失败）**由 `App.vue run()` 统一重拉 status/log/branches，不做增量更新。失败也必须重拉——失败的 git 操作经常已经改了状态（merge 冲突把冲突文件留在索引里、pull 失败但 fetch 已动 refs），只在成功时刷新会让界面停在旧快照上。
-5. **AI 功能全部只读**（只消费 diff/log 文本），提示词只允许写在 `src/ai.ts` 的 AI_PROMPTS。
+5. **AI 功能全部只读**：业务输入只有两类——仓库里的只读文本（diff / log），以及**用户主动填写的
+   文本（如「需求名（可选）」，用于生成分支名后缀）**。两者都由用户看得见、能改：不读工作区之外的
+   东西、不写工作区、不把 AI 结果直接落盘。提示词只允许写在 `src/ai.ts` 的 AI_PROMPTS，
+   同一个 AI 结果要交给 git 之前必须先过 `lib/` 里的严格校验（例：分支名后缀由
+   `lib/branchName.ts` 的 `cleanAiBranchSuffix` 判定，不合格就报错让人重试，不做宽容纠错）。
 6. **新增浮层（弹窗/菜单/下拉）必须在 `src/lib/overlays.ts` 的 `overlayOrder` 里登记**，
    并在 `App.vue` 的 `overlayLayers` 补上对应的 `{ open, close }`——漏了 vue-tsc 会报缺键
    （Esc 关闭靠这张表，不再靠手写 if 链）。右键菜单类由 `ContextMenu` 自己捕获 Esc，不进表。

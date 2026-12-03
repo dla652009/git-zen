@@ -159,6 +159,8 @@ const errorOpen = computed({
 import { humanize, needsRemoteConfig, stripUrlCredentials } from "./lib/errors";
 import { relDateText } from "./lib/relDate";
 import { isUnmerged } from "./lib/conflict";
+// 分支名的拼接/trim/前缀去重只有一份：弹窗预览与实际创建必须算出同一个名字
+import { composeBranchName } from "./lib/branchName";
 import { useSidebarResize } from "./composables/useSidebarResize";
 import { useItemDrag } from "./composables/useItemDrag";
 import { useRepoTabs, type BarRepo } from "./composables/useRepoTabs";
@@ -1628,10 +1630,10 @@ function openCreateBranch() {
   showCreateBranch.value = true;
 }
 function confirmCreateBranch() {
-  const raw = newBranchName.value.trim();
-  if (!raw || busy.value) return;
-  const p = newBranchPrefix.value;
-  const full = p && !raw.startsWith(p) ? p + raw : raw;
+  // 拼接与弹窗里那行「最终分支名」预览是同一份函数（lib/branchName.ts）：
+  // 两处各写一遍 trim/去重，迟早会出现「看到 feat/x、建出来 featfeat/x」
+  const full = composeBranchName(newBranchPrefix.value, newBranchName.value);
+  if (!full || busy.value) return;
   showCreateBranch.value = false;
   run(() => api.branchCreate(repo.value, full));
 }
@@ -3561,6 +3563,7 @@ onUnmounted(() => {
       v-model:stop-on-fail="wfStopOnFail"
       :confirm="wfConfirm"
       :ready="flowInputsReady()"
+      :busy="busy"
       :status-branch="status?.branch"
       :prefix-options="prefixes"
       :slot-placeholder="slotPlaceholder"
