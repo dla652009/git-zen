@@ -19,6 +19,40 @@ function comparableRemote(url: string): string {
     .toLowerCase();
 }
 
+// ---- 仓库 hook（husky / lint-staged / eslint …）拦下提交 ----
+// git 把 pre-commit hook 的输出全部重定向进自己的 stderr（实测 2.56），所以 hook 失败的
+// 文本里常见的字段恰好是泛匹配的靶子：一个叫 `conflict.ts` 的文件、`✖ 403 problems
+// (403 errors…)` 的汇总。光看「出现过 conflict / 403」就下结论，会把「hook 没过」说成
+// 「产生合并冲突」或「认证失败」。识别分三步，且都必须**真有失败标记**：
+// lint-staged 全通过时也会打 `✔ Preparing lint-staged...` 进度行，那不是错误。
+/** hook 署名：husky、git 的 hook 名、.husky 目录 */
+const HOOK_SIGN = /\bhusky\b|\b(?:pre-commit|prepare-commit-msg|commit-msg|pre-push|pre-rebase|post-commit)\b|\.husky[\\/]/i;
+/** hook 失败标记：husky 的 "... failed (code 1)" / git 的 "hook exited with code 1" / "declined" */
+const HOOK_FAIL = /\bhusky\b[^\n]*\b(?:failed|error)\b|hook[^\n]*\b(?:exited with code|failed|declined)\b|script failed \(code \d+\)/i;
+/** lint 工具署名 */
+const LINT_TOOL =
+  /\b(?:eslint|prettier|stylelint|oxlint|biome|tsc|vue-tsc|lint-staged|ruff|flake8|pylint|golangci-lint|ktlint|checkstyle|rubocop)\b/i;
+/**
+ * 一眼就能认出是 lint 汇总的强标记：`✖` / `✗` / `[FAILED]` / `✖ 403 problems (403 errors…)`
+ * / `found 2 errors`。这些形状 git 自己不会打印，可以不看工具署名直接认定。
+ */
+const LINT_FAIL_STRONG = /✖|✗|\[FAILED\]|\b\d+\s+problems?\s*\(|\bfound \d+ errors?\b/;
+/** 弱标记：eslint 单条规则的 `error␣␣<rule>` 行 —— 长得太普通，必须同时认得出工具/hook 才算。 */
+const LINT_FAIL_WEAK = /^\s*error\s{2,}\S/im;
+
+/**
+ * 这次失败是否由仓库 hook 造成，以及能不能明确归到 lint。
+ * 返回 null 表示「看不出来」——调用方要交给后面的 git 原生规则，别硬认。
+ */
+export function hookFailureKind(s: string): "lint" | "hook" | null {
+  // 只有进度行（✔ / [STARTED] / [COMPLETED]）时三条都不成立：那是 hook 跑通了，
+  // 真正失败的是其后的 git（例如工作区干净 → nothing to commit）。
+  if (LINT_FAIL_STRONG.test(s)) return "lint";
+  if ((LINT_TOOL.test(s) || HOOK_SIGN.test(s)) && LINT_FAIL_WEAK.test(s)) return "lint";
+  if (HOOK_FAIL.test(s) && HOOK_SIGN.test(s)) return "hook";
+  return null;
+}
+
 /**
  * 推送失败是否可以直接去「设置 › 远程」解决。
  * 只有错误明确指向 origin（或完全没有推送目标）时才引导改 origin；
@@ -51,6 +85,13 @@ export function humanize(raw: unknown): { msg: string; detail?: string } {
   // 不剥的话用户会看到「Error: 磁盘已满」。命中规则时 detail 仍保留原始 stderr。
   // 同时抹掉 URL 里的账号/令牌：错误框与日志都不该回显凭据。
   const s = redactUrlCredentials(String(raw).replace(/^Error: /, ""));
+  // hook 日志可能包含文件名或错误计数，应先于 Git 原生错误的关键词匹配。
+  const hookFailure = hookFailureKind(s);
+  if (hookFailure) {
+    const operation = /^error: failed to push some refs\b/im.test(s) ? "推送" : "提交";
+    const check = hookFailure === "lint" ? "代码检查（lint）" : "检查";
+    return { msg: `${operation}被仓库的${check}拦下，请按下方日志修复后重试`, detail: s };
+  }
   // 第三个元素是可选的附加谓词：有些规则要「两个条件同时成立」才成立（比如
   // 「读文件失败」+「坏的是 Windows 保留名」），用一条正则写会又长又易错。
   const rules: [RegExp, string, ((s: string) => boolean)?][] = [
@@ -61,7 +102,9 @@ export function humanize(raw: unknown): { msg: string; detail?: string } {
       /rejected.*fetch first|non-fast-forward/i,
       "推送被拒：远程有本地没有的提交。若这些提交是别人推的，先 Pull 合并再 Push；若只是你刚 amend / 撤销提交改写了历史，用顶部 ↑N 里的「强制推送（--force-with-lease）」",
     ],
-    [/nothing to commit/i, "没有可提交的内容：先暂存文件"],
+    // 第三种真实写法是 `nothing added to commit but untracked files present`（暂存区空、只有
+    // 未跟踪文件）。hook 跑通后 git 自己失败时正是它 —— 不认这句就会把 hook 的进度行当成错误。
+    [/nothing (?:added )?to commit/i, "没有可提交的内容：先暂存文件"],
     [/cherry-pick is now empty|previous cherry-pick/i, "该提交的改动已在当前分支上（空拣选），无需重复 cherry-pick"],
     [/already exists and is not an empty directory/i, "目标目录已存在且非空：换一个目录名或位置"],
     // 「没有配置 origin」时 git 会连打两行：does not appear to be a git repository + could not read

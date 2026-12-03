@@ -2,6 +2,15 @@
 
 > 缺陷和优化点的记录，任务完成后修复这里的内容。
 
+## hook lint 失败被说成「合并冲突 / 认证失败」（2026-12-03）
+
+- [x] **现象**：仓库用 husky + lint-staged，`git commit` 被 pre-commit 拦下时，git-zen 的错误框说「产生合并冲突：在左侧解决冲突文件后暂存并提交，或用「放弃合并」退出」或「认证失败：检查系统 Git 凭据」，用户照着做全是无用功。另一种形态更离谱：hook 其实通过了，错误正文只剩一行 `✔ Preparing lint-staged...`，真正的 `nothing to commit` 不见了。
+- [x] **根因 1（前端 `lib/errors.ts`）**：规则是「谁先命中谁说了算」，而 hook 失败文本里恰好有泛匹配的靶子 —— eslint 报告的文件名里有 `conflict`（`src/lib/conflict.ts`）、汇总行是 `✖ 403 problems (403 errors, 0 warnings)`。`/conflict/`、`/403/` 排在前面，于是「hook 没过」被翻成冲突 / 认证。**此前根本没有针对 hook 的规则**，只能落回泛匹配。
+- [x] **根因 2（后端 `git.rs` `output_error`）**：只要 stderr 非空就丢掉 stdout，而 commit/amend 里 hook 与 git 的结论分处两边。实测 2.56：hook 失败时它的 stdout+stderr 都被 git 收进 **git 的 stderr**；但 hook 通过、git 自己失败（工作区干净）时，stderr 只有 `✔` 进度行，结论只写在 **stdout**。于是「stderr 非空」恰好选中了噪音。
+- [x] **修复（前端）**：新增 `hookFailureKind()` —— 强 lint 标记（`✖` / `✗` / `[FAILED]` / `N problems (` / `found N errors`）直接判 lint；弱标记（eslint 的 `error␣␣<rule>` 行）需配合工具或 hook 署名；husky / git 的 hook 失败措辞 + hook 署名判通用 hook 失败；**只有进度行时一律返回 null**，交给后面的 git 原生规则。两条规则排在 `/403/` 与 `/conflict/` 之前，文案分别为「提交被仓库的代码检查（lint）拦下，请按下方日志修复后重试」「提交被仓库的检查拦下，请按下方日志修复后重试」，`detail` 保留原始日志（URL 凭据仍被 `redactUrlCredentials` 抹掉）。
+- [x] **修复（后端）**：`output_error_full` 保留两个流（stderr 在前 = 实际发生顺序）+ `run_keep_both`，只给 `git_commit` / `git_amend`（工作流的「提交推送」走同一个 command）；`run()` 与其他命令不变，不把进度/警告噪音拼进所有错误。顺带把 `nothing to commit` 放开成 `nothing (?:added )?to commit` —— hook 通过但暂存区为空时 git 说的是 `nothing added to commit but untracked files present`，原来认不出、只能显示原文。
+- [x] **回归**：`src/lib/errors.test.ts` 用真实形态的 husky / lint-staged / eslint 输出钉住四类场景（明确的 lint 失败、通用 hook 失败、只有进度行 + git 自己的结论、真合并冲突），并保留「裸 403 认证失败仍是认证失败」；`git.rs` 用真实临时仓库 + 真实 `pre-commit` 脚本端到端覆盖：`output_error_full_keeps_both_streams`、`git_commit_surfaces_failing_pre_commit_hook`、`git_commit_keeps_git_diagnosis_after_clean_hook_progress`、`git_amend_surfaces_failing_pre_commit_hook`。**做过负向验证**：修复前后端第一条断言即红、后端报「实际: "✔ Preparing lint-staged..."」。
+
 ## 逐块暂存把正文里的类型标记误判成 Git 元数据（2026-12-03）
 
 - [x] **根因**：`worktree_preview_impl` 用 `text.contains("rename from ")`、`text.contains("diff --cc ")`、`text.contains("Binary files ")` 等检查整段 diff。普通文本文件的 hunk 正文同样可以出现这些字样，于是一个普通修改会被误判成重命名 / 冲突 / 二进制，逐块暂存入口被错误关闭。

@@ -179,13 +179,51 @@ fn output_error(out: &Output) -> String {
     format!("git 退出码 {}", out.status.code().unwrap_or(-1))
 }
 
+/// 失败时的诊断文本（**两个流都保留**），只给 commit / amend 用。
+///
+/// 为什么这两个命令不能只取 stderr：hook（husky / lint-staged）与 git 自己的结论天然分处
+/// 两边。实测 git 2.56 / Windows：
+///   - hook 的 stdout 与 stderr 都被 git 重定向进**自己的 stderr**（`stdout_to_stderr = 1`），
+///     所以 lint 报告确实在 stderr；
+///   - 但 hook 全通过、git 自己失败时（工作区干净 → `nothing to commit`），stderr 里只剩
+///     lint-staged 的 `✔` 进度行，结论只在 stdout。
+/// 只取 stderr 就会把几行 `✔ Preparing lint-staged...` 当成错误弹给用户。顺序按实际发生
+/// 的先后：hook 输出（stderr）在前，git 自己的结论（stdout）在后。
+///
+/// 刻意不推广到 run()：其他命令的 stderr 往往是进度/警告噪音，拼进来只会让提示变长变糊。
+fn output_error_full(out: &Output) -> String {
+    let err = String::from_utf8_lossy(&out.stderr);
+    let err = err.trim();
+    let sout = String::from_utf8_lossy(&out.stdout);
+    let sout = sout.trim();
+    match (err.is_empty(), sout.is_empty()) {
+        (false, false) => format!("{err}\n{sout}"),
+        (false, true) => err.to_string(),
+        (true, false) => sout.to_string(),
+        (true, true) => format!("git 退出码 {}", out.status.code().unwrap_or(-1)),
+    }
+}
+
 fn run(repo: &str, args: &[&str]) -> Result<String, String> {
+    run_with(repo, args, output_error)
+}
+
+/// 同 `run`，但失败时保留两个流的诊断（见 `output_error_full`）。
+fn run_keep_both(repo: &str, args: &[&str]) -> Result<String, String> {
+    run_with(repo, args, output_error_full)
+}
+
+fn run_with(
+    repo: &str,
+    args: &[&str],
+    on_fail: fn(&Output) -> String,
+) -> Result<String, String> {
     let limit = if is_network(args) { TIMEOUT_NETWORK } else { TIMEOUT_LOCAL };
     let out = output_with_timeout(git_command(repo, args), limit)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(output_error(&out))
+        Err(on_fail(&out))
     }
 }
 
@@ -1213,7 +1251,8 @@ pub async fn git_commit(repo: String, message: String) -> Result<(), String> {
         }
         // alias.commit=commit 强制用内置 commit，防止用户全局别名把提交劫持成“提交并推送”
         // 注意：post-commit hook 不受此控制，若仓库 hook 里有 push 仍会触发
-        run(
+        // run_keep_both：hook（husky/lint-staged）与 git 自己的结论分处两个流，缺一不可
+        run_keep_both(
             &repo,
             &["-c", "alias.commit=commit", "commit", "-m", &message],
         )
@@ -1591,7 +1630,8 @@ pub async fn git_amend(repo: String, message: Option<String>) -> Result<(), Stri
         } else {
             vec!["-c", "alias.commit=commit", "commit", "--amend", "-m", msg]
         };
-        run(&repo, &args).map(|_| ())
+        // 与 git_commit 一致：amend 同样会跑 pre-commit hook
+        run_keep_both(&repo, &args).map(|_| ())
     })
     .await
 }
@@ -3228,6 +3268,22 @@ mod tests {
         }
     }
 
+    /// 在临时仓库里写一个真实 hook（husky 风格就是普通的 shell 脚本）。
+    /// Windows 上 git 只看文件在不在；Unix 上必须补可执行位，否则 hook 被静默跳过，
+    /// 测试会变成「什么都没跑也绿」的假绿。同时钉死 core.hooksPath，
+    /// 免得开发机全局配置把 hook 目录换到别处。
+    fn write_hook(repo: &TempRepo, name: &str, body: &str) {
+        run(repo.path(), &["config", "core.hooksPath", ".git/hooks"]).unwrap();
+        let p = repo.0.join(".git").join("hooks").join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
     // ---------- 工作树解析 ----------
 
     #[test]
@@ -3535,6 +3591,125 @@ prunable gitdir file points to non-existent location
         assert!(
             err.contains("nothing to commit") || err.contains("nothing added"),
             "应回落取到 stdout 的诊断，实际: {err}"
+        );
+    }
+
+    /// commit/amend 专用的 output_error_full：两个流都有内容时必须**都保留**。
+    /// hook（husky / lint-staged）的进度与报告在 stderr，git 自己的结论在 stdout，
+    /// 丢掉任何一边都会给出看不懂的提示；只有一边有内容时与 output_error 行为一致。
+    #[test]
+    fn output_error_full_keeps_both_streams() {
+        let repo = TempRepo::new("botherr");
+        // 借一次真实的失败调用拿到非 0 的 ExitStatus，再改写两个流的内容
+        let mut out = output_with_timeout(
+            git_command(repo.path(), &["rev-parse", "--verify", "no-such-ref"]),
+            TIMEOUT_LOCAL,
+        )
+        .unwrap();
+        assert!(!out.status.success(), "用例前提：这条命令应当失败");
+
+        out.stderr = b"husky - pre-commit script failed (code 1)".to_vec();
+        out.stdout = b"nothing to commit, working tree clean".to_vec();
+        let both = output_error_full(&out);
+        assert!(
+            both.contains("husky") && both.contains("nothing to commit"),
+            "两个流都要保留，实际: {both:?}"
+        );
+        // 顺序 = 实际发生的先后：hook 先打印（被 git 收进 stderr），git 自己的结论在后
+        assert!(
+            both.find("husky").unwrap() < both.find("nothing to commit").unwrap(),
+            "hook 的报告应排在 git 自己的结论之前，实际: {both:?}"
+        );
+
+        // 只有一边有内容 → 与 output_error 一致
+        out.stdout.clear();
+        assert_eq!(output_error_full(&out), "husky - pre-commit script failed (code 1)");
+        out.stdout = b"nothing to commit, working tree clean".to_vec();
+        out.stderr.clear();
+        assert_eq!(output_error_full(&out), "nothing to commit, working tree clean");
+        // 两边都空 → 退出码兜底，别返回空串（前端会弹空白错误框）
+        out.stdout.clear();
+        assert!(
+            output_error_full(&out).starts_with("git 退出码"),
+            "两个流都空时要有退出码兜底"
+        );
+    }
+
+    /// 真实 pre-commit hook 拦下提交：hook 的 stdout **和** stderr 都被 git 重定向进自己的
+    /// stderr（`run_hooks_opt.stdout_to_stderr = 1`，实测 git 2.56 / Windows 确认）。
+    /// git_commit 必须把 lint 报告原样带回前端 —— 前端的 humanize 全靠这段文本判断
+    /// 「是 hook 拦下的」而不是「合并冲突 / 认证失败」。
+    #[test]
+    fn git_commit_surfaces_failing_pre_commit_hook() {
+        let repo = TempRepo::new("hookfail");
+        std::fs::write(repo.0.join("a.txt"), "a\n").unwrap();
+        run(repo.path(), &["add", "a.txt"]).unwrap();
+        // 一行进 hook 的 stdout、一行进 hook 的 stderr：两条都得活下来
+        write_hook(
+            &repo,
+            "pre-commit",
+            "#!/bin/sh\necho '✖ eslint found 1 problem'\necho 'husky - pre-commit script failed (code 1)' 1>&2\nexit 1\n",
+        );
+
+        let err = tauri::async_runtime::block_on(git_commit(repo.path().to_string(), "x".into()))
+            .expect_err("hook 退出码非 0 时提交必须失败");
+        assert!(
+            err.contains("eslint") && err.contains("husky"),
+            "hook 两个流的报告都要保留，实际: {err:?}"
+        );
+        // 提交确实没落地（不能只看错误文本）
+        assert!(
+            run(repo.path(), &["rev-parse", "--verify", "HEAD"]).is_err(),
+            "hook 失败时不应留下提交"
+        );
+    }
+
+    /// hook 全通过、**git 自己**随后失败：stderr 里只有 lint-staged 的 ✔ 进度行，
+    /// 真正的结论（nothing to commit）在 stdout。旧逻辑「stderr 非空就丢掉 stdout」
+    /// 会把进度行当错误弹出来，用户看不到原因。
+    #[test]
+    fn git_commit_keeps_git_diagnosis_after_clean_hook_progress() {
+        let repo = TempRepo::new("hookok");
+        std::fs::write(repo.0.join("a.txt"), "a\n").unwrap();
+        run(repo.path(), &["add", "a.txt"]).unwrap();
+        run(repo.path(), &["-c", "alias.commit=commit", "commit", "-m", "init"]).unwrap();
+        write_hook(
+            &repo,
+            "pre-commit",
+            "#!/bin/sh\necho '✔ Preparing lint-staged...'\nexit 0\n",
+        );
+
+        // 工作区干净 → git 在 stdout 说 nothing to commit，stderr 只剩进度行
+        let err = tauri::async_runtime::block_on(git_commit(repo.path().to_string(), "empty".into()))
+            .expect_err("没有可提交内容时必须失败");
+        assert!(
+            err.contains("nothing to commit"),
+            "git 自己的结论不能被进度行挤掉，实际: {err:?}"
+        );
+        assert!(
+            err.contains("lint-staged"),
+            "hook 应当真的跑过（否则这条用例测不到双流合并），实际: {err:?}"
+        );
+    }
+
+    /// amend 与 commit 共用同一段执行逻辑，同样要能带回 hook 的失败报告。
+    #[test]
+    fn git_amend_surfaces_failing_pre_commit_hook() {
+        let repo = TempRepo::new("amendhook");
+        std::fs::write(repo.0.join("a.txt"), "a\n").unwrap();
+        run(repo.path(), &["add", "a.txt"]).unwrap();
+        run(repo.path(), &["-c", "alias.commit=commit", "commit", "-m", "init"]).unwrap();
+        write_hook(
+            &repo,
+            "pre-commit",
+            "#!/bin/sh\necho 'husky - pre-commit script failed (code 1)'\nexit 1\n",
+        );
+
+        let err = tauri::async_runtime::block_on(git_amend(repo.path().to_string(), None))
+            .expect_err("hook 退出码非 0 时 amend 必须失败");
+        assert!(
+            err.contains("husky"),
+            "amend 也要带回 hook 的失败报告，实际: {err:?}"
         );
     }
 

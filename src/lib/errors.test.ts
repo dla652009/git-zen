@@ -106,6 +106,81 @@ assert(humanize("error: Cannot delete branch 'x' checked out at 'D:/a'").msg.inc
 assert(humanize("error: branch 'conflict' not found").msg.includes("分支不存在"), "分支名含 conflict");
 assert(humanize("error: branch 'x403y' not found").msg.includes("分支不存在"), "分支名含 403");
 
+// ---- 仓库 hook（husky / lint-staged / eslint）拦下提交：必须排在泛匹配之前 ----
+// 实测（git 2.56 / Windows）：pre-commit hook 的 stdout **和** stderr 都被 git 重定向进
+// 自己的 stderr，于是送进 humanize 的是一段 eslint / lint-staged / husky 的混合文本。
+// 里面的文件名（src/lib/conflict.ts）与「✖ 403 problems (403 errors…)」汇总会命中
+// /conflict/ 与 /403/ 这两条泛匹配，被人话翻成「产生合并冲突」「认证失败」——
+// 而真实结论只有一句：hook 没过。
+const hookLint = `husky - pre-commit script started
+✔ Preparing lint-staged...
+✖ eslint found 3 problems:
+  /repo/src/lib/conflict.ts
+  error  403: Unexpected any  @typescript-eslint/no-explicit-any
+✖ 403 problems (403 errors, 0 warnings)
+husky - pre-commit script failed (code 1)`;
+const lintHint = humanize(hookLint);
+assert(lintHint.msg.includes("lint"), "hook 里的 eslint 失败要明确说是代码检查（lint）");
+assert(!lintHint.msg.includes("合并冲突"), "lint 报告里的 conflict 文件名不能被说成合并冲突");
+assert(!lintHint.msg.includes("认证失败"), "lint 汇总里的 403 不能被说成认证失败");
+assert(lintHint.msg.includes("按下方日志"), "人话给不出具体修法时必须指向原始日志");
+assert(lintHint.detail?.includes("✖ 403 problems"), "原始日志必须原样保留");
+
+// 认不出 lint 工具的自定义 hook（pre-commit 里跑自己的脚本）同样要说是 hook 拦下的，
+// 但不能冒充成 lint —— 两种场景的下一步动作不一样
+const genericHook = `[pre-commit] 请先运行 pnpm gen:i18n
+husky - pre-commit script failed (code 1)`;
+assert(
+  humanize(genericHook).msg.includes("提交被仓库的检查拦下"),
+  "通用 hook 失败要说清是仓库检查拦下的",
+);
+assert(!humanize(genericHook).msg.includes("lint"), "没 lint 工具署名时不能冒充 lint 失败");
+
+const prePush = `husky - pre-push script failed (code 1)
+error: failed to push some refs to '../remote.git'`;
+assert(humanize(prePush).msg.startsWith("推送被仓库的检查拦下"), "pre-push 失败要指出推送被拦");
+assert(humanize(`✖ 1 problem (1 error, 0 warnings)\n${prePush}`).msg.startsWith("推送被仓库的代码检查（lint）拦下"), "pre-push lint 失败要指出推送被拦");
+
+// lint-staged **全通过**时也会往 stderr 打 ✔ 进度行，那不是错误：git 自己随后才失败
+// （没有暂存内容），结论在 stdout。Rust 侧 commit/amend 已把两个流拼起来，这里必须按
+// git 的话说，不能把「lint-staged」当成 hook 失败。
+const progressOnly = `✔ Preparing lint-staged...
+✔ Running tasks for staged files...
+On branch main
+nothing to commit, working tree clean`;
+const afterCleanHook = humanize(progressOnly).msg;
+assert(afterCleanHook.includes("没有可提交的内容"), "只有进度行不算 hook 失败，要按 git 自己的结论说");
+assert(!afterCleanHook.includes("按下方日志"), "hook 没失败时不能说成被检查拦下");
+
+// 也有仓库直接在 pre-commit 里跑 eslint，没有 husky / lint-staged 的署名：
+// 报告里只剩 eslint 自己的汇总和文件名，这些照样不能被 403 / conflict 抢走
+assert(
+  humanize("✖ 403 problems (403 errors, 0 warnings)").msg.includes("lint"),
+  "裸 eslint 汇总里的 403 不能被说成认证失败",
+);
+assert(
+  humanize(
+    `src/lib/conflict.ts
+  1:1  error  Unexpected any  @typescript-eslint/no-explicit-any
+
+✖ 1 problem (1 error, 0 warnings)`,
+  ).msg.includes("lint"),
+  "eslint 报告里叫 conflict 的文件不能被说成合并冲突",
+);
+// 但真的 403 认证失败还得是认证失败：新规则只认「lint 报告的形状」，不是见到 403 就抢
+assert(
+  humanize(
+    "fatal: unable to access 'https://example.com/o/r.git/': The requested URL returned error: 403",
+  ).msg.includes("认证失败"),
+  "真正的 403 认证失败仍走认证文案",
+);
+
+// 反过来：真的合并冲突不能被 hook 规则抢走 —— 两者都是多行输出，长得很像
+const realConflict = `Auto-merging a.txt
+CONFLICT (content): Merge conflict in a.txt
+Automatic merge failed; fix conflicts and then commit the result.`;
+assert(humanize(realConflict).msg.includes("合并冲突"), "真冲突仍走冲突文案");
+
 // Windows 保留设备名：git 读不出来必然 ENOENT，必须给能照着做的提示而不是原始 stderr。
 // 真实报错形如：
 //   error: open("CON"): No such file or directory

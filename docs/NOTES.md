@@ -2011,3 +2011,23 @@ println!("cargo:rerun-if-changed=tauri.conf.json");
 先过 `aiUnavailableReason()`（与工作流「AI 生成提交信息」同一个判定），命中就直接把
 「已关闭 / 未配置 Base URL / 缺 Key」写在行内，不发请求。失败一律留在行内、
 草稿不清、同一个按钮重试：这个控件在弹窗里，弹一个错误框会盖掉用户正在填的表单。
+
+### hook 的 stdout 被 git 塞进自己的 stderr；commit/amend 两个流都要留
+
+实测（git 2.56 / Windows，临时仓库 + 真实 `pre-commit` 脚本）：
+
+- hook 自己的 **stdout 与 stderr 都进 git 的 stderr**（`run_hooks_opt.stdout_to_stderr = 1`），
+  所以 lint 报告确实在 stderr —— 但前提是 hook **失败**。
+- hook **通过**后 git 自己失败时（工作区干净 → `nothing to commit, working tree clean`），
+  stderr 里只剩 lint-staged 的 `✔ Preparing lint-staged...` 进度行，结论只在 **stdout**。
+
+于是「stderr 非空就用 stderr」对 commit/amend 是错的：错误框正文会变成一行 `✔` 进度。
+`output_error_full` 两个流都保留（stderr 在前 = 实际发生的先后），只给 `git_commit` /
+`git_amend` 用（`run_keep_both`）；`run()` 保持原样 —— 其它命令的 stderr 多是进度/警告噪音，
+拼进来只会让提示变长变糊。
+
+配套的前端判定同理：**不能只看「文本里出现过 lint-staged / conflict / 403」**，
+`✔` 进度行不是失败，泛匹配会把它后面的结论抢成「合并冲突」「认证失败」。
+`lib/errors.ts` 的 `hookFailureKind()` 要求真有失败标记，两条 hook 规则排在
+`/403/` 与 `/conflict/` 之前；判定写在谓词里、规则正则恒真，避免「正则看着匹配、
+结论却是另一条规则给的」这种漂移。
