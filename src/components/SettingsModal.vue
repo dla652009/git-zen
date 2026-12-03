@@ -26,12 +26,22 @@ import * as api from "../gitApi";
 import { aiVerify, isAbortError } from "../ai";
 import { readJsonObject } from "../lib/safeJson";
 import { humanizeMsg } from "../lib/errors";
+import {
+  activePresetOf,
+  hasErrors,
+  readIdentityStore,
+  setActivePreset,
+  validateIdentity,
+  writeIdentityStore,
+  type IdentityFieldErrors,
+} from "../lib/commitIdentity";
 import { workflows } from "../workflowStore";
 import { newFlowId, type BranchRef, type Workflow, type WorkflowStep } from "../workflow";
 import { exportFileName, parseWorkflowFile, toFileText, uniqueName } from "../lib/workflowIO";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Badge, Button, Input, Spinner, Select, Switch, Tooltip } from "@/components/ui";
 import CommitHeatmap from "./CommitHeatmap.vue";
+import IdentityPresetField from "./IdentityPresetField.vue";
 
 const props = defineProps<{
   repo: string;
@@ -58,6 +68,8 @@ const emit = defineEmits<{
   "open-url": [url: string];
   /** origin 地址保存成功；App 侧按仓库校验后同步 remoteRaw 并刷新状态 */
   "remote-changed": [repo: string, url: string];
+  /** 提交身份写入成功（或关联变化）：App 侧让提交面板重新读取实际身份 */
+  "identity-changed": [repo: string];
 }>();
 
 // 草稿编辑，保存才写回（写回后 watcher 自动持久化+生效）
@@ -185,6 +197,23 @@ const originHasCredentials = computed(() =>
 // 用户信息是仓库级 git config，不属于应用设置，单独存取
 const userName = ref("");
 const userEmail = ref("");
+// 当前仓库关联的预设 id；空 = 自定义。关联本身也是本机偏好，保存时随身份一起落库
+const activePresetId = ref("");
+// 身份字段的行内校验结果（名字/邮箱成对：填了任意一项就必须两项齐全）
+const userErrors = ref<IdentityFieldErrors>({});
+// 手改身份即视为「不再关联预设」，避免保存后关联指向一份对不上的配置
+function onUserIdentityInput() {
+  activePresetId.value = "";
+  userErrors.value = {};
+}
+// 选择预设、导入值时也把旧的行内错误清掉（保存时会重新校验）
+watch([userName, userEmail], () => {
+  userErrors.value = {};
+});
+// 预设库增删改即时落本机：让提交面板立刻按新的关联刷新显示
+function onPresetLibraryChanged() {
+  if (props.repo) emit("identity-changed", props.repo);
+}
 onMounted(async () => {
   if (props.repo) {
     originRepo.value = props.repo;
@@ -204,6 +233,7 @@ onMounted(async () => {
   remoteLink.value = custom || originUrl.value;
   remoteLinkDirty.value = false;
   if (!props.repo) return;
+  activePresetId.value = activePresetOf(readIdentityStore(), props.repo)?.id ?? "";
   try {
     const [n, e] = await api.getUser(props.repo);
     userName.value = n;
@@ -262,6 +292,35 @@ async function save() {
       return;
     }
   }
+  // 提交身份按「打开设置时的仓库」写回：先校验，再 await 写入；失败留在用户页并就地报错
+  const remoteRepo = originRepo.value;
+  if (remoteRepo) {
+    const errors = validateIdentity({ name: userName.value, email: userEmail.value });
+    userErrors.value = errors;
+    if (hasErrors(errors)) {
+      tab.value = "user";
+      return;
+    }
+    const n = userName.value.trim();
+    const em = userEmail.value.trim();
+    if (n || em) {
+      try {
+        await api.configUser(remoteRepo, n, em);
+      } catch (e) {
+        // 写入失败是事件，借邮箱下方那行就地显示；不关窗，避免用户以为已保存
+        userErrors.value = { email: humanizeMsg(e) };
+        tab.value = "user";
+        return;
+      }
+    }
+    // 只有「实际写进去的值就是这份预设」时才保留关联；手改或不一致一律解除，
+    // 否则提交面板会长期显示「不来自预设」
+    const store = readIdentityStore();
+    const preset = store.presets.find((p) => p.id === activePresetId.value);
+    const keep = !!preset && preset.name === n && preset.email === em;
+    writeIdentityStore(setActivePreset(store, remoteRepo, keep ? preset.id : null));
+    emit("identity-changed", remoteRepo);
+  }
   // 保存不再顺手做网络验通：断网时连主题、字号都改不了是本末倒置，
   // 连通性交给 AI 页的「测试连接」按钮，结果就地显示。
   // 命名规则由 AI 生成面板直接写 settings，不在本弹窗的草稿里（draft 是打开时的快照）。
@@ -271,11 +330,6 @@ async function save() {
   // settings 的 watcher 只在「值真的变了」时触发，预览过的情况下它可能认为没变
   // （比如预览成 A → 又点回 B → 保存时 settings 里本来也是 B）
   restoreSettings();
-  // 用户信息与网页链接都按「打开设置时的仓库」写回；异步切仓库也不能串到新仓库
-  const remoteRepo = originRepo.value;
-  if (remoteRepo && (userName.value.trim() || userEmail.value.trim())) {
-    api.configUser(remoteRepo, userName.value.trim(), userEmail.value.trim()).catch(() => {});
-  }
   // 仓库链接写回 per-repo map
   const links = readJsonObject<Record<string, string>>("gz.remoteLinks", {});
   const link = remoteLink.value.trim();
@@ -753,18 +807,52 @@ const NAV = [
             <section>
               <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">提交者信息</h3>
               <div class="space-y-3">
-                <div class="settings-field-row flex items-center gap-3">
-                  <label for="settings-user-name" class="w-16 shrink-0 text-xs text-muted-foreground">名字</label>
-                  <Input id="settings-user-name" v-model="userName" placeholder="提交历史中显示的名字" />
+                <div class="settings-field-row flex items-start gap-3">
+                  <label for="settings-user-name" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">名字</label>
+                  <div class="min-w-0 flex-1">
+                    <Input
+                      id="settings-user-name"
+                      v-model="userName"
+                      placeholder="提交历史中显示的名字"
+                      :aria-invalid="!!userErrors.name"
+                      :aria-describedby="userErrors.name ? 'settings-user-name-err' : undefined"
+                      @input="onUserIdentityInput"
+                    />
+                    <p v-if="userErrors.name" id="settings-user-name-err" class="mt-1 text-xs text-destructive">
+                      {{ userErrors.name }}
+                    </p>
+                  </div>
                 </div>
-                <div class="settings-field-row flex items-center gap-3">
-                  <label for="settings-user-email" class="w-16 shrink-0 text-xs text-muted-foreground">邮箱</label>
-                  <Input id="settings-user-email" v-model="userEmail" placeholder="you@example.com" />
+                <div class="settings-field-row flex items-start gap-3">
+                  <label for="settings-user-email" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">邮箱</label>
+                  <div class="min-w-0 flex-1">
+                    <Input
+                      id="settings-user-email"
+                      v-model="userEmail"
+                      placeholder="you@example.com"
+                      :aria-invalid="!!userErrors.email"
+                      :aria-describedby="userErrors.email ? 'settings-user-email-err' : undefined"
+                      @input="onUserIdentityInput"
+                    />
+                    <p v-if="userErrors.email" id="settings-user-email-err" class="mt-1 text-xs text-destructive">
+                      {{ userErrors.email }}
+                    </p>
+                  </div>
                 </div>
               </div>
               <p class="mt-2 text-xs text-muted-foreground">
                 保存到当前仓库的 git config（{{ props.repo || "未选择仓库" }}）
               </p>
+            </section>
+
+            <section v-if="props.repo">
+              <IdentityPresetField
+                :repo="props.repo"
+                v-model:name="userName"
+                v-model:email="userEmail"
+                v-model:active-id="activePresetId"
+                @changed="onPresetLibraryChanged"
+              />
             </section>
 
             <!-- 提交热力图（只统计上方邮箱名下的提交） -->

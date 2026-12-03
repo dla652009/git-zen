@@ -2601,6 +2601,8 @@ function askUndoCommit() {
 // 而 stash 的 index 是**位置**（stash@{0}、stash@{1}…）：删掉一条之后其余记录整体前移，
 // 列表若不跟着重取，下一次「恢复」就会落到另一条记录上 —— 不只是显示不对。
 const stashRev = ref(0);
+// 提交身份预设保存成功后自增，让提交面板重读实际生效的身份（它不在 run() 的重拉列表里）
+const identityRev = ref(0);
 // 删除 stash 记录（不恢复内容，不可找回）
 function askStashDrop(index: number, subject: string) {
   openConfirm({
@@ -3377,6 +3379,7 @@ onUnmounted(() => {
           :busy="busy"
           :commit-count="commits.length"
           :stash-rev="stashRev"
+          :identity-rev="identityRev"
           :op="op ?? undefined"
           @op-continue="doOpContinue"
           @action="(fn: () => Promise<unknown>) => run(fn)"
@@ -3608,6 +3611,7 @@ onUnmounted(() => {
       @install-update="installUpdate()"
       @open-url="(u: string) => openUrl(u).catch(() => {})"
       @remote-changed="onRemoteChanged"
+      @identity-changed="identityRev++"
       @close="showSettings = false"
     />
     </Transition>

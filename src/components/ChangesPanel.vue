@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, reactive, watch, nextTick, type Component } from "vue";
+import { ref, computed, reactive, watch, nextTick, onMounted, type Component } from "vue";
 import {
   Plus,
   Undo2,
@@ -22,6 +22,7 @@ import {
   List,
   Search,
   X,
+  User,
 } from "@lucide/vue";
 import * as api from "../gitApi";
 import type { Status, StatusFile, StashEntry } from "../gitApi";
@@ -31,6 +32,13 @@ import { settings } from "../settings";
 import { humanizeMsg } from "../lib/errors";
 import { readCommitConvention } from "../lib/repoDocs";
 import { isUnmerged } from "../lib/conflict";
+import {
+  activePresetOf,
+  compareIdentity,
+  readIdentityStore,
+  type IdentityPreset,
+  type IdentityValue,
+} from "../lib/commitIdentity";
 import { relDateText } from "../lib/relDate";
 import { buildFileRows, displayPath, tailName, type FileRow } from "../lib/fileTree";
 import {
@@ -52,6 +60,8 @@ const props = defineProps<{
   commitCount: number; // 已加载提交数：>0 才可 amend，>1 才可撤销（根提交无 HEAD~1）
   /** App 每改动一次 stash 就自增：菜单开着时据此重取列表（index 是位置，过期列表会点错记录） */
   stashRev?: number;
+  /** 设置页保存身份预设后自增：据此重读实际生效的 user.name / user.email */
+  identityRev?: number;
   /** 进行中的多步操作（合并/拣选/撤销/变基）：冲突全解决后要给「完成」出口 */
   op?: { operation: string; display?: string; conflicts: string[] };
 }>();
@@ -89,6 +99,70 @@ watch(
     aiHint.value = false;
   },
 );
+
+// ---- 提交身份：显示实际生效的 user.name / user.email ----
+// git config 读的是合并后的有效值，所以被全局配置或环境覆盖时也会如实显示；
+// 若仓库关联了预设而实际值对不上，明确标出「不来自预设」，不拿预设值冒充。
+const identity = ref<IdentityValue | null>(null); // null = 读取中
+const identityErr = ref("");
+const identityPreset = ref<IdentityPreset | null>(null);
+
+async function loadIdentity() {
+  const repo = props.repo;
+  identityErr.value = "";
+  identity.value = null; // 切仓库/刷新期间显示「读取中」，不拿上一个仓库的值顶替
+  identityPreset.value = null;
+  if (!repo) {
+    identity.value = { name: "", email: "" };
+    return;
+  }
+  try {
+    const [name, email] = await api.getUser(repo);
+    if (repo !== props.repo) return; // 读取期间切走了：旧仓库结果不写回
+    identity.value = { name, email };
+  } catch (e) {
+    if (repo !== props.repo) return;
+    identity.value = { name: "", email: "" };
+    identityErr.value = humanizeMsg(e);
+  }
+  if (repo === props.repo) identityPreset.value = activePresetOf(readIdentityStore(), repo);
+}
+onMounted(loadIdentity);
+watch(() => props.repo, loadIdentity);
+watch(() => props.identityRev, loadIdentity);
+
+const identityCmp = computed(() =>
+  compareIdentity(identity.value ?? { name: "", email: "" }, identityPreset.value),
+);
+const identityIncomplete = computed(() => {
+  const c = identityCmp.value;
+  return c.source === "none" || !c.name || !c.email;
+});
+const identityWarning = computed(() => !!identityErr.value || identityIncomplete.value);
+const identityText = computed(() => {
+  if (!props.repo) return "未选择仓库";
+  if (identityErr.value) return "读取提交身份失败";
+  if (identity.value === null) return "读取中…";
+  const c = identityCmp.value;
+  if (c.source === "none") return "未配置提交身份，提交可能失败";
+  const pair = `${c.name || "（未配置姓名）"} <${c.email || "（未配置邮箱）"}>`;
+  if (c.source === "preset") return pair;
+  return c.presetLabel ? `${pair}（不来自预设「${c.presetLabel}」）` : pair;
+});
+const identityTitle = computed(() => {
+  if (identityErr.value) return identityErr.value;
+  if (identity.value === null) return "正在读取当前仓库的 user.name / user.email";
+  const c = identityCmp.value;
+  const lines = [`实际生效：${c.name || "（未配置姓名）"} <${c.email || "（未配置邮箱）"}>`];
+  if (c.source === "none") {
+    lines.push("仓库与全局都没有配置 user.name / user.email，提交会失败。请到设置 › 用户信息填写。");
+  } else if (!c.name || !c.email) {
+    lines.push("姓名或邮箱不完整，提交可能失败。");
+  }
+  if (c.source === "preset") lines.push(`来自预设「${c.presetLabel}」。`);
+  else if (c.presetLabel) lines.push(`与预设「${c.presetLabel}」不一致，当前值来自其他配置。`);
+  return lines.join("\n");
+});
 
 // ---- amend / 撤销上次提交：改写历史，确认框在 App 侧 ----
 function askAmend() {
@@ -962,6 +1036,17 @@ async function genCommitMsg() {
             AI 生成
           </Button>
         </Tooltip>
+      </div>
+      <!-- 实际生效的提交身份：不静默用空串；与预设不一致时如实标注来源 -->
+      <div
+        class="flex min-w-0 items-center gap-1.5 text-xs"
+        :class="identityWarning ? 'text-[var(--c-conf)]' : 'text-muted-foreground'"
+        :title="identityTitle"
+        aria-live="polite"
+      >
+        <User class="size-3 shrink-0" aria-hidden="true" />
+        <span class="shrink-0">提交身份</span>
+        <span class="truncate" :class="identityWarning ? '' : 'text-foreground'">{{ identityText }}</span>
       </div>
       <!-- 字号钉在 text-fixed（固定 px，不跟随「设置 → 字号」）：这里是右栏最大的文字，
            跟着字号放大到 16-17px 会挤掉可见行数 -->
