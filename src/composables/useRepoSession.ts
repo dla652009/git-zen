@@ -86,14 +86,22 @@ export function useRepoSession(opts: {
     }
   }
 
-  /** 执行一次 Fetch 并记录结果。失败不打扰界面，但保留失败标记供就地重试。 */
+  /**
+   * 执行一次 Fetch 并记录结果。失败不打扰界面，但保留失败标记供就地重试。
+   * 同一仓库可能重叠（后台 fetchOnce + 手动刷新）：失败只认该仓库最新一次尝试，
+   * 否则「先发起、后返回」的旧失败会把新一次成功覆盖成失败。成功总是记 —— refs 确实更新了。
+   */
+  const fetchAttempts = new Map<string, number>();
+  let fetchAttemptSeq = 0;
   async function fetchRemote(path: string): Promise<boolean> {
+    const attempt = ++fetchAttemptSeq;
+    fetchAttempts.set(path, attempt);
     try {
       await api.fetchAll(path);
       recordFetchSuccess(fetchStore, path);
       return true;
     } catch {
-      recordFetchFailure(fetchStore, path);
+      if (fetchAttempts.get(path) === attempt) recordFetchFailure(fetchStore, path);
       return false;
     }
   }
@@ -203,7 +211,8 @@ export function useRepoSession(opts: {
       if (!ok) return;
       if (repo.value !== path || busy.value) return;
       const [s, b] = await Promise.all([api.status(path), api.branches(path)]);
-      if (repo.value !== path) return;
+      // 重叠的 fetchOnce 只让最后发起的那次回写，旧的晚返回不能覆盖新状态
+      if (repo.value !== path || seq !== fetchSeq) return;
       status.value = s;
       branchList.value = b;
       // 缓存快照同步更新，避免切回时又恢复 fetch 前的旧 status
