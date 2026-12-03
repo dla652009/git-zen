@@ -9,9 +9,9 @@ import {
   openCodeGoUserAgent,
 } from "./lib/aiProvider";
 import { settings } from "./settings";
+import { t } from "./i18n";
 
 const TIMEOUT_MS = 30_000;
-const TIMEOUT_MSG = "AI 请求超时（30s）";
 
 // 进行中的请求。用户关掉 AI 弹窗后请求没必要再跑满 30s，统一取消。
 const inflight = new Set<AbortController>();
@@ -21,7 +21,7 @@ let abortSeq = 0;
 
 /** 用户主动取消（关弹窗）——UI 见到它应当静默，不要弹错误 */
 export class AiAbortError extends Error {
-  constructor(message = "AI 请求已取消") {
+  constructor(message = t("ai.cancelled")) {
     super(message);
     this.name = "AiAbortError";
   }
@@ -81,15 +81,15 @@ async function aiFetch(
     return await abortable(fetch(url, { ...init, signal: ac.signal }), ac.signal);
   } catch (e) {
     if (ac.signal.aborted) {
-      throw timedOut ? new Error(TIMEOUT_MSG) : new AiAbortError();
+      throw timedOut ? new Error(t("ai.timeout")) : new AiAbortError();
     }
     // 原始错误必须带出来：插件的 scope 拦截、DNS 失败、证书错误在界面上长得一模一样，
     // 统一替换成「网络不通」时根本无从定位（本地 Base URL 连不上就是这么被藏起来的）
     const raw = e instanceof Error ? e.message : String(e);
     if (/url not allowed on the configured scope/i.test(raw)) {
-      throw new Error(`${netMsg} —— 该地址不在应用的网络白名单内（${raw}）`);
+      throw new Error(t("ai.scopeBlocked", { msg: netMsg, raw }));
     }
-    throw new Error(`${netMsg}（${raw}）`);
+    throw new Error(t("ai.networkWithDetail", { msg: netMsg, raw }));
   } finally {
     clearTimeout(timer);
     inflight.delete(ac);
@@ -105,24 +105,24 @@ export function clipForAI(text: string, maxChars = 16_000): string {
   if (cut < maxChars - 2000) cut = maxChars; // 整段没有换行（超长单行）：只能硬切
   const head = text.slice(0, cut);
   const safe = /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head;
-  return `${safe}\n…（diff 过长已截断，原文共 ${text.length} 字符）`;
+  return `${safe}\n${AI_PROMPTS.truncated(text.length)}`;
 }
 
 function statusToText(status: number): string {
   switch (status) {
     case 401:
     case 403:
-      return "API Key 无效或没有权限";
+      return t("ai.http401");
     case 404:
-      return "接口不存在：检查 Base URL 是否以 /v1 结尾、模型名是否正确";
+      return t("ai.http404");
     case 429:
-      return "请求过于频繁（限频），稍后再试";
+      return t("ai.http429");
     case 500:
     case 502:
     case 503:
-      return "AI 服务端错误，稍后再试";
+      return t("ai.http5xx");
     default:
-      return `AI 请求失败（HTTP ${status}）`;
+      return t("ai.httpOther", { status });
   }
 }
 
@@ -132,11 +132,11 @@ function statusToText(status: number): string {
  * 「未配置」「已关闭」「缺 Key」三者的处置完全不同。
  */
 export function aiUnavailableReason(): string | null {
-  if (settings.aiEnabled !== "on") return "AI 功能已关闭（设置 › AI 可开启）";
-  if (!settings.aiBaseUrl.trim()) return "未配置 AI Base URL（设置 › AI）";
+  if (settings.aiEnabled !== "on") return t("ai.unavailable.off");
+  if (!settings.aiBaseUrl.trim()) return t("ai.unavailable.noUrl");
   // 本地服务（Ollama / LM Studio）本来就不需要 Key
   if (!settings.aiApiKey.trim() && !settings.aiBaseUrl.includes("localhost")) {
-    return "未配置 AI API Key（设置 › AI；本地模型可忽略此项）";
+    return t("ai.unavailable.noKey");
   }
   return null;
 }
@@ -154,7 +154,7 @@ export async function aiComplete(
   system: string,
   user: string,
 ): Promise<string> {
-  if (!settings.aiBaseUrl.trim()) throw new Error("未配置 AI Base URL");
+  if (!settings.aiBaseUrl.trim()) throw new Error(t("ai.err.noBaseUrl"));
   return chatComplete({
     baseUrl: settings.aiBaseUrl,
     apiKey: settings.aiApiKey,
@@ -188,7 +188,7 @@ async function chatComplete(o: ChatOptions): Promise<string> {
       // Go 的会话头只属于官方端点：禁止跟随重定向，避免被带到别的 origin 后仍带着它
       ...(isGo ? { maxRedirections: 0 } : {}),
     },
-    "网络不通：无法连接 AI 服务",
+    t("ai.err.network"),
   );
   if (!res.ok) {
     // 把服务端返回的真实原因带出来（如 model not found / 配额不足），否则无法定位生成失败的原因
@@ -204,9 +204,7 @@ async function chatComplete(o: ChatOptions): Promise<string> {
     }
     // 取消会把错误响应体的读取掐断，这时别把「用户取消」报成 HTTP 失败
     if (seq !== abortSeq) throw new AiAbortError();
-    throw new Error(
-      `${statusToText(res.status)}${detail ? `：${detail}` : ""}`,
-    );
+    throw new Error(t("ai.httpDetail", { msg: statusToText(res.status), detail }));
   }
   let data: { choices?: { message?: { content?: string } }[] };
   try {
@@ -216,12 +214,10 @@ async function chatComplete(o: ChatOptions): Promise<string> {
   } catch {
     // 取消会把响应体流掐断，这不是「返回了坏内容」
     if (seq !== abortSeq) throw new AiAbortError();
-    throw new Error(
-      "AI 返回了无法解析的内容（非 JSON），请检查 Base URL 是否正确",
-    );
+    throw new Error(t("ai.err.badJson"));
   }
   const content = data.choices?.[0]?.message?.content?.trim();
-  if (!content) throw new Error("AI 返回了空内容");
+  if (!content) throw new Error(t("ai.err.empty"));
   return content;
 }
 
@@ -247,24 +243,35 @@ export async function aiVerify(
   const res = await aiFetch(
     req.url,
     { headers: req.headers },
-    "网络不通：无法连接该 Base URL",
+    t("ai.err.verifyNetwork"),
   );
   if (!res.ok) throw new Error(statusToText(res.status));
 }
 
 // 功能点提示词集中在这
 export const AI_PROMPTS = {
+  /** diff 截断说明属于提示词内容（不是界面文案），放在这里一起豁免扫描 */
+  truncated(total: number) {
+    return `…（diff 过长已截断，原文共 ${total} 字符）`;
+  },
   verify: {
     // 设置页「测试连接」在 OpenCode Go 上走真实生成：只验 /models 过不了会话头校验
     system: "你是连通性检测助手。只输出 ok，不要任何解释。",
     user: "ping",
   },
   commitMessage: {
+    /** 用户消息里的中文脚手架也属于提示词（不是界面文案），统一收在这里 */
+    user(diff: string, convention?: string) {
+      return `${
+        convention ? `【仓库贡献规范】\n${convention}\n\n` : ""
+      }【暂存区 diff】\n${diff}`;
+    },
     // 统一规范：Conventional Commits + 祈使语气 + 无尾句号，不跟仓库历史风格走。
     // 历史风格推断的毛病是「照着色子学」，仓库里本来就有不规范的提交时会被带偏；
     // 固定规范让输出可预期，仓库自己写明的规范（CONTRIBUTING.md 等）仍可覆盖。
     // 只基于 diff 本身，不臆造行为。
     system(lang: string, convention?: string) {
+      const langName = lang === "en" ? "English" : "中文";
       return `你是资深工程师。根据给定的暂存区 diff 写一条 Git 提交信息。
 
 规则：
@@ -285,13 +292,20 @@ ${convention}`
           : ""
       }
 
-只输出提交信息本身，不要任何解释或 Markdown 标记。提交信息语言：${lang}。`;
+只输出提交信息本身，不要任何解释或 Markdown 标记。提交信息语言：${langName}。`;
     },
   },
   mrDescription: {
+    /** 用户消息脚手架（源/目标分支 + diff） */
+    user(src: string, dst: string, diff: string, convention?: string) {
+      return `${
+        convention ? `【仓库贡献规范】\n${convention}\n\n` : ""
+      }【${src} 相对 ${dst} 的 diff】\n${diff}`;
+    },
     // 与 commitMessage 同源：统一规范（不跟仓库历史风格走），convention 文档优先。
     // 输出是「标题 + 空行 + 正文」的纯文本，前端按第一行/其余解析（lib/mrUrl.ts parseMrDraft）。
     system(lang: string, convention?: string) {
+      const langName = lang === "en" ? "English" : "中文";
       return `你是资深工程师。根据「当前分支相对目标分支的 diff」写一条合并请求（MR/PR）的标题与描述。
 
 规则：
@@ -307,7 +321,7 @@ ${convention}`
           : ""
       }
 
-输出格式：第一行标题，空一行，然后正文。不要 Markdown 标题标记（#）、不要代码块包裹、不要任何解释。标题与描述语言：${lang}。`;
+输出格式：第一行标题，空一行，然后正文。不要 Markdown 标题标记（#）、不要代码块包裹、不要任何解释。标题与描述语言：${langName}。`;
     },
   },
   branchName: {
@@ -345,6 +359,20 @@ ${rule}
     },
   },
   fileEvolution: {
+    /** 单次改动的 diff 片段标题（提示词内容，不是界面文案） */
+    entry(hash: string, date: string, subject: string, diff: string) {
+      return `--- ${hash}（${date} ${subject}）---\n${diff}`;
+    },
+    /** 用户消息：文件路径 + 提交时间线 + 关键 diff 片段 */
+    user(path: string, commitCount: number, timeline: string, diffs: string) {
+      return `【文件】${path}
+
+【提交时间线（新→旧，最多 40 条；该文件共 ${commitCount} 个提交）】
+${timeline || "（无提交历史）"}
+
+【若干次关键改动的 diff（旧→新）】
+${diffs || "（取不到 diff）"}`;
+    },
     system: `你是资深工程师。给定一个文件的历史提交时间线与若干次关键改动的 diff 片段，用中文讲清「这个文件为什么长成现在这样」。
 
 结构：
@@ -368,6 +396,10 @@ ${rule}
       "你是资深工程师。这是一个合并冲突文件的 combined diff（双状态列分别表示相对 ours/theirs 两个版本的增删）。用中文解读：先用一句话说明双方各改了什么、为什么可能冲突，再用要点列出每处冲突区域双方的意图与建议的解决方向。只做只读解读，不要输出代码补丁。",
   },
   releaseNotes: {
+    /** 用户消息：仓库名 + 范围 + 提交清单 */
+    user(repoName: string, from: string, log: string) {
+      return `【仓库】${repoName}\n【范围】${from ? `${from}..HEAD` : "全部提交"}\n\n${log}`;
+    },
     system: `你是发布负责人。根据给定的提交清单（hash/日期/作者/主题）生成一份中文 Release Notes（Markdown）：
 1. 按变更性质分组：新功能 / 问题修复 / 优化重构 / 其他；琐碎的内部提交（chore、ci 等）归入「其他」或省略。
 2. 每条一行，描述用户可感知的变化（意思相近的提交合并成一条），格式：- 描述 (hash)。

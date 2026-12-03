@@ -5,6 +5,7 @@
 // （trim 一边有一边没有、前缀去重判据不同），用户就会看到 feat/x 却建出 featfeat/x ——
 // 这类事故光靠肉眼比不上一次共用函数。校验同理：一个入口收得下、另一个收不下，
 // 等于同一份 AI 输出在两边行为不同。
+import { t } from "../i18n/index.ts";
 
 /** AI 后缀的合法形状：小写单词，单个连字符连接，可用数字；首尾与连续 - 都不允许 */
 const SUFFIX_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -23,8 +24,9 @@ const WRAPPERS: Record<string, string> = {
   "`": "`",
   '"': '"',
   "'": "'",
-  "“": "”",
-  "‘": "’",
+  // 中文弯引号：用码点拼，避免源码里出现需要逐字核对的全角标点
+  [String.fromCharCode(0x201c)]: String.fromCharCode(0x201d),
+  [String.fromCharCode(0x2018)]: String.fromCharCode(0x2019),
 };
 
 /**
@@ -70,18 +72,14 @@ export function cleanAiBranchSuffix(raw: string, customRule?: string): string {
   if (!custom) s = s.toLowerCase();
 
   const shown = raw.trim().slice(0, 80);
-  if (!s) throw new Error(`AI 返回了空内容（原始输出：${shown || "空"}）`);
+  if (!s) throw new Error(t("branchAi.err.empty", { raw: shown || t("common.none") }));
   if (s.length > SUFFIX_MAX)
-    throw new Error(`AI 返回的名称太长（${s.length} 字符，上限 ${SUFFIX_MAX}）：${s.slice(0, 80)}`);
+    throw new Error(t("branchAi.err.tooLong", { len: s.length, max: SUFFIX_MAX, text: s.slice(0, 80) }));
   if (custom) {
     if (!isGitSafeSuffix(s))
-      throw new Error(
-        `AI 返回的名称不是合法的 Git 分支名（${s}）：只接受字母、数字、-、_、.，且不能以 - 或 . 开头、不能以 . 或 .lock 结尾`,
-      );
+      throw new Error(t("branchAi.err.invalid", { name: s }));
   } else if (!SUFFIX_RE.test(s)) {
-    throw new Error(
-      `AI 返回的不是合法的分支名后缀（${s}）：只接受英文小写 kebab-case，如 fix-login-timeout`,
-    );
+    throw new Error(t("branchAi.err.notKebab", { name: s }));
   }
   return s;
 }

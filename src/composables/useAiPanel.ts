@@ -9,6 +9,7 @@ import type { Status, TagEntry } from "../gitApi";
 import { AI_PROMPTS, aiComplete, clipForAI, aiCacheRead, aiCacheWrite, aiCacheDelete, isAbortError } from "../ai";
 import { settings } from "../settings";
 import { humanizeMsg } from "../lib/errors";
+import { t } from "../i18n/index.ts";
 
 export function useAiPanel(opts: {
   repo: Ref<string>;
@@ -91,7 +92,7 @@ export function useAiPanel(opts: {
       // saveDialog 也要放进 try：插件调用失败（ACL 未授权 / 后端异常）时它会 reject，
       // 放在 try 外面就成了一次「点了保存、什么都没发生、也没有提示」的未处理 rejection
       const target = await saveDialog({
-        title: "保存 AI Review 报告",
+        title: t("session.ai.saveReviewTitle"),
         defaultPath: `AI-review-${opts.status.value?.branch ?? "branch"}-${new Date().toISOString().slice(0, 10)}.md`,
         filters: [{ name: "Markdown", extensions: ["md"] }],
       });
@@ -117,11 +118,11 @@ export function useAiPanel(opts: {
   const notesOptions = computed(() => {
     const items: { value: string; label: string }[] = [];
     if (notesLatest.value)
-      items.push({ value: notesLatest.value, label: `最近标签 ${notesLatest.value}` });
+      items.push({ value: notesLatest.value, label: t("session.ai.latestTag", { tag: notesLatest.value }) });
     for (const t of opts.tags()) {
       if (t.name !== notesLatest.value) items.push({ value: t.name, label: t.name });
     }
-    if (!items.length) items.push({ value: "__all__", label: "全部提交（仓库还没有标签）" });
+    if (!items.length) items.push({ value: "__all__", label: t("session.ai.allCommitsNoTags") });
     return items;
   });
 
@@ -149,13 +150,15 @@ export function useAiPanel(opts: {
       const from = notesFrom.value === "__all__" ? "" : notesFrom.value;
       const list = await api.commitsRange(path, from);
       if (!list.length) {
-        notesErr.value = "该范围内没有提交";
+        notesErr.value = t("session.ai.noCommitsInRange");
         return;
       }
-      const user =
-        `【仓库】${path.split(/[\\/]/).pop() || path}\n【范围】${from ? `${from}..HEAD` : "全部提交"}\n\n` +
-        list.map((c) => `${c.hash} ${c.date} ${c.author} ${c.subject}`).join("\n");
-      notesText.value = await aiComplete(AI_PROMPTS.releaseNotes.system, clipForAI(user));
+      const repoName = path.split(/[\\/]/).pop() || path;
+      const log = list.map((c) => `${c.hash} ${c.date} ${c.author} ${c.subject}`).join("\n");
+      notesText.value = await aiComplete(
+        AI_PROMPTS.releaseNotes.system,
+        clipForAI(AI_PROMPTS.releaseNotes.user(repoName, from, log)),
+      );
     } catch (e) {
       if (isAbortError(e)) return; // 关弹窗取消，不是失败
       notesErr.value = humanizeMsg(e);
@@ -168,7 +171,7 @@ export function useAiPanel(opts: {
     try {
       // 同上：saveDialog 的 rejection 也要落到错误提示里
       const target = await saveDialog({
-        title: "保存 Release Notes",
+        title: t("session.ai.saveNotesTitle"),
         defaultPath: `Release-notes-${new Date().toISOString().slice(0, 10)}.md`,
         filters: [{ name: "Markdown", extensions: ["md"] }],
       });

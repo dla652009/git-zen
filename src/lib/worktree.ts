@@ -5,6 +5,7 @@
 // 所有推导都放这里，是为了让「同一个工作树在弹窗和 tab 上的名字必须一致」这件事
 // 只在一个地方定义 —— 两处各算一次，迟早出现列表叫 A、标签页叫 B。
 import type { WorktreeEntry } from "../gitApi";
+import { t } from "../i18n/index.ts";
 
 export interface WorktreeRow extends WorktreeEntry {
   /** 目录末段名，列表里当标题显示 */
@@ -141,9 +142,19 @@ export function findSelf(
  * detached 不说「游离 HEAD」——标签栏那么窄，用户也未必知道这个词。
  */
 export const FLAG_LABEL: Record<WorktreeFlag, string> = {
-  main: "主",
-  detached: "无分支",
-  locked: "已锁定",
-  missing: "目录已丢失",
-  prunable: "可清理",
+  get main() {
+    return t("worktree.flag.main");
+  },
+  get detached() {
+    return t("worktree.flag.detached");
+  },
+  get locked() {
+    return t("worktree.flag.locked");
+  },
+  get missing() {
+    return t("worktree.flag.missing");
+  },
+  get prunable() {
+    return t("worktree.flag.prunable");
+  },
 };

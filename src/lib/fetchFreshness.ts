@@ -8,6 +8,7 @@
 // 再配合重试入口，比把时间抹掉更诚实。
 import { relFrom } from "./relDate.ts";
 import { normPath } from "./worktree.ts";
+import { t } from "../i18n/index.ts";
 
 export interface FetchFreshnessState {
   /** 最近一次成功 Fetch 的时刻（epoch ms）；从未成功为 null */
@@ -75,7 +76,7 @@ export function fetchFreshnessLabel(
 ): string {
   const base =
     state.lastSuccessAt === null
-      ? "尚未获取"
-      : `${relFrom(Math.floor(state.lastSuccessAt / 1000), now)}获取`;
-  return state.failed ? `${base}（本次获取失败）` : base;
+      ? t("lib.fetch.never")
+      : t("lib.fetch.at", { time: relFrom(Math.floor(state.lastSuccessAt / 1000), now) });
+  return state.failed ? t("lib.fetch.failed", { base }) : base;
 }

@@ -2,6 +2,8 @@
 // 刻意不做条件/循环/变量赋值——那是一键流与自动化平台的分界线（见 docs/archive/TASKS.md「明确不做」）。
 // 执行器在 App.vue（依赖 api/status/AI），本文件只放可独立自检的纯逻辑。
 
+import { t, type MessageKey } from "./i18n/index.ts";
+
 // 分支引用：固定名 / $起始分支（进入工作流时记录的当前分支）/ 运行时输入（确认阶段填写）
 export type BranchRefMode = "fixed" | "start" | "ask";
 export interface BranchRef {
@@ -57,48 +59,69 @@ export function newFlowId(): string {
 export function describeStep(s: WorkflowStep, startBranch?: string): string {
   const refLabel = (r: BranchRef) =>
     r.mode === "fixed"
-      ? r.name || "（未填分支名）"
+      ? r.name || t("workflow.step.branchEmpty")
       : r.mode === "start"
-        ? `起始分支${startBranch ? `（${startBranch}）` : ""}`
-        : r.label?.trim() || "运行时输入的分支";
+        ? startBranch
+          ? t("workflow.ref.startWith", { branch: startBranch })
+          : t("workflow.ref.start")
+        : r.label?.trim() || t("workflow.ref.runtime");
   switch (s.kind) {
     case "checkout":
-      return `切换到 ${refLabel(s.ref)}`;
+      return t("workflow.step.checkout", { ref: refLabel(s.ref) });
     case "checkoutRemote":
-      return `检出远程分支 ${s.name.trim() ? `origin/${s.name.trim()}` : "（未填分支名）"}（先拉取，落后则快进）`;
+      return t("workflow.step.checkoutRemote", {
+        name: s.name.trim() ? `origin/${s.name.trim()}` : t("workflow.step.branchEmpty"),
+      });
     case "pull":
-      return "拉取远程更新";
+      return t("workflow.step.pull");
     case "push":
-      return "推送当前分支";
+      return t("workflow.step.push");
     case "merge":
-      return `合并 ${refLabel(s.ref)} 到当前分支`;
+      return t("workflow.step.merge", { ref: refLabel(s.ref) });
     case "createBranch": {
       const fixed = s.name?.trim();
-      if (fixed) return `新建分支 ${s.prefix?.trim() ? s.prefix.trim() + fixed : fixed}`;
-      return `新建分支（运行时输入名称${s.prefix ? `，默认前缀 ${s.prefix}` : ""}）`;
+      if (fixed) {
+        return t("workflow.step.createBranchFixed", {
+          name: s.prefix?.trim() ? s.prefix.trim() + fixed : fixed,
+        });
+      }
+      return s.prefix
+        ? t("workflow.step.createBranchDynamicPrefix", { prefix: s.prefix })
+        : t("workflow.step.createBranchDynamic");
     }
     case "switchBack":
-      return `切回起始分支${startBranch ? `（${startBranch}）` : ""}`;
+      return startBranch
+        ? t("workflow.step.switchBackWith", { branch: startBranch })
+        : t("workflow.step.switchBack");
     // 「不存在则跳过」写在这里：确认弹窗是用户唯一一次通读整套动作的机会，
     // 让他提前知道「这条不会因为分支已删而失败」
     case "deleteBranch":
-      return `删除本地分支 ${s.name.trim() || "（未填分支名）"}（强制 -D，不存在则跳过）`;
+      return t("workflow.step.deleteBranch", {
+        name: s.name.trim() || t("workflow.step.branchEmpty"),
+      });
     case "deleteRemoteBranch": {
       const name = s.name.trim();
       // 名字已带 origin/ 就原样显示：拼两遍会写成 origin/origin/foo，看着像删错了对象
       const full = name.startsWith("origin/") ? name : `origin/${name}`;
-      return `删除远程分支 ${name ? full : "（未填分支名）"}（不存在则跳过）`;
+      return t("workflow.step.deleteRemoteBranch", {
+        name: name ? full : t("workflow.step.branchEmpty"),
+      });
     }
     case "createMr": {
       const dst = s.dst.trim();
       const src = s.src?.trim();
-      const from = src ? src : "当前分支";
-      return `打开新建 MR 页：${from} → ${dst || "（未填目标分支）"}`;
+      const from = src ? src : t("workflow.step.createMrCurrent");
+      return t("workflow.step.createMr", {
+        from,
+        dst: dst || t("workflow.step.createMrNoDst"),
+      });
     }
     case "commitPush":
       return s.msgSource === "ai"
-        ? "提交并推送（AI 生成信息，无改动跳过）"
-        : `提交并推送（固定信息：${s.message || "未填"}，无改动跳过）`;
+        ? t("workflow.step.commitPushAi")
+        : t("workflow.step.commitPushFixed", {
+            message: s.message || t("workflow.step.messageEmpty"),
+          });
   }
 }
 
@@ -122,18 +145,25 @@ export interface InputSlot {
 export function flowInputSlots(wf: Workflow): InputSlot[] {
   const slots: InputSlot[] = [];
   wf.steps.forEach((s, index) => {
-    const at = `第 ${index + 1} 步`;
+    const at = t("workflow.slot.stepIndex", { n: index + 1 });
     if (s.kind === "createBranch") {
       // 名字写死就不再占输入槽：确认弹窗里少一个空白输入框，
       // 也避免用户以为「这里能改名字」—— 改名字要去编辑流程
       if (s.name?.trim()) return;
       const prefix = s.prefix?.trim() ?? "";
-      slots.push({ index, label: `${at} 新建分支名`, placeholder: `${prefix}分支名`, branch: { prefix } });
+      slots.push({
+        index,
+        label: t("workflow.slot.branchName", { step: at }),
+        placeholder: t("workflow.slot.branchPlaceholder", { prefix }),
+        branch: { prefix },
+      });
     } else if ((s.kind === "checkout" || s.kind === "merge") && s.ref.mode === "ask") {
       slots.push({
         index,
-        label: `${at} ${s.kind === "checkout" ? "切换到" : "合并到当前分支"}`,
-        placeholder: s.ref.label?.trim() || "分支名",
+        label: t(s.kind === "checkout" ? "workflow.slot.checkout" : "workflow.slot.merge", {
+          step: at,
+        }),
+        placeholder: s.ref.label?.trim() || t("workflow.slot.defaultBranchPlaceholder"),
       });
     }
   });
@@ -155,10 +185,11 @@ export function defaultBranchPrefix(stepPrefix: string, configured: string[]): s
 }
 
 // 首次启动种子模板（深拷贝：用户编辑不能改到种子常量）
-const SEEDS: Workflow[] = [
+// 名字存键而不是文案：seedWorkflows() 按「首次启动时」的语言落盘，之后就是用户数据
+const SEEDS: { id: string; nameKey: MessageKey; steps: WorkflowStep[] }[] = [
   {
     id: "seed-new-branch",
-    name: "起新分支",
+    nameKey: "workflow.seed.newBranch",
     steps: [
       { kind: "checkout", ref: { mode: "fixed", name: "master" } },
       { kind: "pull" },
@@ -167,7 +198,7 @@ const SEEDS: Workflow[] = [
   },
   {
     id: "seed-release-dev",
-    name: "发布到 dev",
+    nameKey: "workflow.seed.releaseDev",
     steps: [
       { kind: "commitPush", msgSource: "ai" },
       { kind: "checkout", ref: { mode: "fixed", name: "release/dev" } },
@@ -179,5 +210,9 @@ const SEEDS: Workflow[] = [
 ];
 
 export function seedWorkflows(): Workflow[] {
-  return JSON.parse(JSON.stringify(SEEDS)) as Workflow[];
+  return SEEDS.map((s) => ({
+    id: s.id,
+    name: t(s.nameKey),
+    steps: JSON.parse(JSON.stringify(s.steps)) as WorkflowStep[],
+  }));
 }

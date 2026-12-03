@@ -5,6 +5,7 @@
 // 2. 组名不在选项卡顺序里的（刚在别处改过分组、数据还没同步）按字母接在后面 ——
 //    丢行比顺序不对严重得多
 // 3. 未分组的仓库放最后一节，且只在真的存在未分组仓库时才出现这一节
+import { t } from "../i18n/index.ts";
 
 export interface GroupableRow {
   path: string;
@@ -48,7 +49,7 @@ export function splitByGroup<T extends GroupableRow>(
     rows: byGroup.get(g)!,
   }));
   if (ungrouped.length) {
-    out.push({ key: UNGROUPED_KEY, label: "未分组", rows: ungrouped });
+    out.push({ key: UNGROUPED_KEY, label: t("lib.group.ungrouped"), rows: ungrouped });
   }
   return out;
 }

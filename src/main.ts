@@ -20,7 +20,7 @@ app.config.errorHandler = (err, instance, info) => {
   const opts = instance?.$options as unknown as
     | { name?: string; __name?: string }
     | undefined;
-  const name = opts?.name ?? opts?.__name ?? "未命名组件";
+  const name = opts?.name ?? opts?.__name ?? "(anonymous component)";
   console.error(`[git-zen] 组件异常（${name} / ${info}）:`, err);
 };
 

@@ -3,6 +3,7 @@ import type { Status } from "../gitApi";
 import { imeGuard } from "../lib/imeGuard";
 import AiBranchNameField from "./AiBranchNameField.vue";
 import { Button, Input, Select } from "@/components/ui";
+import { t } from "@/i18n";
 
 // open 与草稿都留在 App.vue（overlayLayers 的 Esc 分层关闭表要指向 open，见 AGENTS.md 硬性规则 6）
 const open = defineModel<boolean>("open", { required: true });
@@ -34,30 +35,30 @@ const imeConfirm = imeGuard(() => emit("confirm"));
     >
       <div class="dialog-shell w-dlg-md surface rounded-lg pop-in">
         <header class="dialog-header">
-          <div id="dlg-create-branch-title" class="dialog-title">新建分支</div>
+          <div id="dlg-create-branch-title" class="dialog-title">{{ t("branches.create.title") }}</div>
         </header>
         <div class="dialog-body space-y-4">
           <div class="dialog-two-fields">
             <label class="dialog-field text-xs">
-              <span class="font-medium">分支前缀</span>
-              <Select v-model="prefix" label="分支前缀" :options="[{ value: '', label: '无前缀' }, ...prefixes.map((p: string) => ({ value: p, label: p }))]" />
+              <span class="font-medium">{{ t("branches.create.prefix") }}</span>
+              <Select v-model="prefix" :label="t('branches.create.prefix')" :options="[{ value: '', label: t('branches.create.noPrefix') }, ...prefixes.map((p: string) => ({ value: p, label: p }))]" />
             </label>
             <label class="dialog-field text-xs">
-              <span class="font-medium">分支名称</span>
-              <Input v-model="name" placeholder="输入分支名称" @keydown.enter.prevent="imeConfirm" />
+              <span class="font-medium">{{ t("branches.create.name") }}</span>
+              <Input v-model="name" :placeholder="t('branches.create.namePlaceholder')" @keydown.enter.prevent="imeConfirm" />
             </label>
           </div>
           <!-- 需求名 + AI 生成：与工作流「新建分支」槽同一块组件、同一套校验与回填 -->
-          <AiBranchNameField v-model:name="name" :prefix="prefix" label="分支名称" :disabled="busy" />
+          <AiBranchNameField v-model:name="name" :prefix="prefix" :label="t('branches.create.name')" :disabled="busy" />
           <div class="rounded-sm border border-border bg-muted p-3 text-xs leading-relaxed">
-            <span class="text-muted-foreground">基于当前分支</span>
+            <span class="text-muted-foreground">{{ t("branches.create.basedOn") }}</span>
             <div class="mt-1 break-all font-mono">{{ status?.branch || '—' }}</div>
-            <p class="mt-1 text-muted-foreground">创建成功后自动切换到新分支。</p>
+            <p class="mt-1 text-muted-foreground">{{ t("branches.create.note") }}</p>
           </div>
         </div>
         <footer class="dialog-footer">
-          <Button variant="ghost" size="sm" @click="open = false">取消</Button>
-          <Button variant="default" size="sm" :disabled="!name.trim() || busy" @click="emit('confirm')">创建分支</Button>
+          <Button variant="ghost" size="sm" @click="open = false">{{ t("common.cancel") }}</Button>
+          <Button variant="default" size="sm" :disabled="!name.trim() || busy" @click="emit('confirm')">{{ t("branches.create.submit") }}</Button>
         </footer>
       </div>
     </div>

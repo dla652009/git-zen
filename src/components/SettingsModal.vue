@@ -55,6 +55,7 @@ import { newFlowId, type BranchRef, type Workflow, type WorkflowStep } from "../
 import { exportFileName, parseWorkflowFile, toFileText, uniqueName } from "../lib/workflowIO";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Badge, Button, Input, Spinner, Select, Switch, Tooltip } from "@/components/ui";
+import { t } from "@/i18n";
 import CommitHeatmap from "./CommitHeatmap.vue";
 import IdentityPresetField from "./IdentityPresetField.vue";
 
@@ -108,11 +109,13 @@ watch(
 );
 
 // ---- 模式 × 配色方案 ----
-const MODE_OPTIONS: { id: Settings["themeMode"]; label: string; icon: Component }[] = [
-  { id: "light", label: "浅色", icon: Sun },
-  { id: "dark", label: "深色", icon: Moon },
-  { id: "system", label: "跟随系统", icon: Monitor },
-];
+const MODE_OPTIONS = computed<{ id: Settings["themeMode"]; label: string; icon: Component }[]>(
+  () => [
+    { id: "light", label: t("settings.mode.light"), icon: Sun },
+    { id: "dark", label: t("settings.mode.dark"), icon: Moon },
+    { id: "system", label: t("settings.mode.system"), icon: Monitor },
+  ],
+);
 
 /** 当前生效的明暗（跟随系统时按系统偏好）—— 决定列出哪一组方案 */
 const previewMode = computed<ThemeMode>(() =>
@@ -157,19 +160,16 @@ function closeWithoutSaving() {
   restoreSettings();
   emit("close");
 }
-const tab = ref<
-  "user" | "ai" | "appearance" | "personal" | "workflow" | "remote" | "shortcuts" | "about"
->(
-  (props.initialTab as
-    | "user"
-    | "ai"
-    | "appearance"
-    | "personal"
-    | "workflow"
-    | "remote"
-    | "shortcuts"
-    | "about") || "user"
-);
+type SettingsTab =
+  | "user"
+  | "ai"
+  | "appearance"
+  | "personal"
+  | "workflow"
+  | "remote"
+  | "shortcuts"
+  | "about";
+const tab = ref<SettingsTab>((props.initialTab as SettingsTab) || "user");
 
 // AI 连通性自测。原来这件事在「保存」里顺手做，结果是网络一断连设置都改不了——
 // 连通性属于「想知道就问」的问题，改成显式按钮，保存只管保存。
@@ -182,7 +182,7 @@ async function testConn() {
   testResult.value = null;
   try {
     await aiVerify(draft.aiBaseUrl, draft.aiApiKey, draft.aiModel);
-    testResult.value = { ok: true, msg: "连接成功" };
+    testResult.value = { ok: true, msg: t("settings.connOk") };
   } catch (e) {
     // 关弹窗会 abortAi()：那是用户自己的动作，不算失败
     if (isAbortError(e)) return;
@@ -269,7 +269,7 @@ function setDefaultRemote(name: string) {
   writeDefaultRemotePrefs(next);
   defaultRemote.value = name;
   remoteErr.value = "";
-  remoteMsg.value = `默认远程已设为「${name}」。只影响本应用发起、且当前分支没有上游的操作。`;
+  remoteMsg.value = t("settings.remote.defaultSet", { name });
 }
 
 /** 重命名/删除远程后，origin 地址与远程列表都可能变了；不覆盖用户正在编辑的草稿 */
@@ -310,7 +310,7 @@ async function confirmRename() {
     return;
   }
   if (remotes.value.some((r) => r.name === newName)) {
-    st.err = `已存在远程「${newName}」`;
+    st.err = t("settings.remote.exists", { name: newName });
     return;
   }
   remoteBusy.value = true;
@@ -323,7 +323,7 @@ async function confirmRename() {
     if (target !== props.repo) return;
     renaming.value = null;
     remoteErr.value = "";
-    remoteMsg.value = `远程「${st.name}」已重命名为「${newName}」；指向它的上游已一并更新。`;
+    remoteMsg.value = t("settings.remote.renamed", { old: st.name, new: newName });
     await refreshOriginAfterRemoteChange(target);
     await loadRemotes();
   } catch (e) {
@@ -355,7 +355,7 @@ async function confirmDelete() {
     if (target !== props.repo) return;
     deleting.value = null;
     remoteErr.value = "";
-    remoteMsg.value = `已删除远程「${name}」及其远程跟踪引用。`;
+    remoteMsg.value = t("settings.remote.deleted", { name });
     await refreshOriginAfterRemoteChange(target);
     await loadRemotes();
   } catch (e) {
@@ -425,7 +425,7 @@ async function saveOrigin(): Promise<boolean> {
   // 地址输入框属于打开设置时的仓库；异步期间即使切走，也只写回这个仓库
   const target = originRepo.value;
   if (!target) {
-    originErr.value = "请先在左侧选择一个仓库";
+    originErr.value = t("settings.remote.noRepoSelected");
     return false;
   }
   if (originSaving.value) return false;
@@ -435,7 +435,7 @@ async function saveOrigin(): Promise<boolean> {
   // originUrl 来自 git remote get-url（已展开 insteadOf）；没改动时这里直接返回，
   // 不会把展开后的 URL 反写进 git 配置
   if (url === originUrl.value) {
-    originMsg.value = "地址未变化";
+    originMsg.value = t("settings.remote.unchanged");
     return true;
   }
   originSaving.value = true;
@@ -446,7 +446,7 @@ async function saveOrigin(): Promise<boolean> {
     // 用户自定义过或正在编辑的草稿不动
     if (!remoteLinkCustom.value && !remoteLinkDirty.value) remoteLink.value = url;
     emit("remote-changed", target, url);
-    originMsg.value = "已保存。关闭设置后回到推送流程重新点击即可。";
+    originMsg.value = t("settings.remote.saved");
     return true;
   } catch (e) {
     originErr.value = humanizeMsg(e);
@@ -498,7 +498,11 @@ async function save() {
   // 连通性交给 AI 页的「测试连接」按钮，结果就地显示。
   // 命名规则由 AI 生成面板直接写 settings，不在本弹窗的草稿里（draft 是打开时的快照）。
   // 整对象写回旧快照会覆盖掉期间在其他入口改过的规则；这里保留保存瞬间的实时值。
-  Object.assign(settings, draft, { aiBranchRule: settings.aiBranchRule });
+  Object.assign(settings, draft, {
+    aiBranchRule: settings.aiBranchRule,
+    // 语言是立即生效的独立设置，draft 里存的是打开弹窗时的旧值，不能在这里覆盖回去
+    language: settings.language,
+  });
   // 外观可能早被 previewAppearance 画上去了，这里用权威值再画一次：
   // settings 的 watcher 只在「值真的变了」时触发，预览过的情况下它可能认为没变
   // （比如预览成 A → 又点回 B → 保存时 settings 里本来也是 B）
@@ -537,7 +541,11 @@ function confirmDeleteFlow() {
   if (wfExpanded.value === w.id) wfExpanded.value = "";
 }
 function addFlow() {
-  const wf: Workflow = { id: newFlowId(), name: `工作流 ${workflows.length + 1}`, steps: [] };
+  const wf: Workflow = {
+    id: newFlowId(),
+    name: t("settings.wf.defaultName", { n: workflows.length + 1 }),
+    steps: [],
+  };
   workflows.push(wf);
   wfExpanded.value = wf.id;
 }
@@ -555,11 +563,14 @@ async function exportFlows(list: Workflow[], title: string) {
     const target = await saveDialog({
       title,
       defaultPath: exportFileName(list),
-      filters: [{ name: "工作流配置", extensions: ["json"] }],
+      filters: [{ name: t("settings.wf.configFilter"), extensions: ["json"] }],
     });
     if (!target) return;
     await api.writeTextFile(target, toFileText(list));
-    ioMsg.value = { kind: "ok", text: `已导出 ${list.length} 个工作流` };
+    ioMsg.value = {
+      kind: "ok",
+      text: t("settings.wf.exported", { count: list.length }),
+    };
   } catch (e) {
     ioMsg.value = { kind: "err", text: humanizeMsg(e) };
   } finally {
@@ -573,9 +584,9 @@ async function importFlows() {
   ioMsg.value = null;
   try {
     const picked = await openDialog({
-      title: "导入工作流配置",
+      title: t("settings.wf.importTitle"),
       multiple: false,
-      filters: [{ name: "工作流配置", extensions: ["json"] }],
+      filters: [{ name: t("settings.wf.configFilter"), extensions: ["json"] }],
     });
     // 取消对话框返回 null，不是错误
     if (!picked || Array.isArray(picked)) return;
@@ -594,7 +605,9 @@ async function importFlows() {
     }
     ioMsg.value = {
       kind: "ok",
-      text: `已导入 ${res.workflows.length} 个工作流${res.skipped ? `（跳过 ${res.skipped} 个无法识别）` : ""}`,
+      text:
+        t("settings.wf.imported", { count: res.workflows.length }) +
+        (res.skipped ? t("settings.wf.skipped", { count: res.skipped }) : ""),
     };
   } catch (e) {
     ioMsg.value = { kind: "err", text: humanizeMsg(e) };
@@ -609,7 +622,7 @@ function copyFlow(w: Workflow) {
   if (i < 0) return;
   const copy: Workflow = JSON.parse(JSON.stringify(w));
   copy.id = newFlowId();
-  copy.name = `${w.name} 副本`;
+  copy.name = t("settings.wf.copyName", { name: w.name });
   copy.pinned = false; // 钉住名额只有 3 个，副本不该悄悄占掉一个
   workflows.splice(i + 1, 0, copy);
   wfExpanded.value = copy.id;
@@ -655,8 +668,10 @@ function togglePin(w: Workflow) {
   else if (pinnedCount.value < PIN_LIMIT) w.pinned = true;
 }
 function pinHint(w: Workflow): string {
-  if (w.pinned) return "取消钉住";
-  return pinnedCount.value >= PIN_LIMIT ? `最多钉 ${PIN_LIMIT} 个` : "钉到工具栏";
+  if (w.pinned) return t("settings.wf.pinHintUnpin");
+  return pinnedCount.value >= PIN_LIMIT
+    ? t("settings.wf.pinHintLimit", { count: PIN_LIMIT })
+    : t("settings.wf.pinHintToolbar");
 }
 
 // 步骤类型图标：流程骨架一眼可辨，不必读文字
@@ -674,12 +689,12 @@ const STEP_ICONS: Record<WorkflowStep["kind"], Component> = {
   deleteRemoteBranch: CloudOff,
 };
 // 会动到工作区或可能中途卡住的步骤，执行前先给个交代
-const DANGER_HINTS: Partial<Record<WorkflowStep["kind"], string>> = {
-  merge: "合并可能产生冲突，冲突时流程会停在这一步",
-  commitPush: "有改动时会 git add -A 把工作区全部改动（含未跟踪文件）一起提交",
-  deleteBranch: "强制 -D 删除：未合并的提交会直接丢失，只能靠时间线找回",
-  deleteRemoteBranch: "直接删掉远程仓库上的分支，别人拉取后也会看到它消失",
-};
+const DANGER_HINTS = computed<Partial<Record<WorkflowStep["kind"], string>>>(() => ({
+  merge: t("settings.wf.dangerMerge"),
+  commitPush: t("settings.wf.dangerCommitPush"),
+  deleteBranch: t("settings.wf.dangerDeleteBranch"),
+  deleteRemoteBranch: t("settings.wf.dangerDeleteRemoteBranch"),
+}));
 
 // 拖拽之外的键盘路径：Alt+↑/↓（拖拽对纯键盘用户不可达）
 function moveStep(w: Workflow, i: number, d: -1 | 1) {
@@ -707,19 +722,19 @@ function isRefspec(name: string): boolean {
 function missingHint(): string {
   const k = newStepKind.value;
   if ((k === "checkout" || k === "merge") && newStepMode.value === "fixed")
-    return "请先填分支名，或把模式改成「起始分支」/「运行时输入」";
+    return t("settings.wf.missingBranch");
   if (k === "commitPush" && newStepMsgSource.value === "fixed")
-    return "请先填固定提交信息，或把信息来源改成「AI 生成」";
+    return t("settings.wf.missingCommitMessage");
   if ((k === "deleteBranch" || k === "deleteRemoteBranch") && !newStepName.value.trim())
-    return "请先填要删除的分支名";
+    return t("settings.wf.missingDeleteName");
   if (k === "deleteRemoteBranch" && isRefspec(newStepName.value))
-    return "远程删除只接受分支名本身（如 feat/x），refs/… / +… / foo:bar 会在执行时被拒";
+    return t("settings.wf.missingRefspecRemote");
   if (k === "checkoutRemote" && !newStepName.value.trim())
-    return "请先填要检出的远程分支名（不带 origin/）";
+    return t("settings.wf.missingRemoteBranch");
   if (k === "checkoutRemote" && isRefspec(newStepName.value))
-    return "只填分支名本身（如 release/dev），不要写 refs/… / +… / foo:bar";
-  if (k === "createMr" && !newStepName.value.trim()) return "请先填 MR 的目标分支（如 dev）";
-  return "当前配置不完整，请检查后再添加";
+    return t("settings.wf.missingRemoteRefspec");
+  if (k === "createMr" && !newStepName.value.trim()) return t("settings.wf.missingMrTarget");
+  return t("settings.wf.missingIncomplete");
 }
 function addStep(w: Workflow) {
   const s = buildDraftStep();
@@ -800,29 +815,31 @@ function buildDraftStep(): WorkflowStep | null {
     }
   }
 }
-const KIND_LABELS: Record<WorkflowStep["kind"], string> = {
-  checkout: "切换分支",
-  checkoutRemote: "检出远程分支",
-  pull: "拉取",
-  commitPush: "提交推送",
-  push: "推送",
-  merge: "合并",
-  createBranch: "新建分支",
-  switchBack: "切回起始分支",
-  createMr: "提 MR",
-  deleteBranch: "删除分支",
-  deleteRemoteBranch: "删除远程分支",
-};
-const STEP_KIND_OPTIONS = Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }));
-const REF_MODE_OPTIONS = [
-  { value: "fixed", label: "固定名" },
-  { value: "start", label: "起始分支" },
-  { value: "ask", label: "运行时输入" },
-];
-const MSG_SOURCE_OPTIONS = [
-  { value: "ai", label: "AI 生成" },
-  { value: "fixed", label: "固定文本" },
-];
+const KIND_LABELS = computed<Record<WorkflowStep["kind"], string>>(() => ({
+  checkout: t("settings.wf.kindCheckout"),
+  checkoutRemote: t("settings.wf.kindCheckoutRemote"),
+  pull: t("settings.wf.kindPull"),
+  commitPush: t("settings.wf.kindCommitPush"),
+  push: t("settings.wf.kindPush"),
+  merge: t("settings.wf.kindMerge"),
+  createBranch: t("settings.wf.kindCreateBranch"),
+  switchBack: t("settings.wf.kindSwitchBack"),
+  createMr: t("settings.wf.kindCreateMr"),
+  deleteBranch: t("settings.wf.kindDeleteBranch"),
+  deleteRemoteBranch: t("settings.wf.kindDeleteRemoteBranch"),
+}));
+const STEP_KIND_OPTIONS = computed(() =>
+  Object.entries(KIND_LABELS.value).map(([value, label]) => ({ value, label })),
+);
+const REF_MODE_OPTIONS = computed(() => [
+  { value: "fixed", label: t("settings.wf.refModeFixed") },
+  { value: "start", label: t("settings.wf.refModeStart") },
+  { value: "ask", label: t("settings.wf.refModeAsk") },
+]);
+const MSG_SOURCE_OPTIONS = computed(() => [
+  { value: "ai", label: t("settings.wf.msgSourceAi") },
+  { value: "fixed", label: t("settings.wf.msgSourceFixed") },
+]);
 function refOf(s: WorkflowStep): BranchRef | null {
   return s.kind === "checkout" || s.kind === "merge" ? s.ref : null;
 }
@@ -830,53 +847,50 @@ function refOf(s: WorkflowStep): BranchRef | null {
 // 固定快捷键，仅展示（后续可做成可配置）。
 // 这份清单是「界面承诺」，必须与实现同步 —— 改键位时同时改这里。
 // 别按记忆写：它曾经就与实现对不上（写着「双击分支」，而代码早已改成单击）。
-const SHORTCUT_GROUPS: { title: string; items: [string, string][] }[] = [
+const SHORTCUT_GROUPS = computed<{ title: string; items: [string, string][] }[]>(() => [
   {
-    title: "全局",
+    title: t("settings.shortcuts.groupGlobal"),
     items: [
-      ["Ctrl + P", "仓库切换器（模糊搜索，按最近使用排序）"],
-      ["Ctrl + B", "分支切换器（搜索切换，或新建跟踪分支）"],
-      ["Ctrl + Tab / Ctrl + Shift + Tab", "下一个 / 上一个可见仓库选项卡（分组内的不参与）"],
-      ["Ctrl + 1..9", "跳到第 N 个可见仓库选项卡（分组内的仓库不占号）"],
-      ["Ctrl + Shift + L", "折叠 / 展开左侧栏"],
-      ["Ctrl + Shift + R", "折叠 / 展开右侧栏"],
-      ["F5", "刷新当前仓库"],
-      ["Esc", "按层级关闭最上层的浮层（弹窗 → 菜单 → 切换器）"],
+      ["Ctrl + P", t("settings.shortcuts.repoSwitcher")],
+      ["Ctrl + B", t("settings.shortcuts.branchSwitcher")],
+      ["Ctrl + Tab / Ctrl + Shift + Tab", t("settings.shortcuts.nextTab")],
+      ["Ctrl + 1..9", t("settings.shortcuts.jumpTab")],
+      ["Ctrl + Shift + L", t("settings.shortcuts.toggleLeft")],
+      ["Ctrl + Shift + R", t("settings.shortcuts.toggleRight")],
+      ["F5", t("settings.shortcuts.refresh")],
+      ["Esc", t("settings.shortcuts.esc")],
     ],
   },
   {
-    title: "提交",
-    items: [["Ctrl + Enter", "提交（光标在提交信息框里时）"]],
+    title: t("settings.shortcuts.groupCommit"),
+    items: [["Ctrl + Enter", t("settings.shortcuts.commit")]],
   },
   {
-    title: "diff 阅读（单文件 diff 与「文件变更历史」通用）",
+    title: t("settings.shortcuts.groupDiff"),
     items: [
-      ["Ctrl + F", "打开 / 关闭搜索栏"],
-      ["Enter / Shift + Enter", "下一个 / 上一个命中（跨文件连续编号）"],
-      ["Esc", "只关搜索栏，不关弹窗"],
+      ["Ctrl + F", t("settings.shortcuts.diffSearch")],
+      ["Enter / Shift + Enter", t("settings.shortcuts.diffNext")],
+      ["Esc", t("settings.shortcuts.diffEsc")],
     ],
   },
   {
-    title: "工作流与设置",
+    title: t("settings.shortcuts.groupWorkflow"),
     items: [
-      ["Alt + ↑ / Alt + ↓", "上移 / 下移当前的步骤卡"],
-      ["Enter 或 ,", "在分支前缀输入框里添加一个前缀"],
+      ["Alt + ↑ / Alt + ↓", t("settings.shortcuts.stepMove")],
+      [t("settings.shortcuts.keyEnterOrComma"), t("settings.shortcuts.prefixAdd")],
     ],
   },
   {
-    title: "鼠标",
+    title: t("settings.shortcuts.groupMouse"),
     items: [
-      ["单击分支", "切换到该分支（当前分支不响应）"],
-      ["单击历史行 / 变更文件行", "第一次选中，再点一次才打开"],
-      ["双击侧栏分隔条", "折叠 / 展开该侧栏"],
-      ["右键", "仓库选项卡、分组文件夹、分支、标签、文件、提交各有各的菜单"],
-      [
-        "拖动",
-        "仓库选项卡拖到分组文件夹上即收纳；分组下拉与「管理分组」里的仓库可拖动换组，拖到标签栏空白处即移出分组",
-      ],
+      [t("settings.shortcuts.keyClickBranch"), t("settings.shortcuts.clickBranch")],
+      [t("settings.shortcuts.keyClickRow"), t("settings.shortcuts.clickRow")],
+      [t("settings.shortcuts.keyDblSplitter"), t("settings.shortcuts.dblSplitter")],
+      [t("settings.shortcuts.keyRightClick"), t("settings.shortcuts.rightClick")],
+      [t("settings.shortcuts.keyDrag"), t("settings.shortcuts.drag")],
     ],
   },
-];
+]);
 
 // AI 开关（Switch 用 boolean，与 draft.aiEnabled 'on'/'off' 互转）
 const aiOn = computed({
@@ -890,17 +904,51 @@ const mrAiGenOn = computed({
   set: (v: boolean) => (draft.mrAiGen = v ? "on" : "off"),
 });
 
+// 界面语言：直接读写 settings（不走 draft/保存）—— settings 的 watch 会立即持久化
+// 并 applySettings() → setLocale()，切换后无需重启。取消设置只回滚外观草稿，
+// 不会回滚语言，这是有意行为。
+const languageModel = computed({
+  get: () => settings.language,
+  set: (v: string) => (settings.language = v === "en" ? "en" : "zh"),
+});
+const languageOptions = computed(() => [
+  { value: "zh", label: t("settings.personal.languageZh") },
+  { value: "en", label: t("settings.personal.languageEn") },
+]);
+
+// 提交语言下拉的 model 只收 string，这里窄化成 "zh" | "en"
+const aiCommitLangModel = computed({
+  get: () => draft.aiCommitLang,
+  set: (v: string) => (draft.aiCommitLang = v === "en" ? "en" : "zh"),
+});
+const AI_LANG_OPTIONS = computed(() => [
+  { value: "zh", label: t("settings.ai.langZh") },
+  { value: "en", label: t("settings.ai.langEn") },
+]);
+
 // 热门字体选项（未安装的字体浏览器会自动回退，不会白屏）
-const FONT_OPTIONS = [
-  { value: '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif', label: "默认（现代系统字体）" },
-  { value: '"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif', label: "Segoe UI Variable" },
-  { value: '"Microsoft YaHei", "PingFang SC", sans-serif', label: "微软雅黑" },
+const FONT_OPTIONS = computed(() => [
+  {
+    value: '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif',
+    label: t("settings.font.default"),
+  },
+  {
+    value: '"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif',
+    label: "Segoe UI Variable",
+  },
+  {
+    value: '"Microsoft YaHei", "PingFang SC", sans-serif',
+    label: t("settings.font.yahei"),
+  },
   { value: '"Inter", "Noto Sans SC", sans-serif', label: "Inter" },
   { value: '"MiSans", "Segoe UI", sans-serif', label: "MiSans" },
   { value: '"HarmonyOS Sans SC", "Segoe UI", sans-serif', label: "HarmonyOS Sans" },
-  { value: '"Source Han Sans SC", "Noto Sans SC", sans-serif', label: "思源黑体" },
-  { value: 'Consolas, "Cascadia Code", monospace', label: "等宽 · Consolas" },
-];
+  {
+    value: '"Source Han Sans SC", "Noto Sans SC", sans-serif',
+    label: t("settings.font.sourceHan"),
+  },
+  { value: 'Consolas, "Cascadia Code", monospace', label: t("settings.font.mono") },
+]);
 
 // 分支前缀：存储为逗号分隔字符串；tag 式编辑
 const prefixInput = ref("");
@@ -927,16 +975,16 @@ function removePrefix(p: string) {
     .join(",");
 }
 
-const NAV = [
-  { id: "user", label: "用户信息", icon: User },
-  { id: "ai", label: "AI", icon: Bot },
-  { id: "appearance", label: "外观", icon: Palette },
-  { id: "personal", label: "个性化", icon: UserCog },
-  { id: "workflow", label: "工作流", icon: WorkflowIcon },
-  { id: "remote", label: "远程", icon: Globe },
-  { id: "shortcuts", label: "快捷键", icon: Keyboard },
-  { id: "about", label: "关于", icon: Info },
-] as const;
+const NAV = computed<{ id: SettingsTab; label: string; icon: Component }[]>(() => [
+  { id: "user", label: t("settings.nav.user"), icon: User },
+  { id: "ai", label: t("settings.nav.ai"), icon: Bot },
+  { id: "appearance", label: t("settings.nav.appearance"), icon: Palette },
+  { id: "personal", label: t("settings.nav.personal"), icon: UserCog },
+  { id: "workflow", label: t("settings.nav.workflow"), icon: WorkflowIcon },
+  { id: "remote", label: t("settings.nav.remote"), icon: Globe },
+  { id: "shortcuts", label: t("settings.nav.shortcuts"), icon: Keyboard },
+  { id: "about", label: t("settings.nav.about"), icon: Info },
+]);
 </script>
 
 <template>
@@ -955,38 +1003,39 @@ const NAV = [
         <button
           v-for="item in NAV"
           :key="item.id"
+          :title="item.label"
           :class="[
-            'flex w-full cursor-pointer items-center gap-2 rounded-sm px-3 py-1.5 text-left text-base transition-colors duration-fast',
+            'flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm px-3 py-1.5 text-left text-base transition-colors duration-fast',
             tab === item.id ? 'bg-row-selected font-medium text-foreground' : 'text-muted-foreground hover:bg-hover',
           ]"
           @click="tab = item.id"
         >
-          <component :is="item.icon" class="size-4" :class="tab === item.id ? 'text-primary' : ''" />
-          {{ item.label }}
+          <component :is="item.icon" class="size-4 shrink-0" :class="tab === item.id ? 'text-primary' : ''" />
+          <span class="truncate">{{ item.label }}</span>
         </button>
       </nav>
 
       <!-- 右侧内容 -->
       <div class="flex min-w-0 flex-1 flex-col">
         <header class="dialog-header flex shrink-0 items-center">
-          <span id="dlg-settings-title" class="dialog-title">设置</span>
+          <span id="dlg-settings-title" class="dialog-title">{{ t("settings.title") }}</span>
           <span class="flex-1" />
-          <Button variant="ghost" size="icon" aria-label="关闭设置且不保存" @click="closeWithoutSaving()"><X class="size-4" /></Button>
+          <Button variant="ghost" size="icon" :aria-label="t('settings.closeNoSave')" @click="closeWithoutSaving()"><X class="size-4" /></Button>
         </header>
 
         <div class="settings-content min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
           <!-- 用户信息（仓库级） -->
           <template v-if="tab === 'user'">
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">提交者信息</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.user.section") }}</h3>
               <div class="space-y-3">
                 <div class="settings-field-row flex items-start gap-3">
-                  <label for="settings-user-name" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">名字</label>
+                  <label for="settings-user-name" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground" :title="t('settings.user.name')">{{ t("settings.user.name") }}</label>
                   <div class="min-w-0 flex-1">
                     <Input
                       id="settings-user-name"
                       v-model="userName"
-                      placeholder="提交历史中显示的名字"
+                      :placeholder="t('settings.user.namePlaceholder')"
                       :aria-invalid="!!userErrors.name"
                       :aria-describedby="userErrors.name ? 'settings-user-name-err' : undefined"
                       @input="onUserIdentityInput"
@@ -997,7 +1046,7 @@ const NAV = [
                   </div>
                 </div>
                 <div class="settings-field-row flex items-start gap-3">
-                  <label for="settings-user-email" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">邮箱</label>
+                  <label for="settings-user-email" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground" :title="t('settings.user.email')">{{ t("settings.user.email") }}</label>
                   <div class="min-w-0 flex-1">
                     <Input
                       id="settings-user-email"
@@ -1014,7 +1063,7 @@ const NAV = [
                 </div>
               </div>
               <p class="mt-2 text-xs text-muted-foreground">
-                保存到当前仓库的 git config（{{ props.repo || "未选择仓库" }}）
+                {{ t("settings.user.gitConfigHint", { repo: props.repo || t("settings.user.noRepo") }) }}
               </p>
             </section>
 
@@ -1030,7 +1079,7 @@ const NAV = [
 
             <!-- 提交热力图（只统计上方邮箱名下的提交） -->
             <section v-if="props.repo">
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">提交热力图</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.user.heatmap") }}</h3>
               <CommitHeatmap :repo="props.repo" :author-email="userEmail" />
             </section>
           </template>
@@ -1038,10 +1087,10 @@ const NAV = [
           <!-- AI -->
           <template v-else-if="tab === 'ai'">
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">AI 服务（OpenAI 兼容协议）</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.ai.service") }}</h3>
               <div class="mb-4 flex items-center justify-between rounded-md border border-border bg-muted/25 px-3 py-2">
-                <span class="text-xs">启用 AI 功能</span>
-                <Switch aria-label="启用 AI 功能" v-model="aiOn" />
+                <span class="text-xs">{{ t("settings.ai.enable") }}</span>
+                <Switch :aria-label="t('settings.ai.enable')" v-model="aiOn" />
               </div>
               <div
                 :class="[
@@ -1050,12 +1099,12 @@ const NAV = [
                 ]"
               >
                 <div class="min-w-0 pr-3">
-                  <span class="text-xs">生成 MR 标题与描述</span>
+                  <span class="text-xs">{{ t("settings.ai.mrGen") }}</span>
                   <p class="mt-0.5 text-xs text-muted-foreground">
-                    右键「远程」新建 MR 时，先按 merge-base diff 生成标题与描述供预览确认
+                    {{ t("settings.ai.mrGenHint") }}
                   </p>
                 </div>
-                <Switch aria-label="生成 MR 标题与描述" v-model="mrAiGenOn" :disabled="!aiOn" />
+                <Switch :aria-label="t('settings.ai.mrGen')" v-model="mrAiGenOn" :disabled="!aiOn" />
               </div>
               <div :class="['space-y-3', aiOn ? '' : 'pointer-events-none opacity-40']">
                 <div class="settings-field-row flex items-center gap-3">
@@ -1064,21 +1113,18 @@ const NAV = [
                 </div>
                 <div class="settings-field-row flex items-center gap-3">
                   <label for="settings-ai-key" class="w-16 shrink-0 text-xs text-muted-foreground">API Key</label>
-                  <Input id="settings-ai-key" v-model="draft.aiApiKey" type="password" placeholder="sk-…（本地 Ollama 可留空）" />
+                  <Input id="settings-ai-key" v-model="draft.aiApiKey" type="password" :placeholder="t('settings.ai.apiKeyPlaceholder')" />
                 </div>
                 <div class="settings-field-row flex items-center gap-3">
-                  <label for="settings-ai-model" class="w-16 shrink-0 text-xs text-muted-foreground">模型</label>
+                  <label for="settings-ai-model" class="w-16 shrink-0 text-xs text-muted-foreground" :title="t('settings.ai.model')">{{ t("settings.ai.model") }}</label>
                   <Input id="settings-ai-model" v-model="draft.aiModel" placeholder="gpt-4o-mini / deepseek-chat / qwen2.5 …" />
                 </div>
                 <div class="settings-field-row flex items-center gap-3">
-                  <label for="settings-ai-language" class="w-16 shrink-0 text-xs text-muted-foreground">提交语言</label>
+                  <label for="settings-ai-language" class="w-16 shrink-0 text-xs text-muted-foreground" :title="t('settings.ai.commitLang')">{{ t("settings.ai.commitLang") }}</label>
                   <Select
-                    id="settings-ai-language" v-model="draft.aiCommitLang"
+                    id="settings-ai-language" v-model="aiCommitLangModel"
                     class="w-40"
-                    :options="[
-                      { value: '中文', label: '中文' },
-                      { value: 'English', label: 'English' },
-                    ]"
+                    :options="AI_LANG_OPTIONS"
                   />
                 </div>
               </div>
@@ -1090,7 +1136,7 @@ const NAV = [
                   @click="testConn"
                 >
                   <Spinner v-if="testing" :size="14" />
-                  {{ testing ? "测试中…" : "测试连接" }}
+                  {{ testing ? t("settings.ai.testing") : t("settings.ai.testConn") }}
                 </Button>
                 <span
                   v-if="testResult"
@@ -1101,8 +1147,7 @@ const NAV = [
                 </span>
               </div>
               <p class="mt-2 text-xs text-muted-foreground">
-                兼容 OpenAI/DeepSeek/Kimi 等任意兼容服务；本地 Ollama 填
-                http://localhost:11434/v1 且 Key 留空。Key 存本机 localStorage，不会上传。
+                {{ t("settings.ai.footnote") }}
               </p>
             </section>
           </template>
@@ -1110,7 +1155,7 @@ const NAV = [
           <!-- 外观 -->
           <template v-else-if="tab === 'appearance'">
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">模式</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.appearance.mode") }}</h3>
               <div class="grid grid-cols-3 gap-1.5">
                 <button
                   v-for="m in MODE_OPTIONS"
@@ -1131,9 +1176,9 @@ const NAV = [
 
             <section class="mt-5">
               <div class="mb-2 flex items-baseline gap-2">
-                <h3 class="text-xs tracking-wide text-muted-foreground">配色方案</h3>
+                <h3 class="text-xs tracking-wide text-muted-foreground">{{ t("settings.appearance.scheme") }}</h3>
                 <span class="text-2xs text-muted-foreground">
-                  {{ draft.themeMode === "system" ? "跟随系统时按系统明暗自动选择" : "" }}
+                  {{ draft.themeMode === "system" ? t("settings.appearance.schemeFollowHint") : "" }}
                 </span>
               </div>
               <!-- 卡片列出核心配色：纯文字标签认不出「这套是什么感觉」，
@@ -1171,14 +1216,14 @@ const NAV = [
                 </button>
               </div>
               <p v-if="!visibleSchemes.length" class="py-6 text-center text-xs text-muted-foreground">
-                该模式暂无可选配色方案。
+                {{ t("settings.appearance.schemeEmpty") }}
               </p>
             </section>
 
             <section class="mt-5">
               <div class="mb-2 flex items-baseline gap-2">
-                <h3 class="text-xs tracking-wide text-muted-foreground">强调色</h3>
-                <span class="text-2xs text-muted-foreground">深浅主题下自动微调明度，保证可读</span>
+                <h3 class="text-xs tracking-wide text-muted-foreground">{{ t("settings.appearance.accent") }}</h3>
+                <span class="text-2xs text-muted-foreground">{{ t("settings.appearance.accentHint") }}</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <button
@@ -1187,7 +1232,7 @@ const NAV = [
                   type="button"
                   class="grid size-7 cursor-pointer place-items-center rounded-full ring-1 ring-black/15 ring-inset transition-transform duration-fast hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary/60"
                   :style="{ background: p.hex }"
-                  :aria-label="`强调色：${p.label}`"
+                  :aria-label="t('settings.appearance.accentAria', { name: p.label })"
                   :aria-pressed="draft.accentColor === p.hex"
                   :title="p.label"
                   @click="draft.accentColor = p.hex"
@@ -1201,19 +1246,19 @@ const NAV = [
                 </button>
                 <label
                   class="relative flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-border px-2 text-xs transition-colors duration-fast hover:bg-hover focus-within:ring-2 focus-within:ring-focus-ring"
-                  title="用取色器选择任意颜色"
+                  :title="t('settings.appearance.pickColor')"
                 >
                   <span
                     class="size-4 rounded-full ring-1 ring-black/15 ring-inset"
                     :style="{ background: draft.accentColor || ACCENT_FALLBACK }"
                     aria-hidden="true"
                   />
-                  <span>自定义</span>
+                  <span>{{ t("settings.appearance.custom") }}</span>
                   <input
                     type="color"
                     class="absolute inset-0 cursor-pointer opacity-0"
                     :value="draft.accentColor || ACCENT_FALLBACK"
-                    aria-label="自定义强调色"
+                    :aria-label="t('settings.appearance.customAccentAria')"
                     @input="draft.accentColor = ($event.target as HTMLInputElement).value"
                   />
                 </label>
@@ -1222,29 +1267,29 @@ const NAV = [
                   size="sm"
                   class="h-7 text-xs"
                   :disabled="!draft.accentColor"
-                  title="恢复当前主题自带的紫罗兰"
+                  :title="t('settings.appearance.restoreDefaultTitle')"
                   @click="draft.accentColor = ''"
                 >
-                  恢复默认
+                  {{ t("settings.appearance.restoreDefault") }}
                 </Button>
               </div>
               <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-                只改强调色，不动画布、卡片与语义色；选中后立即预览，保存后生效。清空即恢复默认。
+                {{ t("settings.appearance.accentFootnote") }}
               </p>
             </section>
 
             <section class="mt-5">
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">字体</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.appearance.font") }}</h3>
               <div class="space-y-3">
                 <div class="settings-field-row flex items-center gap-3">
-                  <label for="settings-font-family" class="w-16 shrink-0 text-xs text-muted-foreground">UI 字体</label>
+                  <label for="settings-font-family" class="w-16 shrink-0 text-xs text-muted-foreground" :title="t('settings.appearance.uiFont')">{{ t("settings.appearance.uiFont") }}</label>
                   <Select
                     id="settings-font-family" v-model="draft.fontFamily"
                     :options="FONT_OPTIONS"
                   />
                 </div>
                 <div class="settings-field-row flex items-center gap-3">
-                  <label for="settings-font-size" class="w-16 shrink-0 text-xs text-muted-foreground">字号</label>
+                  <label for="settings-font-size" class="w-16 shrink-0 text-xs text-muted-foreground" :title="t('settings.appearance.fontSize')">{{ t("settings.appearance.fontSize") }}</label>
                   <!-- 数字框而不是滑杆：滑杆滑不出精确值，也没法一眼看出当前是几号。
                        夹取放在 change（失焦/回车）而不是 input —— 边打字边夹会把
                        「1」→ 14、「16」打成「146」→ 17，根本没法输。 -->
@@ -1258,7 +1303,7 @@ const NAV = [
                     @change="draft.fontSize = clampFontSize(draft.fontSize)"
                   />
                   <span class="text-xs text-muted-foreground"
-                    >px（{{ FONT_SIZE_MIN }}–{{ FONT_SIZE_MAX }}）</span
+                    >{{ t("settings.appearance.fontSizeUnit", { min: FONT_SIZE_MIN, max: FONT_SIZE_MAX }) }}</span
                   >
                 </div>
               </div>
@@ -1268,7 +1313,22 @@ const NAV = [
           <!-- 个性化 -->
           <template v-else-if="tab === 'personal'">
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">分支前缀（可多个）</h3>
+              <div class="settings-field-row flex items-center gap-3">
+                <label for="settings-language" class="w-24 shrink-0 text-xs text-muted-foreground" :title="t('settings.personal.language')">{{ t("settings.personal.language") }}</label>
+                <Select
+                  id="settings-language"
+                  v-model="languageModel"
+                  class="w-40"
+                  :options="languageOptions"
+                />
+              </div>
+              <p class="mt-2 text-xs text-muted-foreground">
+                {{ t("settings.personal.languageHint") }}
+              </p>
+            </section>
+
+            <section>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.personal.prefixSection") }}</h3>
               <!-- tag 式编辑：回车/逗号添加，点 × 删除；存储仍是逗号分隔字符串，创建弹窗下拉自动同步 -->
               <div class="flex min-h-[32px] flex-wrap items-center gap-1.5 rounded-md border border-border bg-input-bg px-2 py-1.5">
                 <span
@@ -1281,7 +1341,7 @@ const NAV = [
                 </span>
                 <input
                   v-model="prefixInput"
-                  placeholder="输入前缀后回车，如 feat/"
+                  :placeholder="t('settings.personal.prefixPlaceholder')"
                   class="min-w-[140px] flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
                   @keydown.enter="onPrefixEnter"
                   @keydown.,.prevent="addPrefix"
@@ -1289,14 +1349,14 @@ const NAV = [
                 />
               </div>
               <p class="mt-2 text-xs text-muted-foreground">
-                新建分支弹窗的前缀下拉会同步这里；名字已含前缀时不重复加。
+                {{ t("settings.personal.prefixHint") }}
               </p>
             </section>
 
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">性能</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.personal.perf") }}</h3>
               <div class="settings-field-row flex items-center gap-3">
-                <label for="settings-cache-size" class="w-16 shrink-0 text-xs text-muted-foreground">切换缓存</label>
+                <label for="settings-cache-size" class="w-16 shrink-0 text-xs text-muted-foreground" :title="t('settings.personal.cacheSize')">{{ t("settings.personal.cacheSize") }}</label>
                 <input
                   id="settings-cache-size" v-model.number="draft.repoCacheSize"
                   type="range"
@@ -1304,23 +1364,23 @@ const NAV = [
                   max="30"
                   class="flex-1 accent-[var(--primary)]"
                 />
-                <span class="w-14 text-right text-xs">{{ draft.repoCacheSize }} 个仓库</span>
+                <span class="w-14 text-right text-xs">{{ t("settings.personal.repoCount", { count: draft.repoCacheSize }) }}</span>
               </div>
               <p class="mt-2 text-xs text-muted-foreground">
-                最近打开的仓库切换时直接恢复快照秒开；开了很多仓库时调大更顺。只存内存不落盘，调大对内存影响很小。
+                {{ t("settings.personal.perfHint") }}
               </p>
             </section>
 
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">交互</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.personal.interaction") }}</h3>
               <div class="flex items-start justify-between gap-3 rounded-md border border-border bg-muted/25 px-3 py-2">
                 <div class="min-w-0">
-                  <div class="text-xs">推送前预览</div>
+                  <div class="text-xs">{{ t("settings.personal.pushPreview") }}</div>
                   <p class="mt-0.5 text-xs text-muted-foreground">
-                    点推送时先列出这次要推哪些提交。推送发出去就没有撤销，建议保留。
+                    {{ t("settings.personal.pushPreviewHint") }}
                   </p>
                 </div>
-                <Switch aria-label="推送前预览" v-model="draft.pushPreview" />
+                <Switch :aria-label="t('settings.personal.pushPreview')" v-model="draft.pushPreview" />
               </div>
             </section>
 
@@ -1329,27 +1389,27 @@ const NAV = [
           <!-- 工作流 -->
           <template v-else-if="tab === 'workflow'">
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">什么是工作流</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.wf.whatTitle") }}</h3>
               <p class="mb-4 text-xs leading-relaxed text-muted-foreground">
-                把「切分支 → 拉取 → 合并 → 推送」这类固定套路串起来，工具栏
-                <WorkflowIcon class="inline size-3.5 align-[-2px] text-primary" /> 按钮下拉一键执行。
-                步骤自上而下顺序执行，任一步失败立即中止；「提交推送」在有改动时自动全部暂存，无改动时跳过。
+                {{ t("settings.wf.whatBefore") }}
+                <WorkflowIcon class="inline size-3.5 align-[-2px] text-primary" />
+                {{ t("settings.wf.whatAfter") }}
               </p>
               <div class="mb-3 flex flex-wrap items-center gap-1.5">
                 <Button variant="secondary" size="sm" @click="addFlow">
-                  <Plus class="size-3.5" /> 新建工作流
+                  <Plus class="size-3.5" /> {{ t("settings.wf.new") }}
                 </Button>
                 <Button variant="ghost" size="sm" :disabled="ioBusy" @click="importFlows">
-                  <ArrowDownToLine class="size-3.5" /> 导入…
+                  <ArrowDownToLine class="size-3.5" /> {{ t("settings.wf.import") }}
                 </Button>
                 <Button
                   variant="ghost"
                   size="sm"
                   :disabled="ioBusy || !workflows.length"
-                  title="把全部工作流存成一个文件，可发给别人导入"
-                  @click="exportFlows([...workflows], '导出全部工作流')"
+                  :title="t('settings.wf.exportAllTitle')"
+                  @click="exportFlows([...workflows], t('settings.wf.exportAllDialogTitle'))"
                 >
-                  <ArrowUpFromLine class="size-3.5" /> 导出全部
+                  <ArrowUpFromLine class="size-3.5" /> {{ t("settings.wf.exportAll") }}
                 </Button>
                 <span
                   v-if="ioMsg"
@@ -1361,7 +1421,7 @@ const NAV = [
                 </span>
               </div>
               <div v-if="!workflows.length" class="py-10 text-center text-xs text-muted-foreground">
-                还没有工作流。新建一个试试——先从「切 master → 拉取 → 新建分支」开始。
+                {{ t("settings.wf.empty") }}
               </div>
               <VueDraggable
                 v-model="flowList"
@@ -1387,7 +1447,7 @@ const NAV = [
                       />
                       <WorkflowIcon class="size-3.5 shrink-0 text-primary" />
                       <span class="truncate font-medium">{{ w.name }}</span>
-                      <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ w.steps.length }} 步</span>
+                      <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ t("settings.wf.steps", { count: w.steps.length }) }}</span>
                     </button>
                     <Tooltip :text="pinHint(w)">
                       <Button
@@ -1397,52 +1457,52 @@ const NAV = [
                         :class="w.pinned ? 'text-primary' : 'text-muted-foreground'"
                         :disabled="!w.pinned && pinnedCount >= PIN_LIMIT"
                         :aria-pressed="!!w.pinned"
-                        :aria-label="`${w.pinned ? '取消钉住' : '钉住'} ${w.name}`"
+                        :aria-label="w.pinned ? t('settings.wf.unpinAria', { name: w.name }) : t('settings.wf.pinAria', { name: w.name })"
                         @click="togglePin(w)"
                       >
                         <Pin class="size-3.5" :fill="w.pinned ? 'currentColor' : 'none'" />
                       </Button>
                     </Tooltip>
-                    <Tooltip text="复制">
+                    <Tooltip :text="t('common.copy')">
                       <Button
                         variant="ghost"
                         size="icon"
                         class="h-7 w-7 text-muted-foreground hover:text-primary"
-                        :aria-label="`复制 ${w.name}`"
+                        :aria-label="`${t('common.copy')} ${w.name}`"
                         @click="copyFlow(w)"
                       >
                         <Copy class="size-3.5" />
                       </Button>
                     </Tooltip>
-                    <Tooltip text="导出为文件">
+                    <Tooltip :text="t('settings.wf.exportFile')">
                       <Button
                         variant="ghost"
                         size="icon"
                         class="h-7 w-7 text-muted-foreground hover:text-primary"
                         :disabled="ioBusy"
-                        :aria-label="`导出 ${w.name}`"
-                        @click="exportFlows([w], `导出「${w.name}」`)"
+                        :aria-label="t('settings.wf.exportAria', { name: w.name })"
+                        @click="exportFlows([w], t('settings.wf.exportOneTitle', { name: w.name }))"
                       >
                         <FileDown class="size-3.5" />
                       </Button>
                     </Tooltip>
-                    <Tooltip text="重命名">
+                    <Tooltip :text="t('common.rename')">
                       <Button
                         variant="ghost"
                         size="icon"
                         class="h-7 w-7 text-muted-foreground hover:text-primary"
-                        :aria-label="`重命名 ${w.name}`"
+                        :aria-label="t('settings.wf.renameAria', { name: w.name })"
                         @click="renameFlow(w)"
                       >
                         <Pencil class="size-3.5" />
                       </Button>
                     </Tooltip>
-                    <Tooltip text="删除">
+                    <Tooltip :text="t('common.delete')">
                       <Button
                         variant="ghost"
                         size="icon"
                         class="h-7 w-7 text-muted-foreground hover:text-destructive"
-                        :aria-label="`删除 ${w.name}`"
+                        :aria-label="t('settings.wf.deleteAria', { name: w.name })"
                         @click="openDeleteFlow(w)"
                       >
                         <Trash2 class="size-3.5" />
@@ -1464,7 +1524,7 @@ const NAV = [
                       :key="si"
                       tabindex="0"
                       role="group"
-                      :aria-label="`第 ${si + 1} 步：${KIND_LABELS[s.kind]}，Alt+↑/↓ 可调整顺序`"
+                      :aria-label="t('settings.wf.stepAria', { n: si + 1, kind: KIND_LABELS[s.kind] })"
                       class="mb-1.5 rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 outline-none focus-visible:border-primary/60"
                       @keydown.alt.up.prevent="moveStep(w, si, -1)"
                       @keydown.alt.down.prevent="moveStep(w, si, 1)"
@@ -1478,7 +1538,7 @@ const NAV = [
                           class="grid size-5 shrink-0 place-items-center rounded-xs bg-primary-soft text-2xs font-medium text-foreground"
                         >{{ si + 1 }}</span>
                         <component :is="STEP_ICONS[s.kind]" class="size-3.5 shrink-0 text-muted-foreground" />
-                        <span class="w-16 shrink-0 text-xs font-medium">{{ KIND_LABELS[s.kind] }}</span>
+                        <span class="w-24 shrink-0 truncate text-xs font-medium" :title="KIND_LABELS[s.kind]">{{ KIND_LABELS[s.kind] }}</span>
                         <Tooltip v-if="DANGER_HINTS[s.kind]" :text="DANGER_HINTS[s.kind]!">
                           <TriangleAlert class="size-3.5 shrink-0 text-[var(--c-mod)]" />
                         </Tooltip>
@@ -1494,18 +1554,18 @@ const NAV = [
                               v-if="refOf(s)!.mode === 'fixed'"
                               :model-value="refOf(s)!.name ?? ''"
                               class="h-7 min-w-0 flex-1 text-xs"
-                              placeholder="分支名"
+                              :placeholder="t('settings.wf.branchName')"
                               @update:model-value="(v: string | number) => { const r = refOf(s); if (r) r.name = String(v); }"
                             />
                             <Input
                               v-else-if="refOf(s)!.mode === 'ask'"
                               :model-value="refOf(s)!.label ?? ''"
                               class="h-7 min-w-0 flex-1 text-xs"
-                              placeholder="提示文字（可选，如「发布分支」）"
+                              :placeholder="t('settings.wf.askLabel')"
                               @update:model-value="(v: string | number) => { const r = refOf(s); if (r) r.label = String(v) || undefined; }"
                             />
                             <span v-else class="min-w-0 flex-1 text-xs text-muted-foreground">
-                              使用执行开始时的当前分支
+                              {{ t("settings.wf.useCurrent") }}
                             </span>
                           </template>
                           <template v-else-if="s.kind === 'commitPush'">
@@ -1519,22 +1579,22 @@ const NAV = [
                               v-if="s.msgSource === 'fixed'"
                               :model-value="s.message ?? ''"
                               class="h-7 min-w-0 flex-1 text-xs"
-                              placeholder="固定提交信息"
+                              :placeholder="t('settings.wf.fixedMessage')"
                               @update:model-value="(v: string | number) => (s.message = String(v))"
                             />
-                            <span v-else class="min-w-0 flex-1 text-xs text-muted-foreground">执行时由 AI 读取暂存区 diff 生成</span>
+                            <span v-else class="min-w-0 flex-1 text-xs text-muted-foreground">{{ t("settings.wf.aiMessage") }}</span>
                           </template>
                           <template v-else-if="s.kind === 'createBranch'">
                             <Input
                               :model-value="s.name ?? ''"
                               class="h-7 min-w-0 flex-1 text-xs"
-                              placeholder="固定分支名（留空 = 运行时输入）"
+                              :placeholder="t('settings.wf.fixedBranchName')"
                               @update:model-value="(v: string | number) => (s.name = String(v) || undefined)"
                             />
                             <Input
                               :model-value="s.prefix ?? ''"
                               class="h-7 w-28 shrink-0 text-xs"
-                              placeholder="前缀"
+                              :placeholder="t('settings.wf.prefix')"
                               @update:model-value="(v: string | number) => (s.prefix = String(v) || undefined)"
                             />
                           </template>
@@ -1544,8 +1604,8 @@ const NAV = [
                               class="h-7 min-w-0 flex-1 text-xs"
                               :placeholder="
                                 s.kind === 'deleteRemoteBranch'
-                                  ? '远程上的分支名（不带 origin/）'
-                                  : '要删除的本地分支名'
+                                  ? t('settings.wf.remoteBranchName')
+                                  : t('settings.wf.localBranchToDelete')
                               "
                               @update:model-value="(v: string | number) => (s.name = String(v))"
                             />
@@ -1554,20 +1614,20 @@ const NAV = [
                             v-else-if="s.kind === 'checkoutRemote'"
                             :model-value="s.name"
                             class="h-7 min-w-0 flex-1 text-xs"
-                            placeholder="远程分支名（不带 origin/，如 release/dev）"
+                            :placeholder="t('settings.wf.checkoutRemote')"
                             @update:model-value="(v: string | number) => (s.name = String(v))"
                           />
                           <template v-else-if="s.kind === 'createMr'">
                             <Input
                               :model-value="s.dst"
                               class="h-7 min-w-0 flex-1 text-xs"
-                              placeholder="目标分支"
+                              :placeholder="t('settings.wf.targetBranch')"
                               @update:model-value="(v: string | number) => (s.dst = String(v))"
                             />
                             <Input
                               :model-value="s.title ?? ''"
                               class="h-7 min-w-0 flex-1 text-xs"
-                              placeholder="标题（可选）"
+                              :placeholder="t('settings.wf.titleOptional')"
                               @update:model-value="
                                 (v: string | number) => (s.title = String(v) || undefined)
                               "
@@ -1576,14 +1636,14 @@ const NAV = [
                           <span
                             v-else
                             class="min-w-0 flex-1 text-xs text-muted-foreground"
-                          >{{ s.kind === "pull" ? "拉取并合并远程更新" : s.kind === "push" ? "推送当前分支（无上游自动 -u）" : "回到执行开始时所在的分支" }}</span>
+                          >{{ s.kind === "pull" ? t("settings.wf.pullHint") : s.kind === "push" ? t("settings.wf.pushHint") : t("settings.wf.switchBackHint") }}</span>
                         </div>
-                        <Tooltip text="复制步骤">
+                        <Tooltip :text="t('settings.wf.copyStep')">
                           <Button
                             variant="ghost"
                             size="icon"
                             class="ml-auto h-7 w-7 text-muted-foreground hover:text-primary"
-                            aria-label="复制步骤"
+                            :aria-label="t('settings.wf.copyStep')"
                             @click="copyStep(w, si)"
                           >
                             <Copy class="size-3.5" />
@@ -1593,7 +1653,7 @@ const NAV = [
                           variant="ghost"
                           size="icon"
                           class="h-7 w-7 text-muted-foreground hover:text-destructive"
-                          aria-label="删除步骤"
+                          :aria-label="t('settings.wf.deleteStep')"
                           @click="w.steps.splice(si, 1)"
                         >
                           <X class="size-3.5" />
@@ -1605,11 +1665,11 @@ const NAV = [
                     v-if="!w.steps.length"
                     class="mb-2 rounded-md border border-dashed border-border px-3 py-3 text-center text-xs text-muted-foreground"
                   >
-                    还没有步骤，从下面添加第一步。
+                    {{ t("settings.wf.noSteps") }}
                   </div>
                   <!-- 添加步骤 -->
                   <div class="rounded-md border border-dashed border-border px-2.5 py-2.5">
-                    <div class="mb-2 text-xs text-muted-foreground">添加步骤</div>
+                    <div class="mb-2 text-xs text-muted-foreground">{{ t("settings.wf.addStep") }}</div>
                     <div class="settings-add-step flex flex-wrap items-center gap-1.5">
                       <Select v-model="newStepKind" class="h-8 w-36 shrink-0 text-xs" :options="STEP_KIND_OPTIONS" />
                       <template v-if="newStepKind === 'checkout' || newStepKind === 'merge'">
@@ -1618,13 +1678,13 @@ const NAV = [
                           v-if="newStepMode === 'fixed'"
                           v-model="newStepName"
                           class="h-8 min-w-0 flex-1 text-xs"
-                          placeholder="分支名"
+                          :placeholder="t('settings.wf.branchName')"
                         />
                         <Input
                           v-else-if="newStepMode === 'ask'"
                           v-model="newStepLabel"
                           class="h-8 min-w-0 flex-1 text-xs"
-                          placeholder="提示文字（可选，如「发布分支」）"
+                          :placeholder="t('settings.wf.askLabel')"
                         />
                       </template>
                       <template v-else-if="newStepKind === 'commitPush'">
@@ -1633,19 +1693,19 @@ const NAV = [
                           v-if="newStepMsgSource === 'fixed'"
                           v-model="newStepMessage"
                           class="h-8 min-w-0 flex-1 text-xs"
-                          placeholder="固定提交信息"
+                          :placeholder="t('settings.wf.fixedMessage')"
                         />
                       </template>
                       <template v-else-if="newStepKind === 'createBranch'">
                         <Input
                           v-model="newStepBranchName"
                           class="h-8 min-w-0 flex-1 text-xs"
-                          placeholder="固定分支名（留空 = 运行时输入）"
+                          :placeholder="t('settings.wf.fixedBranchName')"
                         />
                         <Input
                           v-model="newStepPrefix"
                           class="h-8 w-32 shrink-0 text-xs"
-                          placeholder="前缀，如 feat/"
+                          :placeholder="t('settings.wf.stepPrefix')"
                         />
                       </template>
                       <template v-else-if="newStepKind === 'deleteBranch' || newStepKind === 'deleteRemoteBranch'">
@@ -1654,8 +1714,8 @@ const NAV = [
                           class="h-8 min-w-0 flex-1 text-xs"
                           :placeholder="
                             newStepKind === 'deleteRemoteBranch'
-                              ? '远程上的分支名（不带 origin/）'
-                              : '要删除的本地分支名'
+                              ? t('settings.wf.remoteBranchName')
+                              : t('settings.wf.localBranchToDelete')
                           "
                         />
                       </template>
@@ -1663,23 +1723,23 @@ const NAV = [
                         <Input
                           v-model="newStepName"
                           class="h-8 min-w-0 flex-1 text-xs"
-                          placeholder="远程分支名（不带 origin/，如 release/dev）"
+                          :placeholder="t('settings.wf.checkoutRemote')"
                         />
                       </template>
                       <template v-else-if="newStepKind === 'createMr'">
                         <Input
                           v-model="newStepName"
                           class="h-8 min-w-0 flex-1 text-xs"
-                          placeholder="目标分支（如 dev / master）"
+                          :placeholder="t('settings.wf.mrTarget')"
                         />
                         <Input
                           v-model="newStepLabel"
                           class="h-8 min-w-0 flex-1 text-xs"
-                          placeholder="标题（可选，留空由 MR 页自己取）"
+                          :placeholder="t('settings.wf.mrTitle')"
                         />
                       </template>
                       <Button variant="default" size="sm" class="ml-auto h-8 shrink-0" @click="addStep(w)">
-                        <Plus class="size-3.5" /> 添加
+                        <Plus class="size-3.5" /> {{ t("common.add") }}
                       </Button>
                     </div>
                     <p v-if="addStepErr" class="mt-1.5 text-xs text-destructive">{{ addStepErr }}</p>
@@ -1694,32 +1754,31 @@ const NAV = [
           <template v-else-if="tab === 'remote'">
             <section>
               <div class="mb-2 flex items-center gap-2">
-                <h3 class="text-xs tracking-wide text-muted-foreground">远程</h3>
+                <h3 class="text-xs tracking-wide text-muted-foreground">{{ t("settings.remote.section") }}</h3>
                 <span v-if="remotes.length" class="text-2xs text-muted-foreground">
-                  {{ remotes.length }} 个
+                  {{ t("settings.remote.count", { count: remotes.length }) }}
                 </span>
                 <Button
                   variant="ghost"
                   size="icon"
                   class="ml-auto h-6 w-6 text-muted-foreground"
                   :disabled="remotesLoading || remoteBusy"
-                  aria-label="刷新远程列表"
-                  title="刷新远程列表"
+                  :aria-label="t('settings.remote.refresh')"
+                  :title="t('settings.remote.refresh')"
                   @click="loadRemotes"
                 >
                   <RefreshCw class="size-3.5" :class="remotesLoading && 'animate-spin'" />
                 </Button>
               </div>
               <p class="mb-2 text-xs leading-relaxed text-muted-foreground">
-                点圆圈把某个远程设为「默认远程」。默认远程只影响本应用发起、且当前分支还没有上游的
-                push / pull；已有上游不会被改写。
+                {{ t("settings.remote.hint") }}
               </p>
-              <p v-if="remotesLoading" class="py-3 text-xs text-muted-foreground">读取中…</p>
+              <p v-if="remotesLoading" class="py-3 text-xs text-muted-foreground">{{ t("settings.remote.loading") }}</p>
               <p v-else-if="remotesErr" class="py-3 text-xs text-destructive" role="alert">
                 {{ remotesErr }}
               </p>
               <p v-else-if="!remotes.length" class="py-3 text-xs text-muted-foreground">
-                还没有远程。可在下方「origin 地址」新建一个。
+                {{ t("settings.remote.empty") }}
               </p>
               <ul v-else class="divide-y divide-border rounded-md border border-border">
                 <li v-for="r in remotes" :key="r.name" class="px-2.5 py-2">
@@ -1730,7 +1789,7 @@ const NAV = [
                       role="button"
                       :aria-pressed="defaultRemote === r.name"
                       :disabled="remoteBusy"
-                      :title="defaultRemote === r.name ? '当前默认远程' : `把「${r.name}」设为默认远程`"
+                      :title="defaultRemote === r.name ? t('settings.remote.currentDefault') : t('settings.remote.setDefaultTitle', { name: r.name })"
                       @click="setDefaultRemote(r.name)"
                     >
                       <span
@@ -1753,8 +1812,8 @@ const NAV = [
                       size="icon"
                       class="size-6 shrink-0 text-muted-foreground"
                       :disabled="remoteBusy"
-                      :aria-label="`重命名远程 ${r.name}`"
-                      title="重命名远程（上游与远程跟踪引用会一起更新）"
+                      :aria-label="t('settings.remote.renameAria', { name: r.name })"
+                      :title="t('settings.remote.renameTitle')"
                       @click="startRename(r)"
                     >
                       <Pencil class="size-3.5" />
@@ -1764,8 +1823,8 @@ const NAV = [
                       size="icon"
                       class="size-6 shrink-0 text-muted-foreground hover:text-destructive"
                       :disabled="remoteBusy"
-                      :aria-label="`删除远程 ${r.name}`"
-                      title="删除远程（本地分支与提交保留）"
+                      :aria-label="t('settings.remote.deleteAria', { name: r.name })"
+                      :title="t('settings.remote.deleteTitle')"
                       @click="startDelete(r.name)"
                     >
                       <Trash2 class="size-3.5" />
@@ -1788,10 +1847,10 @@ const NAV = [
                       </p>
                     </div>
                     <Button size="sm" class="h-7 text-xs" :disabled="remoteBusy" @click="confirmRename">
-                      重命名
+                      {{ t("common.rename") }}
                     </Button>
                     <Button variant="ghost" size="sm" class="h-7 text-xs" @click="renaming = null">
-                      取消
+                      {{ t("common.cancel") }}
                     </Button>
                   </div>
 
@@ -1800,8 +1859,7 @@ const NAV = [
                     class="mt-2 rounded-md border border-destructive/40 bg-destructive/5 p-2"
                   >
                     <p class="text-xs leading-relaxed text-destructive">
-                      删除远程「{{ r.name }}」？它的远程跟踪分支和指向它的上游配置会一并清除；
-                      本地分支与提交不受影响。
+                      {{ t("settings.remote.deleteConfirm", { name: r.name }) }}
                     </p>
                     <div class="mt-1.5 flex justify-end gap-1.5">
                       <Button
@@ -1811,7 +1869,7 @@ const NAV = [
                         class="h-6 text-xs"
                         @click="deleting = null"
                       >
-                        取消
+                        {{ t("common.cancel") }}
                       </Button>
                       <Button
                         variant="destructive"
@@ -1820,7 +1878,7 @@ const NAV = [
                         :disabled="remoteBusy"
                         @click="confirmDelete"
                       >
-                        删除远程
+                        {{ t("settings.remote.deleteButton") }}
                       </Button>
                     </div>
                   </div>
@@ -1830,7 +1888,7 @@ const NAV = [
                 v-if="!defaultRemote && remotes.length"
                 class="mt-1.5 text-xs leading-relaxed text-muted-foreground"
               >
-                当前没有 origin，也没有显式默认远程：没有上游的首次推送 / 拉取会失败，请点选一个远程。
+                {{ t("settings.remote.noDefaultHint") }}
               </p>
               <p v-if="remoteMsg" class="mt-1.5 text-xs text-muted-foreground" role="status">
                 {{ remoteMsg }}
@@ -1841,12 +1899,12 @@ const NAV = [
             </section>
 
             <section class="mt-5">
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">Git 远程地址（origin）</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.remote.originSection") }}</h3>
               <div class="flex gap-2">
                 <Input
                   v-model="originInput"
                   class="min-w-0 flex-1"
-                  placeholder="https://… 或 git@…（未配置则留空）"
+                  :placeholder="t('settings.remote.originPlaceholder')"
                   spellcheck="false"
                   @keydown.enter.prevent="saveOrigin"
                 />
@@ -1858,15 +1916,14 @@ const NAV = [
                   @click="saveOrigin"
                 >
                   <Spinner v-if="originSaving" :size="12" />
-                  <span>{{ originSaving ? "保存中" : "保存地址" }}</span>
+                  <span>{{ originSaving ? t("settings.remote.saving") : t("settings.remote.saveAddress") }}</span>
                 </Button>
               </div>
               <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-                用于 push / pull。没有 origin 时新建，已有时只改地址；认证继续沿用系统 Git 的
-                SSH key 或凭据配置。保存后回到推送流程主动重试，首次推送会自动建立上游。
+                {{ t("settings.remote.originHint") }}
               </p>
               <p v-if="originHasCredentials" class="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                地址中的账号或令牌只写入本机 Git 配置，网页链接和错误提示不会显示这部分。
+                {{ t("settings.remote.credentialsHint") }}
               </p>
               <p v-if="originMsg" class="mt-1.5 text-xs text-muted-foreground" role="status">
                 {{ originMsg }}
@@ -1876,18 +1933,16 @@ const NAV = [
               </p>
             </section>
             <section class="mt-5">
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">仓库网页链接</h3>
-              <Input v-model="remoteLink" :placeholder="originUrl || '未配置 origin 远程'" @input="remoteLinkDirty = true" />
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.remote.webLink") }}</h3>
+              <Input v-model="remoteLink" :placeholder="originUrl || t('settings.remote.webLinkPlaceholder')" @input="remoteLinkDirty = true" />
               <p class="mt-2 text-xs text-muted-foreground">
-                默认跟随 origin 地址，可改为任意网页链接；主页状态栏「远程」按钮会打开它。
-                清空保存则恢复自动推断。
+                {{ t("settings.remote.webLinkHint") }}
               </p>
             </section>
             <section class="mt-5">
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">新建 MR</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.remote.newMrSection") }}</h3>
               <p class="text-xs leading-relaxed text-muted-foreground">
-                入口在分支右键菜单：源分支 = 当前分支，目标分支 = 被右键的那个分支。
-                支持 GitHub / GitLab / Gitee / Bitbucket。
+                {{ t("settings.remote.newMrHint") }}
               </p>
             </section>
           </template>
@@ -1910,21 +1965,20 @@ const NAV = [
               </section>
             </div>
             <p class="mt-4 text-xs leading-relaxed text-muted-foreground">
-              光标在输入框里时，全局键让给输入法与文本编辑：只保留 Esc、Ctrl + Tab，以及在切换器的搜索框里按
-              Ctrl + P / Ctrl + B 把它自己关掉。
+              {{ t("settings.shortcuts.footnote") }}
             </p>
           </template>
 
           <!-- 关于 -->
           <template v-else>
             <section>
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">版本</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.about.version") }}</h3>
               <div class="flex items-center gap-2">
                 <span class="text-sm font-medium tabular-nums">Git Zen {{ appVersion || "—" }}</span>
                 <Badge v-if="updateAvailable" variant="info">{{ updateAvailable }}</Badge>
               </div>
               <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-                启动时自动检查更新，之后每 6 小时复查一次。检查失败不会打扰你。
+                {{ t("settings.about.autoCheck") }}
               </p>
               <div class="mt-3 flex flex-wrap items-center gap-2">
                 <!-- 有待装版本时，主操作是「安装」而不是「检查」 -->
@@ -1934,7 +1988,7 @@ const NAV = [
                   size="sm"
                   @click="emit('install-update')"
                 >
-                  <Download class="size-3.5" /> 安装 {{ updateAvailable }}
+                  <Download class="size-3.5" /> {{ t("settings.about.install", { version: updateAvailable }) }}
                 </Button>
                 <Button
                   variant="secondary"
@@ -1944,7 +1998,7 @@ const NAV = [
                 >
                   <Spinner v-if="updateBusy" :size="12" />
                   <RefreshCw v-else class="size-3.5" />
-                  {{ updateBusy ? "检查中…" : "检查更新" }}
+                  {{ updateBusy ? t("settings.about.checking") : t("settings.about.check") }}
                 </Button>
                 <span
                   v-if="checkResult"
@@ -1958,25 +2012,25 @@ const NAV = [
             </section>
 
             <section class="mt-5">
-              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">链接</h3>
+              <h3 class="mb-2 text-xs tracking-wide text-muted-foreground">{{ t("settings.about.links") }}</h3>
               <div class="flex flex-col items-start gap-1.5">
                 <button
                   class="cursor-pointer text-xs text-primary hover:underline"
                   @click="emit('open-url', 'https://github.com/dla652009/git-zen')"
                 >
-                  GitHub 仓库
+                  {{ t("settings.about.github") }}
                 </button>
                 <button
                   class="cursor-pointer text-xs text-primary hover:underline"
                   @click="emit('open-url', 'https://github.com/dla652009/git-zen/releases')"
                 >
-                  更新日志 / 历史版本
+                  {{ t("settings.about.changelog") }}
                 </button>
                 <button
                   class="cursor-pointer text-xs text-primary hover:underline"
                   @click="emit('open-url', 'https://github.com/dla652009/git-zen/issues')"
                 >
-                  问题反馈
+                  {{ t("settings.about.feedback") }}
                 </button>
               </div>
             </section>
@@ -1985,8 +2039,8 @@ const NAV = [
 
         <!-- 底部操作条 -->
         <footer class="dialog-footer">
-          <Button variant="ghost" size="sm" @click="closeWithoutSaving()">取消</Button>
-          <Button variant="default" size="sm" @click="save">保存</Button>
+          <Button variant="ghost" size="sm" @click="closeWithoutSaving()">{{ t("common.cancel") }}</Button>
+          <Button variant="default" size="sm" @click="save">{{ t("common.save") }}</Button>
         </footer>
       </div>
     </div>
@@ -2006,11 +2060,11 @@ const NAV = [
       @keydown.esc.stop="!$event.isComposing && (delFlow = null)"
     >
       <div class="dialog-shell w-dlg-md surface rounded-lg pop-in">
-        <header class="dialog-header"><div id="dlg-wf-del-title" class="dialog-title">删除工作流</div></header>
-        <div class="dialog-body text-sm leading-relaxed">确定删除「{{ delFlow.name }}」？删除后不可恢复。</div>
+        <header class="dialog-header"><div id="dlg-wf-del-title" class="dialog-title">{{ t("settings.wf.deleteTitle") }}</div></header>
+        <div class="dialog-body text-sm leading-relaxed">{{ t("settings.wf.deleteConfirm", { name: delFlow.name }) }}</div>
         <footer class="dialog-footer">
-          <Button ref="delCancelBtn" variant="ghost" size="sm" @click="delFlow = null">取消</Button>
-          <Button variant="destructive" size="sm" @click="confirmDeleteFlow">确认删除</Button>
+          <Button ref="delCancelBtn" variant="ghost" size="sm" @click="delFlow = null">{{ t("common.cancel") }}</Button>
+          <Button variant="destructive" size="sm" @click="confirmDeleteFlow">{{ t("settings.wf.confirmDelete") }}</Button>
         </footer>
       </div>
     </div>
@@ -2030,17 +2084,17 @@ const NAV = [
       @keydown.esc.stop="!$event.isComposing && (wfRename = null)"
     >
       <div class="dialog-shell w-dlg-md surface rounded-lg pop-in">
-        <header class="dialog-header"><div id="dlg-wf-rename-title" class="dialog-title">重命名工作流</div></header>
-        <div class="dialog-body"><label class="dialog-field text-xs"><span class="font-medium">工作流名称</span>
+        <header class="dialog-header"><div id="dlg-wf-rename-title" class="dialog-title">{{ t("settings.wf.renameTitle") }}</div></header>
+        <div class="dialog-body"><label class="dialog-field text-xs"><span class="font-medium">{{ t("settings.wf.name") }}</span>
         <Input
           ref="wfRenameInput"
           v-model="wfRename.draft"
-          placeholder="工作流名称"
+          :placeholder="t('settings.wf.name')"
           @keydown.enter="onRenameEnter"
         /></label></div>
         <footer class="dialog-footer">
-          <Button variant="ghost" size="sm" @click="wfRename = null">取消</Button>
-          <Button variant="default" size="sm" :disabled="!wfRename.draft.trim()" @click="confirmFlowRename">保存</Button>
+          <Button variant="ghost" size="sm" @click="wfRename = null">{{ t("common.cancel") }}</Button>
+          <Button variant="default" size="sm" :disabled="!wfRename.draft.trim()" @click="confirmFlowRename">{{ t("common.save") }}</Button>
         </footer>
       </div>
     </div>

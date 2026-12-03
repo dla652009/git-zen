@@ -8,6 +8,7 @@
 //
 // 搜索而不是公式：色相不同、背景不同时「该往亮还是往暗」没有统一答案，
 // 枚举明度再取最近可行点最稳，也最容易在自检里断言死。
+import { t } from "../i18n/index.ts";
 
 export interface AccentPreset {
   id: string;
@@ -15,15 +16,15 @@ export interface AccentPreset {
   hex: string;
 }
 
-/** 预设色板；取色器清空后用主题默认紫罗兰（不由这里决定） */
+/** 预设色板；取色器清空后用主题默认紫罗兰（不由这里决定）。label 用 getter 跟随界面语言。 */
 export const ACCENT_PRESETS: AccentPreset[] = [
-  { id: "violet", label: "紫罗兰", hex: "#8b7ff5" },
-  { id: "indigo", label: "靛蓝", hex: "#6366f1" },
-  { id: "azure", label: "湖蓝", hex: "#0ea5e9" },
-  { id: "teal", label: "青绿", hex: "#14b8a6" },
-  { id: "emerald", label: "翡翠", hex: "#10b981" },
-  { id: "rose", label: "玫红", hex: "#f43f5e" },
-  { id: "slate", label: "石墨", hex: "#64748b" },
+  { id: "violet", get label() { return t("accent.violet"); }, hex: "#8b7ff5" },
+  { id: "indigo", get label() { return t("accent.indigo"); }, hex: "#6366f1" },
+  { id: "azure", get label() { return t("accent.azure"); }, hex: "#0ea5e9" },
+  { id: "teal", get label() { return t("accent.teal"); }, hex: "#14b8a6" },
+  { id: "emerald", get label() { return t("accent.emerald"); }, hex: "#10b981" },
+  { id: "rose", get label() { return t("accent.rose"); }, hex: "#f43f5e" },
+  { id: "slate", get label() { return t("accent.slate"); }, hex: "#64748b" },
 ];
 
 /** 取色器在没有自定义值时显示的默认紫罗兰 */

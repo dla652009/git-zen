@@ -10,6 +10,7 @@ import { Check, ChevronDown, Minus, FolderGit2, Workflow as WorkflowIcon, X } fr
 import { describeStep } from "../workflow";
 import type { Workflow } from "../workflow";
 import { Button, Spinner } from "@/components/ui";
+import { t } from "@/i18n";
 
 interface StepView {
   state: "pending" | "running" | "done" | "skip" | "fail";
@@ -82,13 +83,30 @@ const counts = computed(() => {
   };
 });
 
-const STATE_TEXT: Record<RowView["state"], string> = {
-  pending: "等待",
-  running: "进行中",
-  done: "完成",
-  fail: "失败",
-  skipped: "跳过",
-};
+const STATE_TEXT = computed<Record<RowView["state"], string>>(() => ({
+  pending: t("workflow.batch.state.pending"),
+  running: t("workflow.batch.state.running"),
+  done: t("workflow.batch.state.done"),
+  fail: t("workflow.batch.state.fail"),
+  skipped: t("workflow.batch.state.skipped"),
+}));
+
+const repoCountText = computed(() => t("workflow.batch.repoCount", { count: counts.value.total }));
+
+/** 进度摘要：执行中报已完成数，结束时报成功/失败/跳过。拼在同一个 p 里，保持原有排版 */
+const progressText = computed(() => {
+  const c = counts.value;
+  if (!props.batch?.done) {
+    return (
+      t("workflow.batch.progress", { done: c.done, total: c.total }) +
+      (c.fail ? t("workflow.batch.failedSuffix", { count: c.fail }) : "")
+    );
+  }
+  let text = t("workflow.batch.allDone", { count: c.done });
+  if (c.fail) text += t("workflow.batch.failedSuffix", { count: c.fail });
+  if (c.skipped) text += t("workflow.batch.skippedSuffix", { count: c.skipped });
+  return text;
+});
 
 function stepDone(r: RowView): string {
   const total = r.states.length;
@@ -116,19 +134,12 @@ function stepDone(r: RowView): string {
             {{ batch.wf.name }}
           </div>
           <span class="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
-            {{ counts.total }} 个仓库
+            {{ repoCountText }}
           </span>
         </div>
         <p class="mt-1 text-xs text-muted-foreground tabular-nums">
-          <template v-if="!batch.done">
-            已完成 {{ counts.done }}/{{ counts.total }}<span v-if="counts.fail">，失败 {{ counts.fail }}</span>
-          </template>
-          <template v-else>
-            全部结束：成功 {{ counts.done }}<span v-if="counts.fail">，失败 {{ counts.fail }}</span><span
-              v-if="counts.skipped"
-            >，跳过 {{ counts.skipped }}</span>
-          </template>
-          <span v-if="batch.stopOnFail" class="ml-1">（勾了「失败即停」）</span>
+          {{ progressText }}
+          <span v-if="batch.stopOnFail" class="ml-1">{{ t("workflow.batch.stopOnFailHint") }}</span>
         </p>
       </header>
 
@@ -184,14 +195,14 @@ function stepDone(r: RowView): string {
                   size="sm"
                   @click="emit('retry', i)"
                 >
-                  重试
+                  {{ t("common.retry") }}
                 </Button>
                 <!-- 切仓库是导航不是写操作：批次跑着的时候最需要跳过去看失败现场 -->
                 <Button
                   v-if="r.path !== repo"
                   variant="quiet"
                   size="sm"
-                  :title="`切换到 ${r.name}`"
+                  :title="t('workflow.batch.switchTo', { name: r.name })"
                   @click="emit('switchTo', r.path)"
                 >
                   <FolderGit2 class="size-3.5" />
@@ -218,12 +229,12 @@ function stepDone(r: RowView): string {
       </div>
 
       <footer class="dialog-footer">
-        <span class="mr-auto text-xs text-muted-foreground">执行期间可以关掉这个窗口，流程会继续跑</span>
+        <span class="mr-auto text-xs text-muted-foreground">{{ t("workflow.run.cancelHint") }}</span>
         <!-- 勾了「失败即停」之后剩下的仓库停在 skipped，给一个一次跑完的出口 -->
         <Button v-if="counts.skipped && !busy" variant="secondary" size="sm" class="tabular-nums" @click="emit('resume')">
-          继续执行剩余 {{ counts.skipped }} 个
+          {{ t("workflow.batch.resume", { count: counts.skipped }) }}
         </Button>
-        <Button variant="secondary" size="sm" @click="emit('close')">关闭</Button>
+        <Button variant="secondary" size="sm" @click="emit('close')">{{ t("common.close") }}</Button>
       </footer>
     </div>
   </div>

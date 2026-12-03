@@ -65,7 +65,7 @@ const server = await createServer({
   appType: "custom",
 });
 
-type LoadedSettings = { aiBranchRule: string; fontSize: number };
+type LoadedSettings = { aiBranchRule: string; fontSize: number; language: string };
 let seq = 0;
 
 /** 每次用不同模块 id 重新执行 settings.ts，等价于重启后重新 load() */
@@ -110,7 +110,26 @@ try {
   s = await loadSettings();
   assert.equal(s.aiBranchRule, "", "重启后应恢复默认生成规则");
 
-  console.log("settings.test.ts 全部通过（旧记录 fallback / 写入恢复 / 清空恢复）");
+  // ---- 界面语言：默认中文、en 恢复、脏值回中文、写入后持久化 ----
+  store.clear();
+  s = await loadSettings();
+  assert.equal(s.language, "zh", "全新存储默认中文");
+  store.set(KEY, JSON.stringify({ language: "en" }));
+  s = await loadSettings();
+  assert.equal(s.language, "en", "重启后应恢复英文");
+  store.set(KEY, JSON.stringify({ language: "fr" }));
+  s = await loadSettings();
+  assert.equal(s.language, "zh", "无法识别的语言应回退中文");
+
+  store.clear();
+  s = await loadSettings();
+  s.language = "en";
+  await flush();
+  assert.equal(readSaved().language, "en", "切换语言后应写入 localStorage");
+  s = await loadSettings();
+  assert.equal(s.language, "en", "重启后界面语言应为英文");
+
+  console.log("settings.test.ts 全部通过（旧记录 fallback / 写入恢复 / 清空恢复 / 语言持久化）");
 } finally {
   await server.close();
 }

@@ -30,6 +30,7 @@ import type { Status, StatusFile, StashEntry } from "../gitApi";
 import type { DiffTarget } from "./DiffViewer.vue";
 import { AI_PROMPTS, aiComplete, clipForAI } from "../ai";
 import { settings } from "../settings";
+import { t, type MessageKey } from "@/i18n";
 import { humanizeMsg } from "../lib/errors";
 import { readCommitConvention } from "../lib/repoDocs";
 import { isUnmerged } from "../lib/conflict";
@@ -150,27 +151,33 @@ const identityIncomplete = computed(() => {
 });
 const identityWarning = computed(() => !!identityErr.value || identityIncomplete.value);
 const identityText = computed(() => {
-  if (!props.repo) return "未选择仓库";
-  if (identityErr.value) return "读取提交身份失败";
-  if (identity.value === null) return "读取中…";
+  if (!props.repo) return t("changes.identity.noRepo");
+  if (identityErr.value) return t("changes.identity.loadFailed");
+  if (identity.value === null) return t("changes.identity.loading");
   const c = identityCmp.value;
-  if (c.source === "none") return "未配置提交身份，提交可能失败";
-  const pair = `${c.name || "（未配置姓名）"} <${c.email || "（未配置邮箱）"}>`;
+  if (c.source === "none") return t("changes.identity.missing");
+  const pair = `${c.name || t("changes.identity.missingName")} <${c.email || t("changes.identity.missingEmail")}>`;
   if (c.source === "preset") return pair;
-  return c.presetLabel ? `${pair}（不来自预设「${c.presetLabel}」）` : pair;
+  return c.presetLabel
+    ? t("changes.identity.notFromPreset", { identity: pair, preset: c.presetLabel })
+    : pair;
 });
 const identityTitle = computed(() => {
   if (identityErr.value) return identityErr.value;
-  if (identity.value === null) return "正在读取当前仓库的 user.name / user.email";
+  if (identity.value === null) return t("changes.identity.tipLoading");
   const c = identityCmp.value;
-  const lines = [`实际生效：${c.name || "（未配置姓名）"} <${c.email || "（未配置邮箱）"}>`];
+  const who = `${c.name || t("changes.identity.missingName")} <${c.email || t("changes.identity.missingEmail")}>`;
+  const lines = [t("changes.identity.tipEffective", { identity: who })];
   if (c.source === "none") {
-    lines.push("仓库与全局都没有配置 user.name / user.email，提交会失败。请到设置 › 用户信息填写。");
+    lines.push(t("changes.identity.tipNone"));
   } else if (!c.name || !c.email) {
-    lines.push("姓名或邮箱不完整，提交可能失败。");
+    lines.push(t("changes.identity.tipIncomplete"));
   }
-  if (c.source === "preset") lines.push(`来自预设「${c.presetLabel}」。`);
-  else if (c.presetLabel) lines.push(`与预设「${c.presetLabel}」不一致，当前值来自其他配置。`);
+  if (c.source === "preset") {
+    lines.push(t("changes.identity.tipFromPreset", { preset: c.presetLabel ?? "" }));
+  } else if (c.presetLabel) {
+    lines.push(t("changes.identity.tipPresetMismatch", { preset: c.presetLabel ?? "" }));
+  }
   return lines.join("\n");
 });
 
@@ -201,8 +208,8 @@ function openCommitMenu(ev: MouseEvent) {
   };
 }
 const commitMenuItems = computed<MenuItem[]>(() => [
-  { label: "追加到上次提交（amend）", disabled: !canAmend.value, fn: askAmend },
-  { label: "撤销上次提交（改动回暂存区）", disabled: !canUndoCommit.value, fn: () => emit("undo") },
+  { label: t("changes.commitMenu.amend"), disabled: !canAmend.value, fn: askAmend },
+  { label: t("changes.commitMenu.undo"), disabled: !canUndoCommit.value, fn: () => emit("undo") },
 ]);
 
 // ---- stash（暂存架）：菜单打开时懒加载列表，收纳/恢复走 App.run() ----
@@ -264,7 +271,7 @@ function stashRestore(index: number, pop: boolean) {
   stashMenuOpen.value = false;
   emit("action", async () => {
     await api.stashApply(props.repo, index, pop);
-    toast(pop ? "已恢复并移除记录" : "已恢复，记录保留");
+    toast(pop ? t("changes.stash.restoredRemoved") : t("changes.stash.restoredKept"));
   });
 }
 // pop=true 的入口先走这一步：确认按钮是破坏性红色，Esc/取消直接关掉
@@ -308,13 +315,13 @@ function doStashPush() {
   const untracked = stashUntracked.value;
   emit("action", async () => {
     await api.stashPush(props.repo, msg || undefined, untracked);
-    toast("已收纳到 Stash");
+    toast(t("changes.stash.pushed"));
   });
 }
 // 文件右键复制路径（rename 行取新路径）
 function copyPath(p: string) {
   navigator.clipboard.writeText(p.split(" -> ").pop() ?? p).catch(() => {});
-  toast("已复制路径");
+  toast(t("changes.copyPath.done"));
 }
 
 // 文件行单击选中、双击同一行才打开 diff——防扫视误触弹大窗（与 HistoryGraph 同策略）
@@ -425,12 +432,12 @@ function onDragEnd() {
   if (source === "unstaged" && target === "staged") {
     emit("action", async () => {
       await api.stage(repo, [row.path]);
-      toast(row.kind === "dir" ? `已暂存目录 ${row.label}` : `已暂存 ${row.label}`);
+      toast(row.kind === "dir" ? t("changes.drag.stagedDir", { name: row.label }) : t("changes.drag.staged", { name: row.label }));
     });
   } else if (source === "staged" && target === "unstaged") {
     emit("action", async () => {
       await api.unstage(repo, [row.path]);
-      toast(row.kind === "dir" ? `已取消暂存目录 ${row.label}` : `已取消暂存 ${row.label}`);
+      toast(row.kind === "dir" ? t("changes.drag.unstagedDir", { name: row.label }) : t("changes.drag.unstaged", { name: row.label }));
     });
   }
 }
@@ -519,14 +526,19 @@ async function stageAll(files: string[]) {
     }
   }
   if (!failed.length) {
-    toast(`已暂存 ${ok} 个文件`);
+    toast(t("changes.stage.allDone", { count: ok }));
     return;
   }
   // 失败提示带上具体文件名：只说「3 个文件失败」用户还是不知道去改哪个
   const worst = failed[0];
   toast(
     ok
-      ? `已暂存 ${ok} 个，${failed.length} 个失败：${tailName(worst.path)} — ${worst.msg}`
+      ? t("changes.stage.allPartial", {
+          ok,
+          failed: failed.length,
+          file: tailName(worst.path),
+          msg: worst.msg,
+        })
       : `${tailName(worst.path)} — ${worst.msg}`,
     "warn",
   );
@@ -536,13 +548,13 @@ async function stageAll(files: string[]) {
 function stageDir(row: FileRow) {
   emit("action", async () => {
     await api.stage(props.repo, [row.path]);
-    toast(`已暂存 ${row.label}`);
+    toast(t("changes.drag.staged", { name: row.label }));
   });
 }
 function unstageDir(row: FileRow) {
   emit("action", async () => {
     await api.unstage(props.repo, [row.path]);
-    toast(`已取消暂存 ${row.label}`);
+    toast(t("changes.drag.unstaged", { name: row.label }));
   });
 }
 
@@ -592,38 +604,54 @@ const opInfo = computed(() => {
     string,
     { title: string; noun: string; finishable: boolean; guide?: string }
   > = {
-    merge: { title: "正在合并", noun: "合并", finishable: true },
-    "cherry-pick": { title: "正在拣选提交", noun: "拣选", finishable: true },
-    revert: { title: "正在撤销提交", noun: "撤销", finishable: true },
+    merge: {
+      title: t("changes.op.merge.title"),
+      noun: t("changes.op.merge.noun"),
+      finishable: true,
+    },
+    "cherry-pick": {
+      title: t("changes.op.cherryPick.title"),
+      noun: t("changes.op.cherryPick.noun"),
+      finishable: true,
+    },
+    revert: {
+      title: t("changes.op.revert.title"),
+      noun: t("changes.op.revert.noun"),
+      finishable: true,
+    },
     rebase: {
-      title: "正在变基",
-      noun: "变基",
+      title: t("changes.op.rebase.title"),
+      noun: t("changes.op.rebase.noun"),
       finishable: false,
-      guide: "收尾运行 git rebase --continue；放弃本次变基运行 git rebase --abort",
+      guide: t("changes.op.rebase.guide"),
     },
     am: {
-      title: "正在应用补丁",
-      noun: "补丁应用",
+      title: t("changes.op.am.title"),
+      noun: t("changes.op.am.noun"),
       finishable: false,
-      guide: "收尾运行 git am --continue；放弃本次补丁应用运行 git am --abort",
+      guide: t("changes.op.am.guide"),
     },
   };
   const m = meta[op];
   return m ? { ...m, left: props.op?.conflicts.length ?? 0 } : null;
 });
 
-// 状态 → 图标 + 颜色 + 中文说明（替代字母徽标）
-const STATUS_META: Record<string, { icon: Component; cls: string; desc: string }> = {
-  A: { icon: FilePlus, cls: "text-[var(--c-add)]", desc: "新增" },
-  M: { icon: FilePen, cls: "text-[var(--c-mod)]", desc: "修改" },
-  D: { icon: FileMinus, cls: "text-[var(--c-del)]", desc: "删除" },
-  R: { icon: FileSymlink, cls: "text-[var(--c-ren)]", desc: "重命名" },
-  "?": { icon: FileQuestion, cls: "text-[var(--c-conf)]", desc: "未跟踪" },
-  U: { icon: GitMerge, cls: "text-[var(--c-conf)]", desc: "合并冲突" },
+// 状态 → 图标 + 颜色 + 文案键（descKey 在渲染时再取当前语言，模块级常量只建一次）
+const STATUS_META: Record<string, { icon: Component; cls: string; descKey: MessageKey }> = {
+  A: { icon: FilePlus, cls: "text-[var(--c-add)]", descKey: "changes.status.added" },
+  M: { icon: FilePen, cls: "text-[var(--c-mod)]", descKey: "changes.status.modified" },
+  D: { icon: FileMinus, cls: "text-[var(--c-del)]", descKey: "changes.status.deleted" },
+  R: { icon: FileSymlink, cls: "text-[var(--c-ren)]", descKey: "changes.status.renamed" },
+  "?": { icon: FileQuestion, cls: "text-[var(--c-conf)]", descKey: "changes.status.untracked" },
+  U: { icon: GitMerge, cls: "text-[var(--c-conf)]", descKey: "changes.status.conflict" },
 };
 function statusMeta(f: StatusFile) {
   return (
-    STATUS_META[label(f)] ?? { icon: FilePen, cls: "text-muted-foreground", desc: "变更" }
+    STATUS_META[label(f)] ?? {
+      icon: FilePen,
+      cls: "text-muted-foreground",
+      descKey: "changes.status.changed",
+    }
   );
 }
 
@@ -683,7 +711,7 @@ function doCommit() {
     await api.commit(repo, message.value);
     drafts.set(repo, ""); // 清的是这个仓库的草稿，不是「当前」仓库的
     if (pushAfterCommit.value) await pushWithDefaultRemote(repo, branch);
-    toast(pushAfterCommit.value ? "已提交并推送" : "已提交");
+    toast(pushAfterCommit.value ? t("changes.commit.pushed") : t("changes.commit.committed"));
   });
 }
 
@@ -720,12 +748,12 @@ async function genCommitMsg() {
   if (aiBusy.value) return;
   if (settings.aiEnabled !== "on") {
     aiHint.value = true;
-    aiErr.value = "AI 功能已关闭：设置 → AI 页可开启";
+    aiErr.value = t("changes.ai.disabled");
     return;
   }
   if (!staged.value.length) {
     aiHint.value = true;
-    aiErr.value = "先暂存文件，AI 才有 diff 可读";
+    aiErr.value = t("changes.ai.needStaged");
     return;
   }
   aiBusy.value = true;
@@ -741,12 +769,9 @@ async function genCommitMsg() {
     // 不再取近期提交推断风格：统一规范由提示词固定（Conventional Commits），
     // 历史里的不规范提交不该被学过来。仓库自己写明的规范仍优先。
     const convention = await readCommitConvention(repo);
-    const user = `${
-      convention ? `【仓库贡献规范】\n${convention}\n\n` : ""
-    }【暂存区 diff】\n${clipForAI(d)}`;
     const text = await aiComplete(
       AI_PROMPTS.commitMessage.system(settings.aiCommitLang, convention),
-      user,
+      AI_PROMPTS.commitMessage.user(clipForAI(d), convention),
     );
     if (props.repo !== repo) return; // 生成期间切走了：结果属于旧仓库，写进去会串草稿
     applyGenerated(text);
@@ -785,14 +810,14 @@ async function genCommitMsg() {
           v-if="opInfo.left"
           class="shrink-0 rounded-xs px-1 text-2xs font-semibold tabular-nums text-[var(--c-mod)]"
         >
-          还剩 {{ opInfo.left }}
+          {{ t("changes.op.remaining", { count: opInfo.left }) }}
         </span>
       </div>
       <p class="mt-1 px-2.5 text-2xs leading-snug text-muted-foreground">
         <template v-if="opInfo.left">
-          {{ opInfo.finishable ? "解决冲突后暂存，全部暂存完即可收尾" : "解决冲突后暂存，再按下面命令收尾" }}
+          {{ opInfo.finishable ? t("changes.op.finishHint") : t("changes.op.manualHint") }}
         </template>
-        <template v-else>冲突已全部解决</template>
+        <template v-else>{{ t("changes.op.allResolved") }}</template>
       </p>
       <p v-if="opInfo.guide" class="mt-0.5 px-2.5 text-2xs leading-snug text-muted-foreground">
         {{ opInfo.guide }}
@@ -805,10 +830,10 @@ async function genCommitMsg() {
           class="h-6 px-2 text-xs"
           @click="emit('abortMerge')"
         >
-          放弃{{ opInfo.noun }}
+          {{ t("changes.op.abort", { op: opInfo.noun }) }}
         </Button>
         <Button v-else size="sm" class="h-6 px-2 text-xs" @click="emit('opContinue')">
-          完成{{ opInfo.noun }}
+          {{ t("changes.op.finish", { op: opInfo.noun }) }}
         </Button>
       </div>
     </div>
@@ -821,17 +846,17 @@ async function genCommitMsg() {
     >
       <div class="flex items-center gap-1.5 px-2.5 pt-2">
         <GitMerge class="size-3.5 shrink-0 text-[var(--c-mod)]" />
-        <span class="min-w-0 flex-1 truncate text-xs font-semibold">存在未解决的冲突</span>
+        <span class="min-w-0 flex-1 truncate text-xs font-semibold">{{ t("changes.conflict.title") }}</span>
         <span class="shrink-0 rounded-xs px-1 text-2xs font-semibold tabular-nums text-[var(--c-mod)]">
           {{ conflictFiles.length }}
         </span>
       </div>
       <p class="mt-1 px-2.5 text-2xs leading-snug text-muted-foreground">
-        解决后暂存并提交即可完成合并
+        {{ t("changes.conflict.hint") }}
       </p>
       <div class="mt-1.5 flex justify-end px-2.5 pb-2">
         <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" @click="emit('abortMerge')">
-          放弃合并
+          {{ t("changes.conflict.abort") }}
         </Button>
       </div>
     </div>
@@ -847,25 +872,25 @@ async function genCommitMsg() {
       <Input
         v-model="fileFilter"
         class="h-7 pr-7 pl-7 text-xs"
-        placeholder="过滤文件路径"
-        aria-label="过滤文件路径"
+        :placeholder="t('changes.filter.placeholder')"
+        :aria-label="t('changes.filter.placeholder')"
       />
         <button
           v-if="fileFilter"
           class="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground transition-colors duration-fast hover:text-foreground"
-          aria-label="清空过滤"
+          :aria-label="t('changes.filter.clear')"
           @click="fileFilter = ''"
         >
           <X class="size-3.5" />
         </button>
       </div>
       <!-- 视图切换：图标画的是「切过去会变成什么」，不是当前是什么 —— 配 tooltip 读才没有歧义 -->
-      <Tooltip :text="flatView ? '切换到目录树' : '切换到平铺列表'">
+      <Tooltip :text="flatView ? t('changes.view.toTree') : t('changes.view.toFlat')">
         <Button
           variant="ghost"
           size="icon"
           class="h-7 w-7 shrink-0 text-muted-foreground"
-          :aria-label="flatView ? '切换到目录树' : '切换到平铺列表'"
+          :aria-label="flatView ? t('changes.view.toTree') : t('changes.view.toFlat')"
           @click="toggleChangeView"
         >
           <ListTree v-if="flatView" class="size-3.5" />
@@ -873,14 +898,14 @@ async function genCommitMsg() {
         </Button>
       </Tooltip>
       <!-- 重置：作用于整个工作区（暂存 + 未暂存 + 未跟踪），所以放在面板级而不是某个区段标题行 -->
-      <Tooltip text="重置到干净状态">
+      <Tooltip :text="t('changes.reset.clean')">
         <Button
           v-if="status?.files.length"
           variant="ghost"
           size="icon"
           class="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
           :disabled="busy"
-          aria-label="重置到干净状态"
+          :aria-label="t('changes.reset.clean')"
           @click="emit('resetClean')"
         >
           <Eraser class="size-3.5" />
@@ -891,7 +916,7 @@ async function genCommitMsg() {
     <!-- 已暂存（整块是拖拽投放区：把未暂存文件拖进来即 stage） -->
     <div ref="stagedZone" class="relative flex max-h-[34%] min-h-0 shrink-0 flex-col">
     <div class="flex shrink-0 items-center gap-2 px-3 pt-3 pb-1.5">
-      <span class="text-xs font-semibold tracking-wide text-muted-foreground">已暂存</span>
+      <span class="text-xs font-semibold tracking-wide text-muted-foreground">{{ t("changes.section.staged") }}</span>
       <!-- 计数只是数量，不是状态强调：暂存/未暂存都用中性徽标，
            颜色留给冲突、删除等真正需要注意的行 -->
       <Badge v-if="staged.length" variant="muted">{{ staged.length }}</Badge>
@@ -904,19 +929,19 @@ async function genCommitMsg() {
         @click="
           emit('action', async () => {
             await api.unstage(repo, staged.map((f) => filePath(f)));
-            toast(`已取消暂存 ${staged.length} 个文件`);
+            toast(t('changes.action.unstageCount', { count: staged.length }));
           })
         "
       >
-        全部取消暂存
+        {{ t("changes.action.unstageAll") }}
       </Button>
-      <Tooltip text="丢弃暂存区的全部改动（还原到上次提交）">
+      <Tooltip :text="t('changes.discardStaged.tooltip')">
         <Button
           v-if="staged.length"
           variant="ghost"
           size="icon"
           class="h-6 w-6 text-muted-foreground hover:text-destructive"
-          aria-label="丢弃暂存区的全部改动"
+          :aria-label="t('changes.discardStaged.aria')"
           @click="askDiscardStaged"
         >
           <Trash2 class="size-3.5" />
@@ -946,17 +971,17 @@ async function genCommitMsg() {
             :class="row.collapsed && '-rotate-90'"
           />
           <Folder class="size-3.5 shrink-0 text-muted-foreground" />
-          <Tooltip :text="`${row.path} · 共 ${row.count} 个文件`">
+          <Tooltip :text="t('changes.dir.pathCount', { path: row.path, count: row.count })">
             <span class="truncate text-muted-foreground">{{ row.label }}</span>
           </Tooltip>
           <!-- 收起时才报数量：展开着就能看见里面有几个，再报一遍是噪音 -->
           <span v-if="row.collapsed" class="shrink-0 text-2xs text-muted-foreground tabular-nums">{{ row.count }}</span>
-          <Tooltip text="取消暂存此目录下的全部改动">
+          <Tooltip :text="t('changes.dir.unstageAll')">
             <Button
               variant="ghost"
               size="icon"
               class="ml-auto size-6 shrink-0 opacity-60 transition-opacity duration-fast group-hover/li:opacity-100 hover:!opacity-100 focus-visible:opacity-100"
-              :aria-label="`取消暂存 ${row.path}`"
+              :aria-label="t('changes.file.unstageAria', { path: row.path })"
               @click.stop="unstageDir(row)"
             >
               <Undo2 class="size-3.5" />
@@ -974,7 +999,7 @@ async function genCommitMsg() {
           @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: true, repo: props.repo }"
         >
           <component :is="statusMeta(row.item).icon" :class="statusMeta(row.item).cls" class="size-4 shrink-0" />
-          <Tooltip :text="`${statusMeta(row.item).desc} · ${row.item.path}`">
+          <Tooltip :text="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`">
             <span class="truncate text-sm">
               <template v-if="renameNames(row.item)">
                 <span class="line-through" :class="selKey === row.key ? 'text-foreground' : 'text-muted-foreground'">{{ renameNames(row.item)![0] }}</span>
@@ -983,12 +1008,12 @@ async function genCommitMsg() {
               <template v-else>{{ row.label }}</template>
             </span>
           </Tooltip>
-          <Tooltip text="取消暂存">
+          <Tooltip :text="t('changes.file.unstage')">
             <Button
               variant="ghost"
               size="icon"
               class="ml-auto size-6 shrink-0 opacity-60 transition-opacity duration-fast group-hover/li:opacity-100 hover:!opacity-100 focus-visible:opacity-100"
-              :aria-label="`取消暂存 ${row.path}`"
+              :aria-label="t('changes.file.unstageAria', { path: row.path })"
               @click.stop="emit('action', () => api.unstage(repo, [row.path]))"
             >
               <Undo2 class="size-3.5" />
@@ -997,9 +1022,9 @@ async function genCommitMsg() {
         </li>
       </template>
       <!-- TransitionGroup 要求子节点都有 key：空态行也用固定 key，进出场跟着淡入淡出 -->
-      <li v-if="!staged.length" key="empty" class="px-3 py-1.5 text-xs text-muted-foreground">无</li>
+      <li v-if="!staged.length" key="empty" class="px-3 py-1.5 text-xs text-muted-foreground">{{ t("common.none") }}</li>
       <li v-else-if="!stagedRows.length" key="nomatch" class="px-3 py-1.5 text-xs text-muted-foreground">
-        没有匹配的文件
+        {{ t("changes.empty.noMatch") }}
       </li>
     </TransitionGroup>
     <div
@@ -1008,7 +1033,7 @@ async function genCommitMsg() {
       aria-hidden="true"
     >
       <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
-        松开以暂存
+        {{ t("changes.drag.releaseToStage") }}
       </span>
     </div>
     </div>
@@ -1016,7 +1041,7 @@ async function genCommitMsg() {
     <!-- 未暂存（整块是拖拽投放区：把已暂存文件拖回来即 unstage） -->
     <div ref="unstagedZone" class="relative mt-2 flex min-h-0 flex-1 flex-col border-t border-border">
     <div class="flex shrink-0 items-center gap-2 px-3 pt-3 pb-1.5">
-      <span class="text-xs font-semibold tracking-wide text-muted-foreground">未暂存</span>
+      <span class="text-xs font-semibold tracking-wide text-muted-foreground">{{ t("changes.section.unstaged") }}</span>
       <!-- 普通变更不是危险状态：数量用中性徽标，红色只留给冲突与删除 -->
       <Badge v-if="unstaged.length" variant="muted">{{ unstaged.length }}</Badge>
       <Button
@@ -1026,15 +1051,15 @@ async function genCommitMsg() {
         class="ml-auto h-6 px-1.5 text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground"
         @click="emit('action', () => stageAll(unstaged.map((f) => filePath(f))))"
       >
-        全部暂存
+        {{ t("changes.action.stageAll") }}
       </Button>
-      <Tooltip text="Stash：收纳/恢复改动">
+      <Tooltip :text="t('changes.stash.menuTooltip')">
         <Button
           variant="ghost"
           size="icon"
           class="h-6 w-6"
           :class="!unstaged.length && 'ml-auto'"
-          aria-label="Stash 菜单"
+          :aria-label="t('changes.stash.menuAria')"
           @click="toggleStashMenu"
         >
           <Archive class="size-3.5" />
@@ -1062,17 +1087,17 @@ async function genCommitMsg() {
             :class="row.collapsed && '-rotate-90'"
           />
           <Folder class="size-3.5 shrink-0 text-muted-foreground" />
-          <Tooltip :text="`${row.path} · 共 ${row.count} 个文件`">
+          <Tooltip :text="t('changes.dir.pathCount', { path: row.path, count: row.count })">
             <span class="truncate text-muted-foreground">{{ row.label }}</span>
           </Tooltip>
           <!-- 收起时才报数量：展开着就能看见里面有几个，再报一遍是噪音 -->
           <span v-if="row.collapsed" class="shrink-0 text-2xs text-muted-foreground tabular-nums">{{ row.count }}</span>
-          <Tooltip text="暂存此目录下的全部改动">
+          <Tooltip :text="t('changes.dir.stageAll')">
             <Button
               variant="ghost"
               size="icon"
               class="ml-auto size-6 shrink-0 opacity-60 transition-opacity duration-fast group-hover/li:opacity-100 hover:!opacity-100 focus-visible:opacity-100"
-              :aria-label="`暂存 ${row.path}`"
+              :aria-label="t('changes.file.stageAria', { path: row.path })"
               @click.stop="stageDir(row)"
             >
               <Plus class="size-3.5" />
@@ -1090,7 +1115,7 @@ async function genCommitMsg() {
           @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: false, repo: props.repo }"
         >
           <component :is="statusMeta(row.item).icon" :class="statusMeta(row.item).cls" class="size-4 shrink-0" />
-          <Tooltip :text="`${statusMeta(row.item).desc} · ${row.item.path}`">
+          <Tooltip :text="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`">
             <span class="truncate text-sm">
               <template v-if="renameNames(row.item)">
                 <span class="line-through" :class="selKey === row.key ? 'text-foreground' : 'text-muted-foreground'">{{ renameNames(row.item)![0] }}</span>
@@ -1099,12 +1124,12 @@ async function genCommitMsg() {
               <template v-else>{{ row.label }}</template>
             </span>
           </Tooltip>
-          <Tooltip text="暂存">
+          <Tooltip :text="t('changes.file.stage')">
             <Button
               variant="ghost"
               size="icon"
               class="ml-auto size-6 shrink-0 opacity-60 transition-opacity duration-fast group-hover/li:opacity-100 hover:!opacity-100 focus-visible:opacity-100"
-              :aria-label="`暂存 ${row.path}`"
+              :aria-label="t('changes.file.stageAria', { path: row.path })"
               @click.stop="emit('action', () => api.stage(repo, [row.path]))"
             >
               <Plus class="size-3.5" />
@@ -1112,9 +1137,9 @@ async function genCommitMsg() {
           </Tooltip>
         </li>
       </template>
-      <li v-if="!unstaged.length" key="empty" class="px-3 py-1.5 text-xs text-muted-foreground">无</li>
+      <li v-if="!unstaged.length" key="empty" class="px-3 py-1.5 text-xs text-muted-foreground">{{ t("common.none") }}</li>
       <li v-else-if="!unstagedRows.length" key="nomatch" class="px-3 py-1.5 text-xs text-muted-foreground">
-        没有匹配的文件
+        {{ t("changes.empty.noMatch") }}
       </li>
     </TransitionGroup>
     <div
@@ -1123,7 +1148,7 @@ async function genCommitMsg() {
       aria-hidden="true"
     >
       <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
-        松开以取消暂存
+        {{ t("changes.drag.releaseToUnstage") }}
       </span>
     </div>
     </div>
@@ -1135,22 +1160,22 @@ async function genCommitMsg() {
       :x="fileCtx.x"
       :y="fileCtx.y"
       :items="[
-        { label: '查看文件变更历史', fn: () => emit('fileHistory', filePath(fileCtx!.f)) },
+        { label: t('changes.ctx.history'), fn: () => emit('fileHistory', filePath(fileCtx!.f)) },
         // 新增文件在 HEAD 里不存在，blame 没有归属可查；未跟踪同理
         ...(fileCtx!.f.x === '?' || fileCtx!.f.x === 'A'
           ? []
-          : [{ label: '查看文件 blame', fn: () => emit('fileBlame', filePath(fileCtx!.f)) } as MenuItem]),
-        { label: '在历史区按此文件过滤', fn: () => emit('filterHistory', filePath(fileCtx!.f)) },
-        { label: '复制路径', fn: () => copyPath(fileCtx!.f.path) },
+          : [{ label: t('changes.ctx.blame'), fn: () => emit('fileBlame', filePath(fileCtx!.f)) } as MenuItem]),
+        { label: t('changes.ctx.filterHistory'), fn: () => emit('filterHistory', filePath(fileCtx!.f)) },
+        { label: t('changes.ctx.copyPath'), fn: () => copyPath(fileCtx!.f.path) },
         ...(isUnmerged(fileCtx!.f)
           ? [{
-              label: '用默认应用打开',
+              label: t('changes.ctx.openExternal'),
               fn: () => emit('openExternal', fileCtx!.repo, filePath(fileCtx!.f)),
             } as MenuItem]
           : []),
         ...(fileCtx!.f.x === '?'
           ? [{
-              label: '加入 .gitignore',
+              label: t('changes.ctx.gitignore'),
               fn: () => emit('action', () => api.ignoreAdd(repo, filePath(fileCtx!.f))),
             } as MenuItem]
           : []),
@@ -1158,7 +1183,7 @@ async function genCommitMsg() {
           ? []
           : [
               {
-                label: fileCtx!.f.x === '?' ? '删除文件' : '丢弃更改（不可恢复）',
+                label: fileCtx!.f.x === '?' ? t('changes.ctx.deleteFile') : t('changes.ctx.discard'),
                 danger: true,
                 fn: () =>
                   emit('discard', {
@@ -1178,20 +1203,20 @@ async function genCommitMsg() {
       <!-- 标题行把「提交信息」和 AI 入口放在同一层：AI 按钮原先浮在输入框右上角，
            容易和正文抢注意力，也让输入区看起来没有标题。 -->
       <div class="flex items-center gap-1.5">
-        <span class="text-xs font-semibold tracking-wide text-muted-foreground">提交信息</span>
+        <span class="text-xs font-semibold tracking-wide text-muted-foreground">{{ t("changes.commit.title") }}</span>
         <span class="flex-1" />
-        <Tooltip text="AI 生成提交信息">
+        <Tooltip :text="t('changes.commit.aiTooltip')">
           <Button
             variant="quiet"
             size="sm"
             class="h-6 gap-1 px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
             :disabled="aiBusy || !staged.length || busy"
-            aria-label="AI 生成提交信息"
+            :aria-label="t('changes.commit.aiTooltip')"
             @click="genCommitMsg"
           >
             <Spinner v-if="aiBusy" :size="12" />
             <Sparkles v-else class="size-3 text-primary" />
-            AI 生成
+            {{ t("changes.commit.aiButton") }}
           </Button>
         </Tooltip>
       </div>
@@ -1203,7 +1228,7 @@ async function genCommitMsg() {
         aria-live="polite"
       >
         <User class="size-3 shrink-0" aria-hidden="true" />
-        <span class="shrink-0">提交身份</span>
+        <span class="shrink-0">{{ t("changes.commit.identity") }}</span>
         <span class="truncate" :class="identityWarning ? '' : 'text-foreground'">{{ identityText }}</span>
       </div>
       <!-- 字号钉在 text-fixed（固定 px，不跟随「设置 → 字号」）：这里是右栏最大的文字，
@@ -1212,7 +1237,7 @@ async function genCommitMsg() {
         v-model="message"
         rows="4"
         class="text-fixed"
-        placeholder="提交信息…"
+        :placeholder="t('changes.commit.placeholder')"
         @keydown.ctrl.enter="onCommitKeydown"
       />
       <div v-if="aiErr" class="flex items-start gap-1.5 text-xs leading-relaxed text-destructive">
@@ -1221,7 +1246,7 @@ async function genCommitMsg() {
         <button
           v-if="!aiHint"
           class="shrink-0 rounded-xs p-1 text-destructive transition-opacity duration-fast hover:opacity-60"
-          aria-label="关闭提示"
+          :aria-label="t('changes.commit.dismiss')"
           @click="aiErr = ''"
         >
           <X class="size-3.5" />
@@ -1232,23 +1257,23 @@ async function genCommitMsg() {
         v-if="pendingMsg"
         class="flex items-center gap-2 rounded-md border border-[var(--c-conf)]/40 bg-[var(--c-conf)]/10 px-2 py-1 text-xs"
       >
-        <span class="flex-1">已生成新的提交信息，覆盖已输入的内容？</span>
-        <Button variant="secondary" size="sm" class="h-5 px-1.5 text-xs" @click="applyPending">覆盖</Button>
-        <Button variant="ghost" size="sm" class="h-5 px-1.5 text-xs" @click="pendingMsg = ''">保留原内容</Button>
+        <span class="flex-1">{{ t("changes.commit.overwritePrompt") }}</span>
+        <Button variant="secondary" size="sm" class="h-5 px-1.5 text-xs" @click="applyPending">{{ t("changes.commit.overwrite") }}</Button>
+        <Button variant="ghost" size="sm" class="h-5 px-1.5 text-xs" @click="pendingMsg = ''">{{ t("changes.commit.keep") }}</Button>
       </div>
       <!-- amend / 撤销上次提交都在改写历史，收进「⋯」菜单：图标常驻时认不出是干什么的，
            而菜单项能带说明；两者确认框仍在 App 侧 -->
       <div class="flex items-center gap-1.5">
         <label class="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
           <input v-model="pushAfterCommit" type="checkbox" class="accent-[var(--primary)]" />
-          提交后推送到远程
+          {{ t("changes.commit.pushAfter") }}
         </label>
-        <Tooltip text="更多提交操作">
+        <Tooltip :text="t('changes.commit.more')">
           <Button
             variant="ghost"
             size="icon"
             class="ml-auto size-8 shrink-0"
-            aria-label="更多提交操作"
+            :aria-label="t('changes.commit.more')"
             @click="openCommitMenu"
           >
             <MoreHorizontal class="size-4" />
@@ -1264,7 +1289,7 @@ async function genCommitMsg() {
         @click="doCommit"
       >
         <Spinner v-if="busy" :size="14" />
-        {{ busy ? "处理中…" : `提交${staged.length ? ` (${staged.length})` : ""}` }}
+        {{ busy ? t("changes.commit.busy") : staged.length ? t("changes.commit.submitCount", { count: staged.length }) : t("changes.commit.submit") }}
       </Button>
       <Transition name="dlg">
       <ContextMenu
@@ -1291,7 +1316,7 @@ async function genCommitMsg() {
         :style="{ left: stashAnchor.x + 'px', top: stashAnchor.y + 'px', maxHeight: 'min(60vh, calc(100vh - 16px))' }"
       >
         <div class="px-3 py-1 text-2xs font-semibold tracking-wide text-muted-foreground">
-          Stash · 暂存架
+          {{ t("changes.stash.menuTitle") }}
         </div>
         <button
           v-if="unstaged.length || staged.length"
@@ -1299,18 +1324,18 @@ async function genCommitMsg() {
           @click.stop="openStashPush"
         >
           <Archive class="mr-1.5 inline size-3" />
-          收纳当前改动…
+          {{ t("changes.stash.pushEntry") }}
         </button>
         <div v-if="stashErr" class="px-3 py-2 text-xs text-destructive">{{ stashErr }}</div>
         <div v-else-if="stashEntries === null" class="px-3 py-2">
-          <Spinner label="加载中…" />
+          <Spinner :label="t('common.loading')" />
         </div>
         <template v-else>
           <div
             v-for="e in stashEntries"
             :key="e.index"
             class="group/st flex items-center gap-2 px-3 py-1.5 text-xs transition-colors duration-fast hover:bg-hover"
-            :title="`${e.subject} · ${relDateText(e.date)}\n右侧图标：恢复改动 / 恢复并删除 / 删除记录`"
+            :title="t('changes.stash.entryTitle', { subject: e.subject, date: relDateText(e.date) })"
           >
             <Archive class="size-3 shrink-0 text-muted-foreground" />
             <div class="min-w-0 flex-1">
@@ -1320,34 +1345,34 @@ async function genCommitMsg() {
             <span
               class="flex shrink-0 items-center gap-1 opacity-60 transition-opacity duration-fast group-hover/st:opacity-100 group-focus-within/st:opacity-100"
             >
-              <Tooltip text="恢复改动">
+              <Tooltip :text="t('changes.stash.restore')">
                 <Button
                   variant="ghost"
                   size="icon"
                   class="size-6 shrink-0 hover:text-primary"
-                  :aria-label="`恢复 stash 记录 ${e.subject}`"
+                  :aria-label="t('changes.stash.restoreAria', { subject: e.subject })"
                   @click.stop="stashRestore(e.index, false)"
                 >
                   <RotateCcw class="size-3.5" />
                 </Button>
               </Tooltip>
-              <Tooltip text="恢复并删除记录">
+              <Tooltip :text="t('changes.stash.restoreRemove')">
                 <Button
                   variant="ghost"
                   size="icon"
                   class="size-6 shrink-0 hover:text-primary"
-                  :aria-label="`恢复并删除 stash 记录 ${e.subject}`"
+                  :aria-label="t('changes.stash.restoreRemoveAria', { subject: e.subject })"
                   @click.stop="askStashPop(e)"
                 >
                   <ArchiveRestore class="size-3.5" />
                 </Button>
               </Tooltip>
-              <Tooltip text="删除记录">
+              <Tooltip :text="t('changes.stash.drop')">
                 <Button
                   variant="ghost"
                   size="icon"
                   class="size-6 shrink-0 hover:text-destructive"
-                  :aria-label="`删除 stash 记录 ${e.subject}`"
+                  :aria-label="t('changes.stash.dropAria', { subject: e.subject })"
                   @click.stop="emit('stashDrop', e.index, e.subject)"
                 >
                   <Trash2 class="size-3.5" />
@@ -1356,7 +1381,7 @@ async function genCommitMsg() {
             </span>
           </div>
           <div v-if="!stashEntries.length" class="px-3 py-2 text-xs text-muted-foreground">
-            暂无 stash 记录
+            {{ t("changes.stash.empty") }}
           </div>
         </template>
       </div>
@@ -1376,24 +1401,24 @@ async function genCommitMsg() {
     >
       <div class="dialog-shell w-dlg-sm surface rounded-lg pop-in">
         <header class="dialog-header">
-          <div id="dlg-stash-push-title" class="dialog-title">收纳改动到 Stash</div>
+          <div id="dlg-stash-push-title" class="dialog-title">{{ t("changes.stashPush.title") }}</div>
         </header>
         <div class="dialog-body space-y-4">
           <label class="dialog-field text-xs">
-            <span class="font-medium">备注 <span class="font-normal text-muted-foreground">（可选）</span></span>
-            <Input v-model="stashMsg" placeholder="方便下次找回这批改动" />
+            <span class="font-medium">{{ t("changes.stashPush.note") }} <span class="font-normal text-muted-foreground">{{ t("changes.stashPush.noteOptional") }}</span></span>
+            <Input v-model="stashMsg" :placeholder="t('changes.stashPush.placeholder')" />
           </label>
           <label class="flex cursor-pointer items-start gap-2 text-sm">
             <input v-model="stashUntracked" type="checkbox" class="mt-1 shrink-0 accent-[var(--primary)]" />
-            <span>包含未跟踪文件</span>
+            <span>{{ t("changes.stashPush.includeUntracked") }}</span>
           </label>
           <p class="text-xs leading-relaxed text-muted-foreground">
-            收纳已暂存与未暂存的改动，稍后可从 Stash 菜单恢复。未跟踪文件按上方选项处理。
+            {{ t("changes.stashPush.desc") }}
           </p>
         </div>
         <footer class="dialog-footer">
-          <Button variant="ghost" size="sm" @click="stashPushOpen = false">取消</Button>
-          <Button variant="default" size="sm" :disabled="busy" @click="doStashPush">收纳改动</Button>
+          <Button variant="ghost" size="sm" @click="stashPushOpen = false">{{ t("common.cancel") }}</Button>
+          <Button variant="default" size="sm" :disabled="busy" @click="doStashPush">{{ t("changes.stashPush.submit") }}</Button>
         </footer>
       </div>
     </div>
@@ -1412,16 +1437,16 @@ async function genCommitMsg() {
     >
       <div class="dialog-shell w-dlg-md surface rounded-lg pop-in">
         <header class="dialog-header">
-          <div id="dlg-stash-pop-title" class="dialog-title">恢复并删除 Stash 记录</div>
+          <div id="dlg-stash-pop-title" class="dialog-title">{{ t("changes.stashPop.title") }}</div>
         </header>
         <div class="dialog-body space-y-3 text-sm leading-relaxed">
           <div class="rounded-sm border border-border bg-muted p-3 break-words">{{ stashPopConfirm.subject }}</div>
-          <p>恢复这条记录的改动，成功后删除记录。改动不会自动回到暂存区，需要重新暂存与提交。</p>
-          <p class="text-xs text-muted-foreground">如果稍后还要使用这条记录，请取消并选择 Stash 菜单中的“仅恢复（记录保留）”。</p>
+          <p>{{ t("changes.stashPop.desc") }}</p>
+          <p class="text-xs text-muted-foreground">{{ t("changes.stashPop.hint") }}</p>
         </div>
         <footer class="dialog-footer">
-          <Button ref="stashPopCancelBtn" variant="ghost" size="sm" @click="closeStashPop">取消</Button>
-          <Button variant="destructive" size="sm" :disabled="busy" @click="confirmStashPop">恢复并删除</Button>
+          <Button ref="stashPopCancelBtn" variant="ghost" size="sm" @click="closeStashPop">{{ t("common.cancel") }}</Button>
+          <Button variant="destructive" size="sm" :disabled="busy" @click="confirmStashPop">{{ t("changes.stashPop.confirm") }}</Button>
         </footer>
       </div>
     </div>

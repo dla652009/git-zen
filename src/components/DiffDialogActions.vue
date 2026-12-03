@@ -10,6 +10,7 @@
 // 它们的可用条件与语义都不一样。留两个插槽按原顺序摆就好。
 import { Maximize2, Minimize2, Search, X } from "@lucide/vue";
 import { Button, Tooltip } from "@/components/ui";
+import { t } from "@/i18n";
 
 defineProps<{
   searchOpen: boolean;
@@ -27,13 +28,13 @@ const emit = defineEmits<{
   <!-- 搜索之前：FileHistoryModal 的 AI 解读在这里 -->
   <slot name="before-search" />
 
-  <Tooltip text="搜索（Ctrl+F）">
+  <Tooltip :text="t('diff.actions.searchTooltip')">
     <Button
       variant="quiet"
       size="icon"
       class="h-6 w-6"
       data-search-toggle
-      aria-label="在 diff 里搜索"
+      :aria-label="t('diff.actions.searchAria')"
       :aria-pressed="searchOpen"
       @click="emit('toggleSearch')"
     >
@@ -44,12 +45,12 @@ const emit = defineEmits<{
   <!-- 搜索与全屏之间：DiffViewer 的目录树/平铺切换在这里 -->
   <slot />
 
-  <Tooltip :text="fullscreen ? '退出全屏' : '全屏查看'">
+  <Tooltip :text="fullscreen ? t('diff.actions.exitFullscreen') : t('diff.actions.fullscreen')">
     <Button
       variant="quiet"
       size="icon"
       class="h-6 w-6"
-      :aria-label="fullscreen ? '退出全屏' : '全屏查看'"
+      :aria-label="fullscreen ? t('diff.actions.exitFullscreen') : t('diff.actions.fullscreen')"
       :aria-pressed="fullscreen"
       @click="emit('toggleFullscreen')"
     >
@@ -61,7 +62,7 @@ const emit = defineEmits<{
   <!-- 关闭之前：DiffViewer 的导出 patch、AI 解释与分隔线在这里 -->
   <slot name="before-close" />
 
-  <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="关闭" @click="emit('close')">
+  <Button variant="quiet" size="icon" class="h-6 w-6" :aria-label="t('common.close')" @click="emit('close')">
     <X class="size-4" />
   </Button>
 </template>

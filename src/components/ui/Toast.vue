@@ -15,6 +15,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { pauseToasts, resumeToasts, toasts, type ToastKind } from "./toast";
 import { CheckCircle2, Info, TriangleAlert } from "@lucide/vue";
+import { t as translate } from "@/i18n";
 
 const ICON: Record<ToastKind, typeof CheckCircle2> = {
   success: CheckCircle2,
@@ -176,7 +177,7 @@ function layerStyle(i: number) {
         <span
           v-if="!expanded && i === 0 && overflow"
           class="mt-0.5 shrink-0 rounded-full bg-muted px-1.5 text-2xs text-muted-foreground tabular-nums"
-          :title="`另有 ${overflow} 条更早的提示`"
+          :title="translate('ui.toast.moreEarlier', { count: overflow })"
         >
           +{{ overflow }}
         </span>

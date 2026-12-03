@@ -14,6 +14,7 @@ import { computed, ref } from "vue";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
+import { t } from "../i18n/index.ts";
 
 export type UpdaterPhase =
   | { kind: "idle" }
@@ -54,7 +55,7 @@ export function useUpdater() {
     if (!isPackaged()) {
       // 手动检查时要解释为什么查不了，否则按钮看起来是坏的
       if (!silent) {
-        phase.value = { kind: "error", message: "开发模式下不检查更新（请在打包后的版本中使用）" };
+        phase.value = { kind: "error", message: t("session.updater.devNoCheck") };
       }
       return;
     }

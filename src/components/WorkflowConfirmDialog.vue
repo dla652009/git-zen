@@ -14,6 +14,7 @@ import { describeStep } from "../workflow";
 import type { InputSlot, Workflow } from "../workflow";
 import AiBranchNameField from "./AiBranchNameField.vue";
 import { Button, Input, Select } from "@/components/ui";
+import { t } from "@/i18n";
 
 const props = defineProps<{
   confirm: { wf: Workflow; slots: InputSlot[] } | null;
@@ -40,6 +41,14 @@ const deletesBranch = computed(() =>
 
 // Enter 提交走 keydown + isComposing：Chromium 里确认候选词那次 keyup 的 isComposing 已回 false
 const imeConfirm = imeGuard(() => emit("confirm"));
+
+const stepSummary = computed(() =>
+  t("workflow.confirm.summary", { count: props.confirm?.wf.steps.length ?? 0 }),
+);
+const rangeText = computed(() =>
+  t("workflow.confirm.rangeDesc", { count: props.batchNames?.length ?? 0 }),
+);
+const batchNamesText = computed(() => (props.batchNames ?? []).join(t("workflow.sep.list")));
 </script>
 
 <template>
@@ -57,25 +66,24 @@ const imeConfirm = imeGuard(() => emit("confirm"));
       <header class="dialog-header flex items-start gap-2">
         <WorkflowIcon class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
         <div class="min-w-0 flex-1">
-          <div id="dlg-wf-confirm-title" class="dialog-title">运行工作流：{{ confirm.wf.name }}</div>
-          <p class="mt-0.5 text-xs text-muted-foreground">
-            <span class="tabular-nums">{{ confirm.wf.steps.length }}</span> 个步骤 · 顺序执行，任一步失败立即中止
+          <div id="dlg-wf-confirm-title" class="dialog-title">{{ t("workflow.confirm.title", { name: confirm.wf.name }) }}</div>
+          <p class="mt-0.5 text-xs text-muted-foreground tabular-nums">
+            {{ stepSummary }}
           </p>
         </div>
       </header>
 
       <div class="dialog-body space-y-3">
         <!-- 范围：多仓库入口才出现。名单可能很长，单独滚动，不把下面的步骤顶出视野 -->
-        <section v-if="batchNames?.length" aria-label="执行范围">
+        <section v-if="batchNames?.length" :aria-label="t('workflow.confirm.scopeLabel')">
           <div class="mb-1 flex flex-wrap items-baseline gap-x-1.5 text-xs">
-            <span class="font-semibold text-foreground">范围</span>
-            <span class="text-muted-foreground">
-              对 <span class="font-medium text-foreground tabular-nums">{{ batchNames.length }}</span>
-              个仓库依次执行（串行，一个跑完再跑下一个）
+            <span class="font-semibold text-foreground">{{ t("workflow.confirm.range") }}</span>
+            <span class="text-muted-foreground tabular-nums">
+              {{ rangeText }}
             </span>
           </div>
           <div class="rounded-md border border-border-soft bg-muted/30 px-3 py-2 text-xs">
-            <div class="max-h-24 overflow-y-auto leading-relaxed text-foreground">{{ batchNames.join("、") }}</div>
+            <div class="max-h-24 overflow-y-auto leading-relaxed text-foreground">{{ batchNamesText }}</div>
             <label class="mt-2 flex items-center gap-1.5 text-muted-foreground">
               <input
                 id="wf-stop-on-fail"
@@ -83,15 +91,15 @@ const imeConfirm = imeGuard(() => emit("confirm"));
                 type="checkbox"
                 class="size-3.5 shrink-0 accent-[var(--primary)]"
               >
-              <span>某个仓库失败就停止后面的仓库</span>
+              <span>{{ t("workflow.confirm.stopOnFail") }}</span>
             </label>
-            <p class="mt-1.5 text-muted-foreground">流程里若用到 AI（如生成提交信息），每个仓库各调一次。</p>
+            <p class="mt-1.5 text-muted-foreground">{{ t("workflow.confirm.aiPerRepo") }}</p>
           </div>
         </section>
 
         <!-- 参数：运行时输入槽。窄窗下靠容器查询改纵排（见文件末尾的 scoped 样式） -->
-        <section v-if="confirm.slots.length" aria-label="运行参数">
-          <div class="mb-1 text-xs font-semibold text-foreground">参数</div>
+        <section v-if="confirm.slots.length" :aria-label="t('workflow.confirm.paramsLabel')">
+          <div class="mb-1 text-xs font-semibold text-foreground">{{ t("workflow.confirm.params") }}</div>
           <div class="wf-confirm-params space-y-2">
             <!-- 整行不能再用 <label> 包：<button> 也是 labelable 元素，Select 的触发器会
                  把 label 的关联目标从输入框顶掉，点标签文字就会误开下拉。改成 for/id 显式关联 -->
@@ -118,9 +126,9 @@ const imeConfirm = imeGuard(() => emit("confirm"));
                 :id="`wf-slot-prefix-${slot.index}`"
                 v-model="prefixes[slot.index]"
                 class="wf-slot-prefix h-7 w-32 shrink-0 text-xs"
-                :label="`分支前缀：${slot.label}`"
+                :label="t('workflow.confirm.prefixLabel', { label: slot.label })"
                 :options="[
-                  { value: '', label: '无前缀' },
+                  { value: '', label: t('workflow.confirm.noPrefix') },
                   ...prefixOptions.map((p: string) => ({ value: p, label: p })),
                 ]"
               />
@@ -148,21 +156,21 @@ const imeConfirm = imeGuard(() => emit("confirm"));
         </section>
 
         <!-- 步骤：唯一一次通读整套动作的机会。长流程在框内滚动，标题与动作保持可见 -->
-        <section aria-label="执行步骤">
-          <div class="mb-1 text-xs font-semibold text-foreground">步骤</div>
+        <section :aria-label="t('workflow.confirm.stepsLabel')">
+          <div class="mb-1 text-xs font-semibold text-foreground">{{ t("workflow.confirm.steps") }}</div>
           <ol class="max-h-56 space-y-1 overflow-y-auto rounded-md border border-border bg-muted/30 px-3 py-2 text-sm text-muted-foreground">
             <li v-for="(s, i) in confirm.wf.steps" :key="i" class="break-words">
               {{ i + 1 }}. {{ describeStep(s, statusBranch) }}
             </li>
-            <li v-if="!confirm.wf.steps.length">（空工作流，先到管理里添加步骤）</li>
+            <li v-if="!confirm.wf.steps.length">{{ t("workflow.confirm.emptyFlow") }}</li>
           </ol>
         </section>
 
         <!-- 注意：常规说明与不可逆风险分开摆 —— 混成一段时，真正要命的那句会被读成顺带一提 -->
-        <section aria-label="注意事项" class="space-y-1.5">
-          <div class="text-xs font-semibold text-foreground">注意</div>
+        <section :aria-label="t('workflow.confirm.notesLabel')" class="space-y-1.5">
+          <div class="text-xs font-semibold text-foreground">{{ t("workflow.confirm.notes") }}</div>
           <p class="text-xs leading-relaxed text-muted-foreground">
-            「提交推送」在有改动时自动全部暂存，无改动时跳过；工作区有未提交改动时拉取/合并可能失败或被带入提交。
+            {{ t("workflow.confirm.commitNote") }}
           </p>
           <div
             v-if="deletesBranch"
@@ -170,16 +178,16 @@ const imeConfirm = imeGuard(() => emit("confirm"));
           >
             <TriangleAlert class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span class="min-w-0 flex-1 break-words">
-              「删除分支」用强制 -D，未合并的提交会丢；「删除远程分支」直接作用于远程仓库。
+              {{ t("workflow.confirm.deleteWarning") }}
             </span>
           </div>
         </section>
       </div>
 
       <footer class="dialog-footer">
-        <span v-if="!ready" class="mr-auto text-xs text-muted-foreground">填完上面的参数才能执行</span>
-        <Button variant="ghost" size="sm" @click="emit('close')">取消</Button>
-        <Button variant="default" size="sm" :disabled="!ready" @click="emit('confirm')">执行</Button>
+        <span v-if="!ready" class="mr-auto text-xs text-muted-foreground">{{ t("workflow.confirm.fillParams") }}</span>
+        <Button variant="ghost" size="sm" @click="emit('close')">{{ t("common.cancel") }}</Button>
+        <Button variant="default" size="sm" :disabled="!ready" @click="emit('confirm')">{{ t("workflow.confirm.run") }}</Button>
       </footer>
     </div>
   </div>

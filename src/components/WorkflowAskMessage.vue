@@ -9,6 +9,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { Pause } from "@lucide/vue";
 import { Button, Input } from "@/components/ui";
+import { t } from "@/i18n";
 
 const ask = defineModel<{ reason: string; draft: string } | null>("ask", { required: true });
 
@@ -56,45 +57,45 @@ function onKeydown(e: KeyboardEvent) {
     >
       <div class="dialog-shell w-dlg-md surface rounded-lg pop-in">
         <header class="dialog-header">
-          <div id="wf-ask-title" class="dialog-title">手动填写提交信息</div>
+          <div id="wf-ask-title" class="dialog-title">{{ t("workflow.ask.title") }}</div>
           <p class="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
             <Pause class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-            工作流已停在这一步，等你回应
+            {{ t("workflow.ask.paused") }}
           </p>
         </header>
 
         <div class="dialog-body space-y-3">
           <!-- 把 AI 失败的真实原因摆出来：用户才知道是开关没开、Key 过期还是网络断了 -->
-          <section aria-label="为什么需要手动填写" class="space-y-1">
-            <div class="text-xs font-semibold text-foreground">原因</div>
+          <section :aria-label="t('workflow.ask.whyLabel')" class="space-y-1">
+            <div class="text-xs font-semibold text-foreground">{{ t("workflow.ask.reason") }}</div>
             <p class="break-words text-xs leading-relaxed text-muted-foreground">{{ ask.reason }}</p>
           </section>
 
           <div class="dialog-field">
-            <label for="wf-ask-input" class="text-xs font-semibold text-foreground">提交信息</label>
+            <label for="wf-ask-input" class="text-xs font-semibold text-foreground">{{ t("workflow.ask.commitMessage") }}</label>
             <Input
               id="wf-ask-input"
               ref="inputEl"
               v-model="text"
-              placeholder="例如：fix: 修复登录页在 Safari 下的白屏"
+              :placeholder="t('workflow.ask.placeholder')"
               aria-describedby="wf-ask-effect"
               @keydown="onKeydown"
             />
             <p id="wf-ask-effect" class="text-xs leading-relaxed text-muted-foreground">
-              填一条提交信息即可继续执行后面的步骤。
+              {{ t("workflow.ask.hint") }}
             </p>
           </div>
 
           <!-- 取消的真实后果：前面已执行的步骤不会回退，本步骤按失败处理 -->
           <div class="rounded-md border border-border-soft bg-muted/30 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-            <span class="font-medium text-foreground">取消执行</span>
-            会让本步骤失败、流程停在这里；已跑完的步骤不会回退，之后可以从失败处重试。
+            <span class="font-medium text-foreground">{{ t("workflow.ask.cancel") }}</span>
+            {{ t("workflow.ask.cancelEffect") }}
           </div>
         </div>
 
         <footer class="dialog-footer">
-          <Button variant="ghost" size="sm" @click="emit('answer', null)">取消执行</Button>
-          <Button variant="default" size="sm" :disabled="!ready" @click="confirm">用这条信息继续</Button>
+          <Button variant="ghost" size="sm" @click="emit('answer', null)">{{ t("workflow.ask.cancel") }}</Button>
+          <Button variant="default" size="sm" :disabled="!ready" @click="confirm">{{ t("workflow.ask.continue") }}</Button>
         </footer>
       </div>
     </div>

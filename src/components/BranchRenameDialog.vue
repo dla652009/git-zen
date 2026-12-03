@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { imeGuard } from "../lib/imeGuard";
 import { Button, Input } from "@/components/ui";
+import { t } from "@/i18n";
 
 // open 由 App.vue 的 branchRename 推导（overlayLayers.branchRename 指向它）
 const open = defineModel<boolean>("open", { required: true });
@@ -30,21 +31,21 @@ const imeClose = imeGuard(() => {
     >
       <div class="dialog-shell w-dlg-sm surface rounded-lg pop-in">
         <header class="dialog-header">
-          <div id="dlg-rename-branch-title" class="dialog-title">重命名分支</div>
+          <div id="dlg-rename-branch-title" class="dialog-title">{{ t("branches.rename.title") }}</div>
         </header>
         <div class="dialog-body space-y-4">
           <div class="rounded-sm border border-border bg-muted p-3 text-xs">
-            <span class="text-muted-foreground">原分支名称</span>
+            <span class="text-muted-foreground">{{ t("branches.rename.oldName") }}</span>
             <div class="mt-1 break-all font-mono">{{ branchName }}</div>
           </div>
           <label class="dialog-field text-xs">
-            <span class="font-medium">新分支名称</span>
+            <span class="font-medium">{{ t("branches.rename.newName") }}</span>
             <Input v-model="draft" v-focus @keydown.enter.prevent="imeConfirm" @keydown.esc="imeClose" />
           </label>
         </div>
         <footer class="dialog-footer">
-          <Button variant="ghost" size="sm" @click="open = false">取消</Button>
-          <Button variant="default" size="sm" :disabled="!draft.trim()" @click="emit('confirm')">重命名分支</Button>
+          <Button variant="ghost" size="sm" @click="open = false">{{ t("common.cancel") }}</Button>
+          <Button variant="default" size="sm" :disabled="!draft.trim()" @click="emit('confirm')">{{ t("branches.rename.submit") }}</Button>
         </footer>
       </div>
     </div>

@@ -9,6 +9,7 @@
 import { computed, ref, watch, type Ref } from "vue";
 import { readJsonArray } from "../lib/safeJson.ts";
 import { toast } from "../components/ui/toast.ts";
+import { t } from "../i18n/index.ts";
 
 /** 仓库选项卡。group 可选：扁平存进 gz.repos，无该字段 = 未分组 */
 export interface RepoTab {
@@ -68,7 +69,7 @@ export function useRepoTabs(opts: { repo: Ref<string> }) {
     // 组内仓库不占标签栏（只有文件夹），所以隐藏文件夹 = 连当前仓库的入口一起没了。
     // 不阻止（有人就是想收拾干净的标签栏），但必须说一句，否则像点坏了
     const inside = repos.value.some((r) => r.group === name && r.path === repo.value);
-    if (inside) toast(`当前仓库在「${name}」里：标签栏已隐藏该分组，从分组管理点眼睛图标可恢复`, "info");
+    if (inside) toast(t("session.toast.groupHidden", { name }), "info");
   }
 
   // ---- 标签栏顺序 ----
@@ -234,7 +235,7 @@ export function useRepoTabs(opts: { repo: Ref<string> }) {
     if (r) r.group = group; // 一个仓库只属一个分组；syncBar 把它从标签栏移除
     // 归组是「东西去哪儿了」的动作：标签栏上的仓库会立刻消失，得说一句它去了哪，
     // 否则看起来就像点坏了。toast 放在这里而不是各调用点，几条入口才不会漏
-    if (r) toast(`已把「${r.name}」收进「${group}」`);
+    if (r) toast(t("session.toast.repoAddedToGroup", { name: r.name, group }));
   }
   // 批量归组（分组管理弹窗的勾选提交）：逐个 addMember 会刷一串 toast，
   // 这里一次写完只报一条；从别的分组抢人时在文案里点名，别让用户以为原分组没少人
@@ -250,8 +251,8 @@ export function useRepoTabs(opts: { repo: Ref<string> }) {
     if (!n) return;
     toast(
       moved
-        ? `已把 ${n} 个仓库收进「${group}」（其中 ${moved} 个来自其它分组）`
-        : `已把 ${n} 个仓库收进「${group}」`,
+        ? t("session.toast.reposAddedToGroupMoved", { count: n, moved, group })
+        : t("session.toast.reposAddedToGroup", { count: n, group }),
     );
   }
   // 移出分组：仓库本身不会丢，只是回到标签栏——同一个面板下方的「添加仓库」列表
@@ -259,7 +260,7 @@ export function useRepoTabs(opts: { repo: Ref<string> }) {
   function removeMember(path: string) {
     const r = repoByPath.value.get(path);
     if (r) r.group = undefined;
-    if (r) toast(`已把「${r.name}」移出分组`);
+    if (r) toast(t("session.toast.repoRemovedFromGroup", { name: r.name }));
   }
 
   // ---- 分组命名弹窗（新建 / 重命名共用）----
@@ -297,7 +298,7 @@ export function useRepoTabs(opts: { repo: Ref<string> }) {
     if (!m || !name) return;
     const ok = m.mode === "create" ? createGroup(name) : renameGroup(m.from, name);
     if (!ok) {
-      groupModalErr.value = "该分组名已存在";
+      groupModalErr.value = t("session.err.groupNameExists");
       return;
     }
     const picks = [...groupPicks.value];

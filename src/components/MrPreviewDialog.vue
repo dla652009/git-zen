@@ -8,6 +8,7 @@
 // 动作固定在底部；长错误与长描述都在框内消化，不把按钮挤出屏幕。
 import { ArrowRight, GitMerge } from "@lucide/vue";
 import { Button, Input, Spinner, Textarea } from "@/components/ui";
+import { t } from "@/i18n";
 
 // open 与字段都留在 App.vue（overlayLayers.mrPreview 的 Esc 分层关闭要指向 open，见 AGENTS.md 规则 6）
 const open = defineModel<boolean>("open", { required: true });
@@ -43,29 +44,29 @@ const emit = defineEmits<{ regen: []; confirm: []; copy: [] }>();
       <header class="dialog-header">
         <div class="flex items-center gap-2">
           <GitMerge class="size-4 shrink-0 text-primary" aria-hidden="true" />
-          <div id="dlg-mr-title" class="dialog-title min-w-0 flex-1">新建合并请求</div>
+          <div id="dlg-mr-title" class="dialog-title min-w-0 flex-1">{{ t("history.mr.title") }}</div>
         </div>
         <!-- 分支上下文单独成块：它是这次生成的输入快照，不该和标题挤在同一行被读成标题的一部分 -->
         <div class="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
-          <span class="shrink-0 text-muted-foreground">源</span>
+          <span class="shrink-0 text-muted-foreground">{{ t("history.mr.source") }}</span>
           <code class="min-w-0 break-all rounded-xs bg-muted px-1.5 py-0.5 font-mono text-foreground">{{
             src || "—"
           }}</code>
           <ArrowRight class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span class="shrink-0 text-muted-foreground">目标</span>
+          <span class="shrink-0 text-muted-foreground">{{ t("history.mr.target") }}</span>
           <code class="min-w-0 break-all rounded-xs bg-muted px-1.5 py-0.5 font-mono text-foreground">{{
             dst || "—"
           }}</code>
         </div>
         <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
           {{ supportsPrefill
-            ? "打开预填了标题与描述的页面，最后一步「创建」由你确认。"
-            : "当前主机不支持 URL 预填：会先复制标题与描述，打开新建页后粘贴即可。" }}
+            ? t("history.mr.prefillSupported")
+            : t("history.mr.prefillUnsupported") }}
         </p>
       </header>
 
       <div class="dialog-body flex flex-col gap-3">
-        <Spinner v-if="busy" label="正在读取 diff 与生成标题、描述…" />
+        <Spinner v-if="busy" :label="t('history.mr.spinner')" />
 
         <template v-else>
           <div
@@ -73,22 +74,22 @@ const emit = defineEmits<{ regen: []; confirm: []; copy: [] }>();
             class="flex items-start gap-2 rounded-sm border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive"
           >
             <span class="min-w-0 flex-1 break-words leading-relaxed">{{ err }}</span>
-            <Button variant="quiet" size="sm" class="shrink-0" @click="emit('regen')">重试</Button>
+            <Button variant="quiet" size="sm" class="shrink-0" @click="emit('regen')">{{ t("common.retry") }}</Button>
           </div>
 
           <div class="dialog-field">
-            <label for="mr-preview-title" class="text-xs font-semibold text-foreground">标题</label>
-            <Input id="mr-preview-title" v-model="title" placeholder="合并请求标题" />
+            <label for="mr-preview-title" class="text-xs font-semibold text-foreground">{{ t("history.mr.titleLabel") }}</label>
+            <Input id="mr-preview-title" v-model="title" :placeholder="t('history.mr.titlePlaceholder')" />
           </div>
 
           <!-- 描述是主编辑区：占满正文剩余高度，长描述在框内滚动 -->
           <div class="dialog-field min-h-0 flex-1">
-            <label for="mr-preview-body" class="text-xs font-semibold text-foreground">描述</label>
+            <label for="mr-preview-body" class="text-xs font-semibold text-foreground">{{ t("history.mr.bodyLabel") }}</label>
             <Textarea
               id="mr-preview-body"
               v-model="body"
               class="min-h-56 flex-1 resize-y"
-              placeholder="合并请求描述（可编辑）"
+              :placeholder="t('history.mr.bodyPlaceholder')"
             />
           </div>
         </template>
@@ -98,7 +99,7 @@ const emit = defineEmits<{ regen: []; confirm: []; copy: [] }>();
         <!-- 关闭会走到 App 的 watch 里 abortAi()，请求真的被掐掉：生成中必须写成「取消生成」，
              不能只写「关闭」——那会让人以为请求还在后台跑 -->
         <Button variant="ghost" size="sm" @click="open = false">
-          {{ busy ? "取消生成" : "取消" }}
+          {{ busy ? t("history.mr.cancelGeneration") : t("common.cancel") }}
         </Button>
         <span class="flex-1" />
         <Button
@@ -107,13 +108,13 @@ const emit = defineEmits<{ regen: []; confirm: []; copy: [] }>();
           :disabled="busy || (!title.trim() && !body.trim())"
           @click="emit('copy')"
         >
-          复制到剪贴板
+          {{ t("history.mr.copyToClipboard") }}
         </Button>
         <Button variant="secondary" size="sm" :disabled="busy" @click="emit('regen')">
-          重新生成
+          {{ t("history.ai.regen") }}
         </Button>
         <Button variant="default" size="sm" :disabled="busy" @click="emit('confirm')">
-          {{ supportsPrefill ? "打开 MR 页" : "复制并打开 MR 页" }}
+          {{ supportsPrefill ? t("history.mr.openPage") : t("history.mr.copyAndOpen") }}
         </Button>
       </footer>
     </div>

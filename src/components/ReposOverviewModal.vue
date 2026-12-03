@@ -18,6 +18,7 @@ import { computed, ref, watch } from "vue";
 import { ChevronDown, Folder, List, ListTree, Play, Workflow as WorkflowIcon } from "@lucide/vue";
 import { Button, ContextMenu, Spinner, Tooltip } from "@/components/ui";
 import type { MenuItem } from "@/components/ui";
+import { t } from "@/i18n";
 import { pickState, splitByGroup, togglePaths, UNGROUPED_KEY } from "@/lib/repoGroups";
 
 // 全部已打开仓库的状态总览：多仓库时要一屏看完谁落后、谁有未提交改动，
@@ -50,6 +51,34 @@ const stats = computed(() => {
   const behind = props.rows.filter((r) => r.behind > 0).length;
   return { total: props.rows.length, dirty, behind };
 });
+
+const summaryText = computed(() =>
+  t("shell.overview.summary", {
+    count: stats.value.total,
+    dirty: stats.value.dirty,
+    behind: stats.value.behind,
+  }),
+);
+const viewToggleLabel = computed(() =>
+  props.view === "flat" ? t("shell.overview.viewGroup") : t("shell.overview.viewFlat"),
+);
+const dirtyText = (n: number) =>
+  n ? t("shell.overview.dirtyChanges", { count: n }) : t("shell.overview.clean");
+const selectRepoAria = (name: string) => t("shell.overview.selectRepo", { name });
+const selectSectionAria = (sec: { label: string; rows: RepoOverviewRow[] }) =>
+  t("shell.overview.selectSection", { label: sec.label, count: sec.rows.length });
+const pickedSummaryText = computed(() =>
+  t("shell.overview.pickedSummary", {
+    picked: picked.value.length,
+    total: stats.value.total,
+    count: stats.value.total,
+  }),
+);
+const runTitle = computed(() =>
+  picked.value.length
+    ? t("shell.overview.runTitle", { count: picked.value.length })
+    : t("shell.overview.pickFirst"),
+);
 
 // 分组切分在 lib/repoGroups.ts（纯函数，有自检）：顺序照抄选项卡、
 // 未知组按字母接在后面不丢行、未分组放最后。这里只补「组内汇总」
@@ -132,7 +161,7 @@ const menuItems = computed<MenuItem[]>(() => [
     fn: () => emit("runWorkflow", name, [...picked.value]),
   })),
   ...(props.workflows.length ? [{ label: "", separator: true }] : []),
-  { label: "管理工作流…", fn: () => emit("manageWorkflows") },
+  { label: t("shell.overview.manageWorkflows"), fn: () => emit("manageWorkflows") },
 ]);
 </script>
 
@@ -149,10 +178,10 @@ const menuItems = computed<MenuItem[]>(() => [
   >
     <div class="dialog-shell w-[800px] surface rounded-lg pop-in">
       <header class="dialog-header"><div class="flex flex-wrap items-center gap-2">
-        <div id="dlg-repos-title" class="dialog-title">所有仓库</div>
+        <div id="dlg-repos-title" class="dialog-title">{{ t('shell.overview.title') }}</div>
         <span class="flex-1" />
         <Button variant="ghost" size="sm" :disabled="loading" @click="emit('refresh')">
-          刷新
+          {{ t('common.refresh') }}
         </Button>
         <Button
           variant="secondary"
@@ -160,7 +189,7 @@ const menuItems = computed<MenuItem[]>(() => [
           :disabled="loading || !rows.length || !stats.behind"
           @click="emit('pullAll')"
         >
-          全部拉取
+          {{ t('shell.overview.pullAll') }}
         </Button>
         
       </div>
@@ -174,19 +203,18 @@ const menuItems = computed<MenuItem[]>(() => [
             :indeterminate.prop="pickState(rows.map((r) => r.path), picked) === 'some'"
             @change="toggleAll"
           >
-          全选
+          {{ t('shell.overview.selectAll') }}
         </label>
         <span class="tabular-nums">
-          共 {{ stats.total }} 个仓库 · {{ stats.dirty }} 个有未提交改动 ·
-          {{ stats.behind }} 个落后远端
+          {{ summaryText }}
         </span>
         <!-- 视图切换：图标画的是「切过去会变成什么」 -->
-        <Tooltip :text="view === 'flat' ? '按分组展示' : '平铺展示'">
+        <Tooltip :text="viewToggleLabel">
           <Button
             variant="ghost"
             size="icon"
             class="ml-auto size-6 text-muted-foreground"
-            :aria-label="view === 'flat' ? '按分组展示' : '平铺展示'"
+            :aria-label="viewToggleLabel"
             @click="emit('setView', view === 'flat' ? 'group' : 'flat')"
           >
             <ListTree v-if="view === 'flat'" class="size-3.5" />
@@ -197,13 +225,13 @@ const menuItems = computed<MenuItem[]>(() => [
 
       </header><div class="dialog-body"><div class="min-h-24 space-y-1 rounded-sm border border-border bg-background/40 p-1">
         <div v-if="loading" class="grid h-24 place-items-center">
-          <Spinner label="同步中…" />
+          <Spinner :label="t('shell.overview.syncing')" />
         </div>
         <div
           v-else-if="!rows.length"
           class="grid h-24 place-items-center text-xs text-muted-foreground"
         >
-          还没有打开任何仓库
+          {{ t('shell.overview.empty') }}
         </div>
         <!-- 平铺：一行一个仓库 -->
         <template v-else-if="view === 'flat'">
@@ -216,7 +244,7 @@ const menuItems = computed<MenuItem[]>(() => [
               type="checkbox"
               class="size-3.5 shrink-0 cursor-pointer accent-[var(--primary)]"
               :checked="picked.includes(r.path)"
-              :aria-label="`选择 ${r.name}`"
+              :aria-label="selectRepoAria(r.name)"
               @change="toggle(r.path)"
             >
             <button
@@ -235,7 +263,7 @@ const menuItems = computed<MenuItem[]>(() => [
                 class="overview-repo-dirty min-w-0 truncate text-right tabular-nums"
                 :class="r.dirty ? '' : 'text-muted-foreground'"
               >
-                {{ r.dirty ? `${r.dirty} 个变更` : "干净" }}
+                {{ dirtyText(r.dirty) }}
               </span>
             </button>
           </div>
@@ -254,7 +282,7 @@ const menuItems = computed<MenuItem[]>(() => [
                 class="size-3 shrink-0 cursor-pointer accent-[var(--primary)]"
                 :checked="sectionState(sec) === 'all'"
                 :indeterminate.prop="sectionState(sec) === 'some'"
-                :aria-label="`选择「${sec.label}」全部 ${sec.rows.length} 个仓库`"
+                :aria-label="selectSectionAria(sec)"
                 @change="toggleSectionPicked(sec)"
               >
               <button
@@ -276,13 +304,13 @@ const menuItems = computed<MenuItem[]>(() => [
                   v-if="sec.dirty"
                   class="shrink-0 rounded-xs bg-[var(--badge-danger-bg)] px-1 tabular-nums text-[var(--badge-danger-fg)]"
                 >
-                  {{ sec.dirty }} 变更
+                  {{ t('shell.overview.sectionDirty', { count: sec.dirty }) }}
                 </span>
                 <span
                   v-if="sec.behind"
                   class="shrink-0 rounded-xs bg-[var(--badge-warning-bg)] px-1 tabular-nums text-[var(--badge-warning-fg)]"
                 >
-                  {{ sec.behind }} 落后
+                  {{ t('shell.overview.sectionBehind', { count: sec.behind }) }}
                 </span>
               </button>
             </div>
@@ -296,7 +324,7 @@ const menuItems = computed<MenuItem[]>(() => [
                   type="checkbox"
                   class="size-3.5 shrink-0 cursor-pointer accent-[var(--primary)]"
                   :checked="picked.includes(r.path)"
-                  :aria-label="`选择 ${r.name}`"
+                  :aria-label="selectRepoAria(r.name)"
                   @change="toggle(r.path)"
                 >
                 <button
@@ -315,7 +343,7 @@ const menuItems = computed<MenuItem[]>(() => [
                     class="overview-repo-dirty min-w-0 truncate text-right tabular-nums"
                     :class="r.dirty ? '' : 'text-muted-foreground'"
                   >
-                    {{ r.dirty ? `${r.dirty} 个变更` : "干净" }}
+                    {{ dirtyText(r.dirty) }}
                   </span>
                 </button>
               </div>
@@ -324,20 +352,20 @@ const menuItems = computed<MenuItem[]>(() => [
         </template>
       </div>
 
-      </div><footer class="dialog-footer"><span class="mr-auto text-xs text-muted-foreground tabular-nums">已选择 {{ picked.length }} / {{ stats.total }} 个仓库</span>
+      </div><footer class="dialog-footer"><span class="mr-auto text-xs text-muted-foreground tabular-nums">{{ pickedSummaryText }}</span>
 <Button
           variant="secondary"
           size="sm"
           :disabled="loading || !picked.length"
-          :title="picked.length ? `对已勾选的 ${picked.length} 个仓库执行` : '先勾选仓库'"
+          :title="runTitle"
           @click="openMenu"
         >
           <WorkflowIcon class="size-3.5" />
-          运行工作流
+          {{ t('shell.overview.runWorkflow') }}
           <span v-if="picked.length" class="text-xs text-muted-foreground tabular-nums">{{ picked.length }}</span>
           <Play class="size-3 rotate-90" />
         </Button>
-        <Button variant="ghost" size="sm" @click="open = false">关闭</Button>
+        <Button variant="ghost" size="sm" @click="open = false">{{ t('common.close') }}</Button>
       </footer>
     </div>
     <Transition name="dlg">

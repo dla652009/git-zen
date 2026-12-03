@@ -118,6 +118,7 @@ import {
   visiblePinned,
 } from "./lib/pinnedBranches";
 import { imeGuard } from "./lib/imeGuard";
+import { t, type MessageKey } from "@/i18n";
 
 const repo = ref(localStorage.getItem("gz.repo") ?? "");
 const status = ref<Status | null>(null);
@@ -243,19 +244,22 @@ async function onManualCheckUpdate() {
   const before = updatePhase.value;
   // 已经有待装的新版本：再查一次也不会变，直接提示去安装
   if (before.kind === "available") {
-    updateCheckResult.value = { ok: true, text: `发现新版本 ${before.version}，可点弹窗安装` };
+    updateCheckResult.value = {
+      ok: true,
+      text: t("app.update.foundInstallable", { version: before.version }),
+    };
     return;
   }
   await checkForUpdate(false);
   const p = updatePhase.value;
   if (p.kind === "latest") {
-    updateCheckResult.value = { ok: true, text: `已是最新版本（${p.version}）` };
+    updateCheckResult.value = { ok: true, text: t("app.update.latest", { version: p.version }) };
     updateReset(); // 收掉内部状态，别让下次打开设置页还挂着这句话
     return;
   }
   if (p.kind === "available") {
     // 设置页开着时 UpdateDialog 被抑制，这里得给一句「发现了什么 + 下一步去哪」
-    updateCheckResult.value = { ok: true, text: `发现新版本 ${p.version}` };
+    updateCheckResult.value = { ok: true, text: t("app.update.found", { version: p.version }) };
   }
   if (p.kind === "error") updateCheckResult.value = { ok: false, text: p.message };
 }
@@ -388,7 +392,7 @@ function openMrTo(target: Branch) {
   }
   const url = mrUrlFor(target);
   if (!url) {
-    toast("未能识别该远程主机，暂不支持从分支菜单新建 MR", "info");
+    toast(t("app.mr.unknownHostFromMenu"), "info");
     return;
   }
   openUrl(url).catch(() => {});
@@ -438,11 +442,11 @@ async function genMrDescription() {
   const src = mrPreviewSrc.value;
   const dst = mrPreviewDst.value;
   if (!path || !src || !dst) {
-    mrPreviewErr.value = "缺少源分支或目标分支，无法读取 diff";
+    mrPreviewErr.value = t("app.mr.missingBranches");
     return;
   }
   if (!aiReady()) {
-    mrPreviewErr.value = "AI 未启用或未配置：设置 › AI 开启并填写服务后即可生成";
+    mrPreviewErr.value = t("app.mr.aiUnavailable");
     return;
   }
   mrPreviewBusy.value = true;
@@ -451,28 +455,26 @@ async function genMrDescription() {
     const d = await api.diffMr(path, src, dst);
     // 绑定仓库：diff / log / AI 之间用户可能切走选项卡，三处必须读同一个仓库
     if (repo.value !== path) {
-      mrPreviewErr.value = "已切换仓库，生成已停止；切回原仓库重试或手动填写";
+      mrPreviewErr.value = t("app.mr.repoSwitched");
       return;
     }
     if (!d.trim()) {
-      mrPreviewErr.value = `${src} 相对 ${dst} 没有差异，无法生成`;
+      mrPreviewErr.value = t("app.mr.noDiff", { src, dst });
       return;
     }
     // 与 AI 生成提交信息一致：统一规范由提示词固定，只读仓库自己写明的规范文档
     const convention = await readCommitConvention(path);
     if (repo.value !== path) {
-      mrPreviewErr.value = "已切换仓库，生成已停止；切回原仓库重试或手动填写";
+      mrPreviewErr.value = t("app.mr.repoSwitched");
       return;
     }
-    const user = `${
-      convention ? `【仓库贡献规范】\n${convention}\n\n` : ""
-    }【${src} 相对 ${dst} 的 diff】\n${clipForAI(d)}`;
+    const user = AI_PROMPTS.mrDescription.user(src, dst, clipForAI(d), convention);
     const text = await aiComplete(
       AI_PROMPTS.mrDescription.system(settings.aiCommitLang, convention),
       user,
     );
     if (repo.value !== path) {
-      mrPreviewErr.value = "已切换仓库，生成已停止；切回原仓库重试或手动填写";
+      mrPreviewErr.value = t("app.mr.repoSwitched");
       return;
     }
     const draft = parseMrDraft(text);
@@ -489,11 +491,11 @@ async function genMrDescription() {
 function copyMrDraft() {
   const text = mrPrefillToClipboard(mrPreviewTitle.value, mrPreviewBody.value);
   if (!text) {
-    toast("标题与描述都是空的", "info");
+    toast(t("app.mr.emptyDraft"), "info");
     return;
   }
   copyText(text);
-  toast("标题与描述已复制");
+  toast(t("app.mr.copied"));
 }
 
 function confirmMrPreview() {
@@ -505,13 +507,13 @@ function confirmMrPreview() {
     body: mrPreviewBody.value,
   });
   if (!target) {
-    toast("未能识别该远程主机，暂不支持新建 MR", "info");
+    toast(t("app.mr.unknownHost"), "info");
     return;
   }
   // 不支持 URL 预填的主机：复制标题正文，打开基础页后由用户粘贴
   if (!target.supportsPrefill && mrPrefillToClipboard(mrPreviewTitle.value, mrPreviewBody.value)) {
     copyText(mrPrefillToClipboard(mrPreviewTitle.value, mrPreviewBody.value));
-    toast("标题与描述已复制，粘贴到 MR 页");
+    toast(t("app.mr.copiedPaste"));
   }
   openUrl(target.url).catch(() => {});
   mrPreviewOpen.value = false;
@@ -519,8 +521,12 @@ function confirmMrPreview() {
 
 // 状态栏「远程」右键菜单：只剩主页与复制。新建 MR 挪到了分支右键（目标分支要明确指定）。
 const remoteMenuItems = computed<MenuItem[]>(() => [
-  { label: "打开仓库主页", fn: openRemote, disabled: !remoteWebUrl.value },
-  { label: "复制 origin URL", fn: () => copyText(remoteRaw.value), disabled: !remoteRaw.value },
+  { label: t("app.remoteMenu.openHome"), fn: openRemote, disabled: !remoteWebUrl.value },
+  {
+    label: t("app.remoteMenu.copyOriginUrl"),
+    fn: () => copyText(remoteRaw.value),
+    disabled: !remoteRaw.value,
+  },
 ]);
 
 const runningAction = ref("");
@@ -569,7 +575,7 @@ async function run(
 function doPull() {
   run(async () => {
     await pullWithDefaultRemote(repo.value);
-    toast("已拉取");
+    toast(t("app.toast.pulled"));
   }, "pull");
 }
 
@@ -602,10 +608,10 @@ async function doPush() {
   // 异步期间用户可能切仓库：错误出口只能操作这次推送所属的仓库
   const onPushError = (e: unknown) => {
     if (!needsRemoteConfig(e, originAtPush)) return;
-    errorActionText.value = "配置远程";
+    errorActionText.value = t("app.toast.configureRemote");
     errorAction.value = () => {
       if (repo.value !== path) {
-        toast("仓库已切换：请回到原仓库重新推送", "info");
+        toast(t("app.toast.repoSwitchedPush"), "info");
         return;
       }
       openRemoteSettings();
@@ -614,7 +620,7 @@ async function doPush() {
   const pushNow = () =>
     run(async () => {
       await pushWithDefaultRemote(path, branch);
-      toast("已推送");
+      toast(t("app.toast.pushed"));
     }, "push", onPushError);
 
   if (!settings.pushPreview || (ahead === 0 && upstream)) {
@@ -647,20 +653,25 @@ async function doPush() {
   if (repo.value !== path) return;
 
   openConfirm({
-    title: upstream ? `推送 ${ahead} 个提交` : "首次推送这个分支",
-    okText: "推送",
+    title: upstream
+      ? t("app.pushPreview.titlePushed", { count: ahead })
+      : t("app.pushPreview.titleFirst"),
+    okText: t("app.pushPreview.ok"),
     okVariant: "default",
     action: "push",
     body: upstream
       ? `${branch} → ${upstream}`
       : fallbackRemote
-        ? `${branch} 还没有上游分支。推送会在「${fallbackRemote}」上新建 ${fallbackRemote}/${branch} 并建立跟踪。`
-        : `${branch} 还没有上游分支，仓库里也没有可用的远程。请先在 设置 › 远程 添加或设置默认远程。`,
+        ? t("app.pushPreview.bodyNoUpstreamDefault", {
+            branch,
+            remote: fallbackRemote,
+          })
+        : t("app.pushPreview.bodyNoUpstreamNoRemote", { branch }),
     details,
     stats,
-    note: "可在 设置 › 个性化 关闭推送前预览。",
+    note: t("app.pushPreview.note"),
     onError: onPushError,
-    ok: () => pushWithDefaultRemote(path, branch).then(() => toast("已推送")),
+    ok: () => pushWithDefaultRemote(path, branch).then(() => toast(t("app.toast.pushed"))),
   });
 }
 
@@ -670,7 +681,7 @@ async function openRepo() {
     if (!dir) return;
     // 与拖拽入口 openDropped 行为对齐：先校验是不是 Git 仓库，避免选错目录后落库成永久坏选项卡
     if (!(await api.checkRepo(dir))) {
-      showError(`「${dir.split(/[\\/]/).pop() || dir}」不是 Git 仓库`);
+      showError(t("app.repo.notGitRepo", { name: dir.split(/[\\/]/).pop() || dir }));
       return;
     }
     addRepo(dir);
@@ -733,7 +744,7 @@ async function initRepo() {
     await api.initRepo(dir);
     addRepo(dir);
     switchRepo(dir);
-    toast("已初始化仓库");
+    toast(t("app.toast.initialized"));
   } catch (e) {
     showError(String(e));
   }
@@ -745,7 +756,7 @@ async function doClone() {
   const name = cloneName.value.trim();
   if (!url || !parent || !name || cloneBusy.value) return;
   if (/[\\/:]/.test(name) || name === "." || name === "..") {
-    cloneErr.value = "目录名不能包含路径分隔符或特殊字符";
+    cloneErr.value = t("app.clone.invalidName");
     return;
   }
   cloneBusy.value = true;
@@ -983,12 +994,12 @@ function openFromFolder(path: string) {
 }
 function askDeleteGroup(g: string) {
   openConfirm({
-    title: "删除分组",
-    okText: "删除分组",
-    body: `确认删除分组「${g}」？组内 ${groupCount(g)} 个仓库将回到标签栏（不会关闭任何仓库）。`,
+    title: t("app.group.deleteTitle"),
+    okText: t("app.group.deleteOk"),
+    body: t("app.group.deleteBody", { group: g, count: groupCount(g) }),
     ok: async () => {
       deleteGroup(g);
-      toast(`已删除分组「${g}」，组内仓库回到标签栏`);
+      toast(t("app.group.deletedToast", { group: g }));
     },
   });
 }
@@ -1045,9 +1056,9 @@ function askCloseTab(path: string) {
   const r = repoByPath.value.get(path);
   if (!r) return;
   openConfirm({
-    title: "关闭仓库选项卡",
-    okText: "关闭选项卡",
-    body: `将从选项卡列表里移除「${r.name}」，重新打开需要再选一次目录。磁盘上的仓库不受影响。`,
+    title: t("app.tab.closeTitle"),
+    okText: t("app.tab.closeOk"),
+    body: t("app.tab.closeBody", { name: r.name }),
     ok: async () => doCloseTab(path),
   });
 }
@@ -1060,7 +1071,7 @@ function doCloseTab(path: string) {
   cacheDrop(path); // 关闭的选项卡不占 LRU 名额
   mruPaths.value = mruPaths.value.filter((p) => p !== path);
   repos.value.splice(i, 1); // syncBar 自动修剪 barOrder 条目
-  toast(`已关闭「${name}」（可用「打开」重新加入）`);
+  toast(t("app.tab.closedToast", { name }));
   if (wasActive) {
     // 关闭的是当前仓库：优先切到标签栏第一个可见仓库；都收进分组了就落到任一剩余仓库
     const firstBar = barOrder.value.find((e) => e.kind === "repo");
@@ -1134,13 +1145,13 @@ function askCloseOthers(path: string) {
   tabCtx.value = null;
   const n = repos.value.filter((r) => !r.group && r.path !== path).length;
   if (!n) {
-    toast("没有其他选项卡可关闭", "info");
+    toast(t("app.tab.noOthers"), "info");
     return;
   }
   openConfirm({
-    title: "关闭其他选项卡",
-    okText: "关闭其他选项卡",
-    body: `将关闭 ${n} 个仓库选项卡（收在分组里的仓库不受影响）。重新打开需要再选一次目录。`,
+    title: t("app.tab.closeOthersTitle"),
+    okText: t("app.tab.closeOthersOk"),
+    body: t("app.tab.closeOthersBody", { count: n }),
     ok: async () => doCloseOthers(path),
   });
 }
@@ -1185,7 +1196,7 @@ watch(showSettings, (open) => {
 // 历史行右键菜单：复制 hash / checkout / revert
 const commitCtx = ref<{ x: number; y: number; c: LogEntry } | null>(null);
 function copyText(text: string) {
-  navigator.clipboard.writeText(text).catch(() => showError("复制失败"));
+  navigator.clipboard.writeText(text).catch(() => showError(t("common.copyFailed")));
 }
 function copyHash(hash: string) {
   copyText(hash);
@@ -1212,53 +1223,54 @@ async function runBatch(
     try {
       await op(hashes[i]);
     } catch (e) {
-      toast(`已${verb} ${i}/${hashes.length} 个，后续因冲突停止`);
+      toast(t("app.batch.partial", { verb, done: i, total: hashes.length }));
       throw e;
     }
   }
-  toast(`已${verb} ${hashes.length} 个提交`);
+  toast(t("app.batch.complete", { verb, count: hashes.length }));
 }
 
 function onBatchCherryPick(hashes: string[]) {
   if (!hashes.length) return;
   openConfirm({
-    title: `Cherry-pick ${hashes.length} 个提交`,
+    title: t("app.batch.cherryTitle", { count: hashes.length }),
     okText: "Cherry-pick",
     okVariant: "default",
-    body: `按从旧到新的顺序拣选到当前分支 ${status.value?.branch ?? ""}。`,
+    body: t("app.batch.cherryBody", { branch: status.value?.branch ?? "" }),
     details: hashes.map(batchDetail),
-    note: "遇到冲突会立即停止，已完成的部分保留。",
+    note: t("app.batch.stopOnConflict"),
     action: "batchCherryPick",
-    ok: () => runBatch(hashes, (h) => api.cherryPick(repo.value, h), "拣选"),
+    ok: () =>
+      runBatch(hashes, (h) => api.cherryPick(repo.value, h), t("app.batch.verbCherryPick")),
   });
 }
 
 function onBatchRevert(hashes: string[]) {
   if (!hashes.length) return;
   openConfirm({
-    title: `Revert ${hashes.length} 个提交`,
+    title: t("app.batch.revertTitle", { count: hashes.length }),
     okText: "Revert",
-    body: `按从新到旧的顺序在当前分支 ${status.value?.branch ?? ""} 上生成反向提交。`,
+    body: t("app.batch.revertBody", { branch: status.value?.branch ?? "" }),
     details: hashes.map(batchDetail),
-    note: "遇到冲突会立即停止，已完成的部分保留。",
+    note: t("app.batch.stopOnConflict"),
     action: "batchRevert",
-    ok: () => runBatch(hashes, (h) => api.revert(repo.value, h), "撤销"),
+    ok: () => runBatch(hashes, (h) => api.revert(repo.value, h), t("app.batch.verbRevert")),
   });
 }
 
 function onSquashRange(p: { base: string; hashes: string[]; subjects: string[] }) {
   if (!p.hashes.length) return;
   openConfirm({
-    title: `压成一条提交（${p.hashes.length} 个）`,
-    okText: "压成一条",
-    body: `把 ${p.hashes.length} 个提交压成一条，改动回到暂存区后重新提交。`,
+    title: t("app.squash.title", { count: p.hashes.length }),
+    okText: t("app.squash.ok"),
+    body: t("app.squash.body", { count: p.hashes.length }),
     details: p.hashes.map((h, i) => ({ hash: h.slice(0, 10), text: p.subjects[i] ?? "" })),
     input: {
-      label: "提交信息",
-      placeholder: "压成一条后的提交信息",
+      label: t("app.squash.inputLabel"),
+      placeholder: t("app.squash.inputPlaceholder"),
       initial: p.subjects.join("; "),
     },
-    note: "原提交会从当前分支移除（可在时间线里找回）。",
+    note: t("app.squash.note"),
     action: "squashRange",
     ok: () => api.squashRange(repo.value, p.base, confirmText.value),
   });
@@ -1270,14 +1282,14 @@ async function onExportPatch(p: { base: string; head: string; count: number }) {
   const targetRepo = repo.value;
   try {
     const target = await saveDialog({
-      title: "导出 patch",
+      title: t("app.exportPatch.dialogTitle"),
       defaultPath: `patch-${p.head.slice(0, 8)}-${p.count}.patch`,
       filters: [{ name: "Patch", extensions: ["patch", "diff"] }],
     });
     if (!target) return;
     const text = await api.diffRange(targetRepo, p.base, p.head);
     await api.writeTextFile(target, text);
-    toast(`已导出 ${p.count} 个提交的 patch`);
+    toast(t("app.exportPatch.toast", { count: p.count }));
   } catch (e) {
     showError(String(e));
   }
@@ -1427,6 +1439,18 @@ const tagsFiltered = computed(() => {
   if (!q) return tags.value;
   return tags.value.filter((t) => t.name.toLowerCase().includes(q));
 });
+function tagTooltip(tag: TagEntry): string {
+  const kind = tag.annotated ? t("app.branch.tagAnnotated") : t("app.branch.tagLightweight");
+  return (
+    t("app.branch.tagTooltipMain", {
+      kind,
+      date: relDateText(tag.date),
+      target: tag.target.slice(0, 10),
+    }) +
+    (tag.message ? "\n" + tag.message : "") +
+    t("app.branch.tagTooltipMore")
+  );
+}
 const showCreateTag = ref(false);
 const newTagName = ref("");
 const newTagMsg = ref("");
@@ -1448,9 +1472,9 @@ function confirmCreateTag() {
 }
 function askDeleteTag(name: string) {
   openConfirm({
-    title: "删除标签",
-    okText: "删除标签",
-    body: `确认删除标签 ${name}？若它已推送过远程，远程上的同名标签不会被删除。`,
+    title: t("app.tag.deleteTitle"),
+    okText: t("app.tag.deleteOk"),
+    body: t("app.tag.deleteBody", { name }),
     ok: () => api.tagDelete(repo.value, name),
   });
 }
@@ -1463,7 +1487,7 @@ function pushTag(name: string) {
     if (repo.value === path && remoteTagsState.value === "ready") {
       remoteTagNames.value = new Set([...remoteTagNames.value, name]);
     }
-    toast(`已推送标签「${name}」`);
+    toast(t("app.tag.pushed", { name }));
   }, "tagPush");
 }
 
@@ -1513,22 +1537,22 @@ function pushAllTags() {
     await api.tagPushAll(path);
     // 远程标签集合可能变了：下次打开菜单重新检查
     if (repo.value === path) remoteTagsState.value = "idle";
-    toast("已推送全部标签给 origin");
+    toast(t("app.tag.pushAllToast"));
   }, "tagPushAll");
 }
 
 function askDeleteRemoteTag(name: string) {
   openConfirm({
-    title: "删除远程标签",
-    okText: "删除远程标签",
-    body: `确认从 origin 删除标签「${name}」？只删除远程，本地标签保留。其他人之后拉取时将看不到这个标签。`,
+    title: t("app.tag.deleteRemoteTitle"),
+    okText: t("app.tag.deleteRemoteOk"),
+    body: t("app.tag.deleteRemoteBody", { name }),
     ok: async () => {
       const path = repo.value;
       await api.tagRemoteDelete(path, name);
       if (repo.value === path) {
         remoteTagNames.value = new Set([...remoteTagNames.value].filter((n) => n !== name));
       }
-      toast(`已从 origin 删除标签「${name}」`);
+      toast(t("app.tag.deletedRemote", { name }));
     },
   });
 }
@@ -1574,8 +1598,8 @@ function confirmTagRename() {
     await api.tagRename(path, r.oldName, newName);
     toast(
       wasRemote
-        ? `已重命名为「${newName}」；origin 上仍是旧名「${r.oldName}」，请推送新名并删除远程旧名`
-        : `已重命名标签为「${newName}」`,
+        ? t("app.tag.renamedRemote", { name: newName, oldName: r.oldName })
+        : t("app.tag.renamed", { name: newName }),
       wasRemote ? "warn" : "success",
     );
   }, "tagRename");
@@ -1589,7 +1613,7 @@ function branchMenuItems(b: Branch): MenuItem[] {
   // 新建 MR：源 = 当前分支，目标 = 右键的这个分支。
   // 右键当前分支自己没意义（合到自己），禁用；也没有远程仓库时构造不出链接。
   const mrItem: MenuItem = {
-    label: "新建 MR / Pull Request…",
+    label: t("app.branchMenu.newMr"),
     disabled: b.current || !remoteRaw.value || !currentBranchName.value,
     fn: () => openMrTo(b),
   };
@@ -1598,43 +1622,49 @@ function branchMenuItems(b: Branch): MenuItem[] {
     return [
       // 主操作进菜单：远程分支单击不再切换，双击与菜单两个入口都要能到
       {
-        label: "检出到本地",
+        label: t("app.branchMenu.checkoutLocal"),
         disabled: busy.value,
         fn: () => switchBranch(b),
       },
-      { label: "复制分支名", fn: () => copyText(full) },
+      { label: t("app.branchMenu.copyName"), fn: () => copyText(full) },
       { separator: true, label: "" },
       mrItem,
       { separator: true, label: "" },
-      { label: "删除远程分支", danger: true, fn: () => askDelete(b) },
+      { label: t("app.branchMenu.deleteRemote"), danger: true, fn: () => askDelete(b) },
     ];
   }
   const cur = b.current;
   return [
     {
-      label: isPinned(pinStore.value, pinKey.value, b.name) ? "取消置顶" : "置顶分支",
+      label: isPinned(pinStore.value, pinKey.value, b.name)
+        ? t("app.branchMenu.unpin")
+        : t("app.branchMenu.pin"),
       disabled: !pinKey.value,
       fn: () => togglePinned(b),
     },
-    { label: "复制分支名", fn: () => copyText(b.name) },
-    { label: "重命名…", disabled: cur, fn: () => (branchRename.value = { b, draft: b.name }) },
+    { label: t("app.branchMenu.copyName"), fn: () => copyText(b.name) },
+    {
+      label: t("app.branchMenu.rename"),
+      disabled: cur,
+      fn: () => (branchRename.value = { b, draft: b.name }),
+    },
     { separator: true, label: "" },
-    { label: "合并到当前分支", disabled: cur, fn: () => askMerge(b) },
-    { label: "把当前分支合并到该分支", disabled: cur, fn: () => askMergeInto(b) },
+    { label: t("app.branchMenu.mergeIntoCurrent"), disabled: cur, fn: () => askMerge(b) },
+    { label: t("app.branchMenu.mergeCurrentInto"), disabled: cur, fn: () => askMergeInto(b) },
     mrItem,
     { separator: true, label: "" },
-    { label: "删除（未合并会拒绝）", danger: true, fn: () => askDelete(b) },
+    { label: t("app.branchMenu.delete"), danger: true, fn: () => askDelete(b) },
     {
-      label: "强制删除（-D，未合并的提交将丢失）",
+      label: t("app.branchMenu.forceDelete"),
       danger: true,
       fn: () => {
         // 动作所属仓库与置顶身份在确认框打开时捕获，切库期间不会落到别的仓库头上
         const path = repo.value;
         const key = pinKey.value;
         openConfirm({
-          title: "强制删除分支",
-          okText: "强制删除",
-          body: `确认强制删除本地分支 ${b.name}？未合并的提交将丢失，界面不可撤销。`,
+          title: t("app.branchMenu.forceDeleteTitle"),
+          okText: t("app.branchMenu.forceDeleteOk"),
+          body: t("app.branchMenu.forceDeleteBody", { name: b.name }),
           ok: () => deleteLocalBranch(path, b.name, true, key),
         });
       },
@@ -1681,10 +1711,10 @@ function tagMenuItems(name: string): MenuItem[] {
     remoteHas: remoteTagNames.value.has(name),
   });
   return [
-    { label: "复制标签名", fn: () => copyText(name) },
-    { label: "重命名…", disabled: !av.rename, fn: () => openRenameTag(name) },
-    { label: "推送到 origin", disabled: !av.push, fn: () => pushTag(name) },
-    { label: "推送全部标签（--tags）", disabled: !av.pushAll, fn: pushAllTags },
+    { label: t("app.tagMenu.copyName"), fn: () => copyText(name) },
+    { label: t("app.tagMenu.rename"), disabled: !av.rename, fn: () => openRenameTag(name) },
+    { label: t("app.tagMenu.pushToOrigin"), disabled: !av.push, fn: () => pushTag(name) },
+    { label: t("app.tagMenu.pushAll"), disabled: !av.pushAll, fn: pushAllTags },
     { separator: true, label: "" },
     {
       label: av.deleteRemoteLabel,
@@ -1692,7 +1722,7 @@ function tagMenuItems(name: string): MenuItem[] {
       disabled: !av.deleteRemote,
       fn: () => askDeleteRemoteTag(name),
     },
-    { label: "删除标签", danger: true, fn: () => askDeleteTag(name) },
+    { label: t("app.tagMenu.delete"), danger: true, fn: () => askDeleteTag(name) },
   ];
 }
 // 标签组头右键：原 hover 图标（AI Release Notes / 新建）迁入菜单
@@ -1702,10 +1732,13 @@ const tagHeaderMenu = ref<{ x: number; y: number } | null>(null);
 const aheadMenu = ref<{ x: number; y: number } | null>(null);
 function aheadMenuItems(): MenuItem[] {
   return [
-    { label: `AI Review ${status.value?.ahead ?? 0} 个未推送提交`, fn: () => startReview() },
+    {
+      label: t("app.ahead.aiReview", { count: status.value?.ahead ?? 0 }),
+      fn: () => startReview(),
+    },
     // amend / 撤销提交后本地与远程分叉，普通 push 必被拒（non-fast-forward）——安全强推出口
-    { label: "强制推送（--force-with-lease）", fn: askForcePush },
-    { label: "放弃这些提交（重置回远程）", danger: true, fn: askDiscardUnpushed },
+    { label: t("app.ahead.forcePush"), fn: askForcePush },
+    { label: t("app.ahead.discard"), danger: true, fn: askDiscardUnpushed },
   ];
 }
 
@@ -1730,7 +1763,7 @@ async function openDropped(path: string) {
   if (confirmState.value) return;
   try {
     if (!(await api.checkRepo(path))) {
-      showError(`「${path.split(/[\\/]/).pop() || path}」不是 Git 仓库`);
+      showError(t("app.repo.notGitRepo", { name: path.split(/[\\/]/).pop() || path }));
       return;
     }
     addRepo(path);
@@ -1765,7 +1798,7 @@ function flowMenuItems(): MenuItem[] {
   return [
     ...workflows.map((w) => ({ label: w.name, fn: () => runFlow(w) })),
     { separator: true, label: "" },
-    { label: "管理工作流…", fn: () => { showSettingsTab.value = "workflow"; showSettings.value = true; } },
+    { label: t("app.flow.manage"), fn: () => { showSettingsTab.value = "workflow"; showSettings.value = true; } },
   ];
 }
 
@@ -1868,9 +1901,7 @@ const {
     const origin = p === repo.value && remoteRaw.value ? remoteRaw.value : await api.remoteUrl(p);
     const url = buildMrUrl({ originUrl: origin, srcBranch: src, dstBranch: dst, title });
     if (!url) {
-      throw new Error(
-        "认不出这个远程主机，无法新建 MR（支持 GitHub / GitLab / Gitee / Bitbucket）",
-      );
+      throw new Error(t("app.mr.unknownHostWorkflow"));
     }
     await openUrl(url.url).catch(() => {});
   },
@@ -1882,7 +1913,7 @@ function runWorkflowOnRepos(name: string, paths: string[]) {
   if (!wf) return;
   // 先判忙：否则总览被关掉、什么都没有发生，用户不知道点了没生效
   if (busy.value) {
-    toast("有操作进行中，稍后再运行工作流");
+    toast(t("app.flow.busy"));
     return;
   }
   const targets = paths.map((p) => ({
@@ -1941,11 +1972,11 @@ async function switchBranch(b: Branch, pointer = false, pinned = false) {
   const owner = !b.remote ? worktreeOwners.value.get(b.name) : undefined;
   if (owner && !samePath(owner, repo.value)) {
     openConfirm({
-      title: "这个分支已在另一个目录检出",
-      okText: "切到那个目录",
+      title: t("app.switch.worktreeTitle"),
+      okText: t("app.switch.worktreeOk"),
       okVariant: "default",
-      body: `「${b.name}」正在 ${owner} 里检出，所以这里切不过去 —— 同一个分支不能同时在两个目录里检出。`,
-      note: "切过去就能直接用，改动与提交都在那个目录里。",
+      body: t("app.switch.worktreeBody", { branch: b.name, path: owner }),
+      note: t("app.switch.worktreeNote"),
       ok: async () => openWorktreeAt(owner),
     });
     return;
@@ -1996,8 +2027,8 @@ async function switchBranch(b: Branch, pointer = false, pinned = false) {
   const dirty = status.value?.files.length ?? 0;
   if (dirty) {
     openConfirm({
-      title: "切换分支",
-      body: `工作区有 ${dirty} 个未提交的文件改动，切换到 ${b.name} 会尝试把它们带过去（与目标分支冲突时 checkout 会被 git 拒绝）。继续切换？`,
+      title: t("app.switch.title"),
+      body: t("app.switch.dirtyBody", { count: dirty, branch: b.name }),
       // 动效在 doSwitch 里、用户确认之后才起步：点「取消」什么都不发生。
       // 失败回滚后 run() 会重拉状态，高亮直接落回旧行（不播第二次滑动，见 useBranchHighlight）。
       ok: () => {
@@ -2058,7 +2089,7 @@ function confirmOk() {
   const s = confirmState.value;
   if (!s) return;
   if (busy.value) {
-    toast("正在执行其他操作，请稍候");
+    toast(t("app.toast.busy"));
     return;
   }
   const ok = s.ok;
@@ -2080,9 +2111,9 @@ function askDelete(b: Branch) {
     const remote = full.split("/")[0];
     const short = full.replace(/^[^/]+\//, "");
     openConfirm({
-      title: "删除远程分支",
-      okText: "删除远程分支",
-      body: `确认删除远程分支 ${full}？该操作直接作用于远程仓库。`,
+      title: t("app.branchDelete.remoteTitle"),
+      okText: t("app.branchDelete.remoteOk"),
+      body: t("app.branchDelete.remoteBody", { name: full }),
       ok: () => api.pushDelete(repo.value, remote, short),
     });
     return;
@@ -2090,10 +2121,10 @@ function askDelete(b: Branch) {
   const path = repo.value;
   const key = pinKey.value;
   openConfirm({
-    title: "删除分支",
-    okText: "删除分支",
-    body: `确认删除本地分支 ${b.name}？`,
-    checkbox: "强制删除（-D，未合并的提交将丢失）",
+    title: t("app.branchDelete.localTitle"),
+    okText: t("app.branchDelete.localOk"),
+    body: t("app.branchDelete.localBody", { name: b.name }),
+    checkbox: t("app.branchDelete.forceCheckbox"),
     ok: (force) => deleteLocalBranch(path, b.name, force, key),
   });
 }
@@ -2101,12 +2132,12 @@ function askMerge(b: Branch) {
   // 合并远程分支 = 合并其完整跟踪引用（origin/release/dev）；本地分支直接用名字
   const target = b.remote ? fullName(b) : b.name;
   openConfirm({
-    title: "合并分支",
-    body: `将 ${target} 合并到当前分支 ${status.value?.branch ?? ""}？`,
+    title: t("app.merge.title"),
+    body: t("app.merge.body", { target, branch: status.value?.branch ?? "" }),
     ok: async () => {
       try {
         await api.merge(repo.value, target);
-        toast(`已合并 ${target}`);
+        toast(t("app.merge.done", { target }));
       } catch (e) {
         // 冲突不是「操作失败」：git 有意停在中途等用户解决，这是合并的正常一步，
         // 不该弹红色错误框。必须先把状态拉回来再判断 —— 冲突文件只在重拉之后才看得见，
@@ -2114,7 +2145,7 @@ function askMerge(b: Branch) {
         await refresh();
         const n = (status.value?.files ?? []).filter(isUnmerged).length;
         if (!n) throw e; // 没有冲突文件 = 真失败（分支名不存在、本地改动会被覆盖…），照旧报错
-        toast(`合并有 ${n} 个文件冲突，解决后暂存并提交即完成合并`, "warn");
+        toast(t("app.merge.conflicts", { count: n }), "warn");
       }
     },
   });
@@ -2125,15 +2156,20 @@ function askDiscardUnpushed() {
   const ahead = status.value?.ahead ?? 0;
   if (!ahead) return;
   const upstream =
-    branchList.value.find((x) => x.current && !x.remote)?.upstream || "上游分支";
+    branchList.value.find((x) => x.current && !x.remote)?.upstream ||
+    t("app.discard.upstreamFallback");
   const dirty = status.value?.files.length ?? 0;
   openConfirm({
-    title: "放弃未推送的提交",
-    okText: "丢弃这些提交",
+    title: t("app.discard.title"),
+    okText: t("app.discard.ok"),
     body:
-      `将丢弃这 ${ahead} 个未推送的提交，把 ${status.value?.branch} 重置回 ${upstream}。` +
-      (dirty ? `工作区 ${dirty} 个未提交的文件改动也会一并丢弃。` : "") +
-      "此操作无法在界面撤销（必要时可在终端用 git reflog 找回）。",
+      t("app.discard.body", {
+        count: ahead,
+        branch: status.value?.branch ?? "",
+        upstream,
+      }) +
+      (dirty ? t("app.discard.dirtySuffix", { count: dirty }) : "") +
+      t("app.discard.irreversible"),
     ok: async () => {
       await api.resetUnpushed(repo.value);
       dropReviewCache();
@@ -2264,7 +2300,7 @@ async function addWorktree(p: {
   try {
     await api.worktreeAdd({ repo: path, ...p });
     await refreshWorktrees();
-    toast(`已创建工作树「${tailName(p.path)}」`);
+    toast(t("app.worktree.created", { name: tailName(p.path) }));
     // 建完直接切过去：和 clone 完成后的行为一致，用户不必再回列表点一次
     openWorktreeAt(p.path);
   } catch (e) {
@@ -2294,12 +2330,12 @@ async function askRemoveWorktree(target: string) {
   }
 
   openConfirm({
-    title: "移除工作树",
-    okText: dirty ? "强制移除（丢弃改动）" : "移除工作树",
+    title: t("app.worktree.removeTitle"),
+    okText: dirty ? t("app.worktree.removeForce") : t("app.worktree.removeOk"),
     okVariant: dirty ? "destructive" : "default",
     body: dirty
-      ? `「${row.name}」里有 ${dirty} 个未提交的文件改动。移除会连目录一起删掉，这些改动无法恢复。`
-      : `将移除工作树「${row.name}」并删除目录 ${row.path}。已提交的内容在分支上，不受影响。`,
+      ? t("app.worktree.removeBodyDirty", { name: row.name, count: dirty })
+      : t("app.worktree.removeBodyClean", { name: row.name, path: row.path }),
     ok: async () => {
       worktreeBusy.value = true;
       try {
@@ -2308,7 +2344,7 @@ async function askRemoveWorktree(target: string) {
         const opened = repos.value.find((r) => samePath(r.path, target));
         if (opened) doCloseTab(opened.path);
         await refreshWorktrees();
-        toast(`已移除工作树「${row.name}」`);
+        toast(t("app.worktree.removed", { name: row.name }));
       } finally {
         worktreeBusy.value = false;
       }
@@ -2322,15 +2358,15 @@ function askPruneWorktrees() {
   const count = worktreeRows.value.filter((r) => r.broken).length;
   if (!count) return;
   openConfirm({
-    title: "清理失效的工作树记录",
-    okText: "清理记录",
-    body: `将删除 ${count} 条已失效的工作树记录（目录已经不在了）。只删记录，不动任何目录与分支。`,
+    title: t("app.worktree.pruneTitle"),
+    okText: t("app.worktree.pruneOk"),
+    body: t("app.worktree.pruneBody", { count }),
     ok: async () => {
       worktreeBusy.value = true;
       try {
         await api.worktreePrune(path);
         await refreshWorktrees();
-        toast("已清理失效记录");
+        toast(t("app.worktree.pruned"));
       } finally {
         worktreeBusy.value = false;
       }
@@ -2365,12 +2401,15 @@ function askResetTo(hash: string) {
   const dirty = status.value?.files.length ?? 0;
   showReflog.value = false;
   openConfirm({
-    title: "回到这个时间点",
-    okText: "回到这里",
+    title: t("app.reflog.resetTitle"),
+    okText: t("app.reflog.resetOk"),
     body:
-      `把 ${status.value?.branch || "当前分支"} 重置到 ${hash.slice(0, 7)}。` +
-      (dirty ? `工作区 ${dirty} 个未提交的文件改动会一并丢弃。` : "") +
-      "被移走的提交仍能在时间线里找回；未提交的改动不在时间线里，丢了找不回。",
+      t("app.reflog.body", {
+        branch: status.value?.branch || t("app.currentBranch"),
+        hash: hash.slice(0, 7),
+      }) +
+      (dirty ? t("app.reflog.dirtySuffix", { count: dirty }) : "") +
+      t("app.reflog.bodyTail"),
     ok: () => api.resetTo(path, hash, "hard"),
   });
 }
@@ -2441,7 +2480,7 @@ const paletteItems = computed<PaletteResult[]>(() => {
         kind: "branch",
         id: `branch:${b.name}`,
         label: name,
-        detail: b.remote ? `远程 · ${b.name}` : "本地分支",
+        detail: b.remote ? t("app.palette.remoteDetail", { name: b.name }) : t("app.palette.localBranch"),
         icon: b.remote ? Cloud : GitBranch,
         run: () => switchBranch(target),
       };
@@ -2452,7 +2491,7 @@ const paletteItems = computed<PaletteResult[]>(() => {
     {
       kind: "action",
       id: "action:refresh",
-      label: "刷新",
+      label: t("common.refresh"),
       detail: "F5",
       icon: RefreshCw,
       disabled: !hasRepo || busy.value || refreshing.value,
@@ -2461,7 +2500,7 @@ const paletteItems = computed<PaletteResult[]>(() => {
     {
       kind: "action",
       id: "action:create-branch",
-      label: "新建分支",
+      label: t("app.header.newBranch"),
       icon: GitBranchPlus,
       disabled: !hasRepo || busy.value,
       run: openCreateBranch,
@@ -2469,7 +2508,7 @@ const paletteItems = computed<PaletteResult[]>(() => {
     {
       kind: "action",
       id: "action:create-tag",
-      label: "新建标签",
+      label: t("app.tag.create"),
       icon: Tag,
       disabled: !hasRepo || busy.value,
       run: () => openCreateTag(),
@@ -2477,15 +2516,15 @@ const paletteItems = computed<PaletteResult[]>(() => {
     {
       kind: "action",
       id: "action:open-repo",
-      label: "打开仓库",
-      detail: "从磁盘选择…",
+      label: t("app.header.openRepo"),
+      detail: t("app.palette.openRepoDetail"),
       icon: FolderOpen,
       run: () => (openModal.value = "choose"),
     },
     {
       kind: "action",
       id: "action:repos",
-      label: "所有仓库总览",
+      label: t("app.palette.reposOverview"),
       icon: LayoutGrid,
       disabled: !hasRepo,
       run: openReposOverview,
@@ -2493,8 +2532,8 @@ const paletteItems = computed<PaletteResult[]>(() => {
     {
       kind: "action",
       id: "action:worktree",
-      label: "工作树",
-      detail: "查看全部工作目录并切换",
+      label: t("app.worktree.label"),
+      detail: t("app.palette.worktreeDetail"),
       icon: GitBranch,
       disabled: !hasRepo,
       run: openWorktree,
@@ -2502,7 +2541,7 @@ const paletteItems = computed<PaletteResult[]>(() => {
     {
       kind: "action",
       id: "action:reflog",
-      label: "时间线（reflog）",
+      label: t("app.reflog.title"),
       icon: History,
       disabled: !hasRepo || busy.value,
       run: openReflog,
@@ -2510,14 +2549,14 @@ const paletteItems = computed<PaletteResult[]>(() => {
     {
       kind: "action",
       id: "action:settings",
-      label: "设置",
+      label: t("app.header.settings"),
       icon: SettingsIcon,
       run: () => (showSettings.value = true),
     },
     {
       kind: "action",
       id: "action:toggle-left",
-      label: leftFold.value ? "展开左侧栏" : "折叠左侧栏",
+      label: leftFold.value ? t("app.palette.expandLeft") : t("app.palette.collapseLeft"),
       detail: "Ctrl+Shift+L",
       icon: PanelLeft,
       run: () => toggleFold("l"),
@@ -2525,7 +2564,7 @@ const paletteItems = computed<PaletteResult[]>(() => {
     {
       kind: "action",
       id: "action:toggle-right",
-      label: rightFold.value ? "展开右侧栏" : "折叠右侧栏",
+      label: rightFold.value ? t("app.palette.expandRight") : t("app.palette.collapseRight"),
       detail: "Ctrl+Shift+R",
       icon: PanelRight,
       run: () => toggleFold("r"),
@@ -2549,7 +2588,7 @@ const {
 async function pullAllRepos() {
   // 批次/单仓库流程跑着的时候不能再并发 pull —— 会同一批仓库两边同时写
   if (busy.value) {
-    toast("工作流运行中，稍后再拉取");
+    toast(t("app.toast.workflowRunning"));
     return;
   }
   const targets = repoRows.value.filter((r) => r.behind > 0);
@@ -2575,7 +2614,7 @@ async function pullAllRepos() {
   await loadRepoRows();
   if (ok) {
     await refresh();
-    toast(`已拉取 ${ok} 个仓库`);
+    toast(t("app.pullAll.done", { count: ok }));
   }
 }
 
@@ -2583,9 +2622,9 @@ async function pullAllRepos() {
 function doOpContinue() {
   const path = repo.value;
   openConfirm({
-    title: "完成进行中的操作",
-    okText: "完成",
-    body: "冲突都已解决，继续生成这次操作的提交。",
+    title: t("app.op.continueTitle"),
+    okText: t("common.done"),
+    body: t("app.op.continueBody"),
     ok: () => api.opContinue(path),
   });
 }
@@ -2599,8 +2638,8 @@ function askMergeInto(b: Branch) {
   // 现读 repo.value 会变成「在 A 里 checkout、在 B 里 merge」
   const path = repo.value;
   openConfirm({
-    title: "合并当前分支到目标分支",
-    body: `将把当前分支 ${cur} 合并到 ${target}，完成后停留在 ${target}。若冲突请在解决后重新提交。`,
+    title: t("app.mergeInto.title"),
+    body: t("app.mergeInto.body", { current: cur, target }),
     ok: async () => {
       await api.checkout(path, target);
       await api.merge(path, cur);
@@ -2613,15 +2652,17 @@ function askMergeInto(b: Branch) {
 function askForcePush() {
   const upstream = branchList.value.find((x) => x.current && !x.remote)?.upstream;
   if (!upstream) {
-    showError("当前分支没有上游分支，无法强制推送");
+    showError(t("app.forcePush.noUpstream"));
     return;
   }
   openConfirm({
-    title: "强制推送 (--force-with-lease)",
-    okText: "强制推送",
+    title: t("app.forcePush.title"),
+    okText: t("app.forcePush.ok"),
     body:
-      `将用本地 ${status.value?.branch ?? "当前分支"} 覆盖远程 ${upstream}，改写远程提交历史。` +
-      "若期间他人推送过新提交，本次推送会失败而不会覆盖他们的工作。",
+      t("app.forcePush.body", {
+        branch: status.value?.branch ?? t("app.currentBranch"),
+        upstream,
+      }) + t("app.forcePush.bodyTail"),
     ok: async () => {
       // branch 留空 = 推当前分支的上游；不能传分支名，否则后端会显式落到 origin，
       // 上游在别的远程（例如 upstream）时就推错了地方。
@@ -2633,9 +2674,9 @@ function askForcePush() {
 // 放弃合并：冲突态下唯一的退出通道（git 会在没有合并进行中时拒绝）
 function askAbortMerge() {
   openConfirm({
-    title: "放弃合并 (merge --abort)",
-    okText: "放弃合并",
-    body: "将中止本次合并，工作区与 HEAD 回到合并开始前的状态。合并过程中已手动解决的冲突内容会一并丢弃。",
+    title: t("app.abortMerge.title"),
+    okText: t("app.abortMerge.ok"),
+    body: t("app.abortMerge.body"),
     ok: () => api.mergeAbort(repo.value),
   });
 }
@@ -2650,25 +2691,26 @@ function askDiscardStaged(p: {
   conflictCount: number;
 }) {
   if (!p.paths.length) return;
-  const parts = [`将丢弃暂存区 ${p.count} 个文件的改动，暂存内容与工作区一起还原到上次提交。`];
+  const parts = [t("app.discardStaged.body", { count: p.count })];
   if (p.newCount) {
-    parts.push(
-      `其中 ${p.newCount} 个是本次新加的文件（上次提交里没有）：默认只取消暂存、文件保留在磁盘上变成未跟踪。`
-    );
+    parts.push(t("app.discardStaged.newFiles", { count: p.newCount }));
   }
   if (p.conflictCount) {
-    parts.push(`另有 ${p.conflictCount} 个合并冲突文件会按当前分支（HEAD）的版本解决。`);
+    parts.push(t("app.discardStaged.conflicts", { count: p.conflictCount }));
   }
   openConfirm({
-    title: "丢弃暂存区的全部改动",
-    okText: "丢弃改动",
+    title: t("app.discardStaged.title"),
+    okText: t("app.discardStaged.ok"),
     body: parts.join(""),
     // 没有新增文件时不给这个勾选：一个没有作用的开关只会让人犹豫
-    checkbox: p.newCount ? `同时删除这 ${p.newCount} 个新文件（不可恢复）` : undefined,
+    checkbox: p.newCount
+      ? t("app.discardStaged.checkbox", { count: p.newCount })
+      : undefined,
     ok: async (deleteNew) => {
       await api.discardStaged(repo.value, p.paths, deleteNew);
-      const kept = p.newCount && !deleteNew ? `，${p.newCount} 个新增文件保留在磁盘上` : "";
-      toast(`已丢弃 ${p.count} 个文件的暂存改动${kept}`);
+      const kept =
+        p.newCount && !deleteNew ? t("app.discardStaged.kept", { count: p.newCount }) : "";
+      toast(t("app.discardStaged.toast", { count: p.count, kept }));
     },
   });
 }
@@ -2676,13 +2718,18 @@ function askDiscardStaged(p: {
 // 重置到干净状态：工作区 + 暂存全部回到 HEAD，未跟踪文件与目录删掉，进行中的多步操作先放弃。
 // 这是产品里破坏面最大的一个出口（一键回到刚 clone），确认框必须把范围、仓库和后果都写死；
 // git 侧刻意不带 -x：被 .gitignore 忽略的不动，删了要重装重编。
-const RESET_OP_LABEL: Record<string, string> = {
-  merge: "合并",
-  rebase: "变基",
-  "cherry-pick": "拣选",
-  revert: "撤销",
-  am: "补丁应用（git am）",
+const RESET_OP_LABEL: Record<string, MessageKey> = {
+  merge: "app.op.merge",
+  rebase: "app.op.rebase",
+  "cherry-pick": "app.op.cherryPick",
+  revert: "app.op.revert",
+  am: "app.op.am",
 };
+
+function resetOpLabel(key: string, fallback = ""): string {
+  const k = (RESET_OP_LABEL as Record<string, MessageKey | undefined>)[key];
+  return k ? t(k) : fallback;
+}
 
 function askResetClean() {
   // 捕获仓库路径：确认框是模态的，但 Ctrl+Tab 在它开着时仍能切仓库，
@@ -2693,50 +2740,52 @@ function askResetClean() {
   const files = status.value?.files ?? [];
   const untracked = files.filter((f) => f.x === "?" && f.y === "?").length;
   const tracked = files.length - untracked;
-  const branch = status.value?.branch || "当前分支";
+  const branch = status.value?.branch || t("app.currentBranch");
   const branchNow = status.value?.branch || "";
   // 空仓库没有 HEAD，此时所有文件都会不见，口径要跟后端 read-tree --empty 对齐
   const noCommits = !commits.value.length;
   const opKey = op.value?.display || op.value?.operation || "";
-  const opLabel = RESET_OP_LABEL[opKey] ?? "";
+  const opLabel = resetOpLabel(opKey);
   openConfirm({
-    title: "重置到干净状态",
-    okText: "丢弃并清理",
+    title: t("app.reset.title"),
+    okText: t("app.reset.ok"),
     body:
       (noCommits
-        ? `「${name}」还没有任何提交，${files.length} 个文件都会被删除。`
-        : `把「${name}」的 ${branch} 恢复到最近一次提交：` +
-          (tracked ? `${tracked} 个文件的改动会被丢弃` : "没有已跟踪的改动") +
-          (untracked ? `，${untracked} 个未跟踪文件/目录会被删除` : "") +
-          "。") +
-      (opLabel ? `进行中的${opLabel}会先被放弃。` : "") +
-      "被 .gitignore 忽略的文件（node_modules、target 等）保持不动，子模块工作区会一并清理" +
-      "（子模块停在别的提交时会保留并提示）。",
-    note: "未提交的内容不会留下任何记录，无法在界面里找回。",
+        ? t("app.reset.noCommits", { name, count: files.length })
+        : t("app.reset.head", { name, branch }) +
+          (tracked ? t("app.reset.tracked", { count: tracked }) : t("app.reset.noTracked")) +
+          (untracked ? t("app.reset.untracked", { count: untracked }) : "") +
+          t("app.reset.period")) +
+      (opLabel ? t("app.reset.opAbort", { op: opLabel }) : "") +
+      t("app.reset.ignored"),
+    note: t("app.reset.note"),
     ok: async () => {
       // 兜底：切分支/切仓库的入口都拦住了，但状态可能被后台刷新改掉，动手前再核一次。
       // 只核分支名不够 —— 同名分支的另一个仓库同样能通过。
       if (repo.value !== path) {
-        toast("仓库已切换，已取消重置");
+        toast(t("app.reset.repoSwitched"));
         return;
       }
       if (branchNow && (status.value?.branch || "") !== branchNow) {
-        toast("分支已切换，已取消重置");
+        toast(t("app.reset.branchSwitched"));
         return;
       }
       const r = await api.resetClean(path);
       const bits: string[] = [];
-      if (r.aborted) bits.push(`已放弃进行中的${RESET_OP_LABEL[r.aborted] ?? r.aborted}`);
-      if (r.discarded) bits.push(`丢弃 ${r.discarded} 个改动`);
-      if (r.removed) bits.push(`删除 ${r.removed} 个未跟踪文件`);
+      if (r.aborted)
+        bits.push(t("app.reset.aborted", { op: resetOpLabel(r.aborted, r.aborted) }));
+      if (r.discarded) bits.push(t("app.reset.discarded", { count: r.discarded }));
+      if (r.removed) bits.push(t("app.reset.removed", { count: r.removed }));
       // 嵌套仓库 / 子模块 / 长路径 / 刚被删掉的 .gitignore 保护的目录，clean 都删不掉，
       // 必须说出来：谎报「干净」比不报更糟。
       if (r.leftover)
-        bits.push(
-          `仍有 ${r.leftover} 项没清掉（嵌套仓库、子模块、被删掉的 .gitignore 保护过的目录、被占用的文件）`,
-        );
+        bits.push(t("app.reset.leftover", { count: r.leftover }));
       if (r.note) bits.push(r.note);
-      toast(bits.length ? `已重置：${bits.join("，")}` : "工作区本来就是干净的");
+      toast(
+        bits.length
+          ? t("app.reset.done", { parts: bits.join(t("app.listSeparator")) })
+          : t("app.reset.alreadyClean"),
+      );
     },
   });
 }
@@ -2749,16 +2798,13 @@ function pushedHead(): boolean {
 }
 function askAmend(p: { message: string; stagedCount: number; onDone: () => void }) {
   openConfirm({
-    title: "追加到上次提交 (amend)",
+    title: t("app.amend.title"),
     body:
       (p.stagedCount
-        ? `把暂存区的 ${p.stagedCount} 个文件改动并入上次提交`
-        : "不并入新的文件改动，仅重写上次提交") +
-      (p.message ? "，提交信息更新为输入框内容" : "，保留原提交信息") +
-      "。" +
-      (pushedHead()
-        ? "注意：上次提交已推送到远程，amend 会改写历史，之后需强制推送（点顶部 ↑N 徽标里的「强制推送」）才能更新远程分支。"
-        : ""),
+        ? t("app.amend.withStaged", { count: p.stagedCount })
+        : t("app.amend.withoutStaged")) +
+      (p.message ? t("app.amend.messageUpdated") : t("app.amend.messageKept")) +
+      (pushedHead() ? t("app.amend.pushedNote") : ""),
     ok: async () => {
       await api.amend(repo.value, p.message || undefined);
       p.onDone();
@@ -2767,12 +2813,10 @@ function askAmend(p: { message: string; stagedCount: number; onDone: () => void 
 }
 function askUndoCommit() {
   openConfirm({
-    title: "撤销上次提交",
+    title: t("app.undo.title"),
     body:
-      "将撤销最近一次提交，其全部改动回到暂存区，工作区文件保持不变。" +
-      (pushedHead()
-        ? "注意：该提交已推送到远程，撤销后本地会落后于远程，重新推送需强制推送（点顶部 ↑N 徽标里的「强制推送」）。"
-        : ""),
+      t("app.undo.body") +
+      (pushedHead() ? t("app.undo.pushedNote") : ""),
     ok: () => api.undoCommit(repo.value),
   });
 }
@@ -2785,9 +2829,9 @@ const identityRev = ref(0);
 // 删除 stash 记录（不恢复内容，不可找回）
 function askStashDrop(index: number, subject: string) {
   openConfirm({
-    title: "删除 Stash 记录",
-    okText: "删除记录",
-    body: `确认删除「${subject}」？这条记录收纳的改动将无法恢复。`,
+    title: t("app.stash.deleteTitle"),
+    okText: t("app.stash.deleteOk"),
+    body: t("app.stash.deleteBody", { subject }),
     ok: async () => {
       await api.stashDrop(repo.value, index);
       stashRev.value++;
@@ -3067,10 +3111,10 @@ onUnmounted(() => {
     <!-- 窗口镶边（header / 标签栏 / footer）统一用卡片色，工作区回落画布色：
          选项卡的「连着下面」才好成立 —— 激活页签跟内容同色，才像真的嵌进去 -->
     <header class="flex items-center gap-1.5 border-b border-border bg-card px-3 py-2">
-      <Tooltip text="打开仓库">
-        <Button variant="ghost" aria-label="打开仓库" @click="openModal = 'choose'">
+      <Tooltip :text="t('app.header.openRepo')">
+        <Button variant="ghost" :aria-label="t('app.header.openRepo')" @click="openModal = 'choose'">
           <FolderOpen class="size-3.5" />
-          打开
+          {{ t("common.open") }}
         </Button>
       </Tooltip>
       <Tooltip v-if="repoCrumb" :text="repo">
@@ -3092,7 +3136,7 @@ onUnmounted(() => {
               aria-hidden="true"
             />
             <span
-              class="shrink-0 self-center rounded-xs px-1 text-2xs leading-4"
+              class="shrink-0 self-center max-w-[7rem] truncate rounded-xs px-1 text-2xs leading-4"
               :class="
                 currentWorktreeInfo.isMain
                   ? 'bg-muted text-muted-foreground'
@@ -3100,20 +3144,20 @@ onUnmounted(() => {
               "
               :title="
                 currentWorktreeInfo.isMain
-                  ? '主工作树：其他工作树与它共享同一个 .git'
-                  : `工作树：属于 ${currentWorktreeInfo.mainPath}`
+                  ? t('app.header.mainWorktreeTitle')
+                  : t('app.header.worktreeTitle', { path: currentWorktreeInfo.mainPath })
               "
-            >{{ currentWorktreeInfo.isMain ? "主工作树" : "工作树" }}</span>
+            >{{ currentWorktreeInfo.isMain ? t("app.header.mainWorktree") : t("app.header.worktree") }}</span>
           </template>
         </span>
       </Tooltip>
-      <span v-else class="text-xs text-muted-foreground">未打开仓库</span>
+      <span v-else class="text-xs text-muted-foreground">{{ t("app.header.noRepo") }}</span>
       <span class="flex-1" />
       <Badge v-if="status?.behind" variant="warning">↓{{ status.behind }}</Badge>
-      <Tooltip v-if="status?.ahead" text="查看未推送的提交">
+      <Tooltip v-if="status?.ahead" :text="t('app.header.viewUnpushed')">
         <button
           class="cursor-pointer border-0 bg-transparent p-0"
-          aria-label="未推送提交菜单"
+          :aria-label="t('app.header.unpushedMenu')"
           @click.stop="aheadMenu = { x: $event.clientX, y: $event.clientY }"
         >
           <Badge variant="info" class="transition-shadow duration-fast hover:ring-1 hover:ring-[var(--badge-info-fg)]/45">↑{{ status.ahead }}</Badge>
@@ -3122,14 +3166,14 @@ onUnmounted(() => {
       <span class="mx-1 h-4 w-px bg-border" />
       <!-- 顶部这排统一用默认高度：图标按钮是 h-8，文字按钮若用 sm(h-7) 会在同一行里
            差 4px，对齐看得很明显；32px 也是更舒服的点击目标 -->
-      <Tooltip text="拉取并合并远程更新">
+      <Tooltip :text="t('app.header.pullTooltip')">
         <Button :disabled="!repo || busy" @click="doPull">
           <Spinner v-if="runningAction === 'pull'" :size="14" />
           <ArrowDownToLine v-else class="size-3.5" />
           Pull
         </Button>
       </Tooltip>
-      <Tooltip text="推送到远程">
+      <Tooltip :text="t('app.header.pushTooltip')">
         <Button :disabled="!repo || busy" @click="doPush">
           <Spinner v-if="runningAction === 'push'" :size="14" />
           <ArrowUpFromLine v-else class="size-3.5" />
@@ -3137,7 +3181,7 @@ onUnmounted(() => {
         </Button>
       </Tooltip>
       <!-- 钉住的工作流（最多 3 个，在设置页勾）：常用流程不必每次展开下拉再点一次 -->
-      <Tooltip v-for="w in pinnedFlows" :key="w.id" :text="`运行 ${w.name}`">
+      <Tooltip v-for="w in pinnedFlows" :key="w.id" :text="t('app.header.runFlow', { name: w.name })">
         <Button :disabled="!repo || busy" @click="runFlow(w)">
           <WorkflowIcon class="size-3.5 shrink-0" />
           <span class="max-w-[7rem] truncate">{{ w.name }}</span>
@@ -3147,35 +3191,35 @@ onUnmounted(() => {
            段间用 1px 分隔线而不是更大的 gap —— 分组读得出来，又不会把按钮推散。
            所有带文字的按钮统一 3.5 图标，纯图标按钮统一 4，图标与文字间距由 Button 的 gap-1.5 保证。 -->
       <span class="mx-0.5 h-4 w-px shrink-0 bg-border" />
-      <Tooltip text="工作流">
+      <Tooltip :text="t('app.header.workflow')">
         <Button
           variant="quiet"
           size="icon"
           :disabled="!repo || busy"
-          aria-label="工作流"
+          :aria-label="t('app.header.workflow')"
           @click.stop="flowMenu = { x: $event.clientX, y: $event.clientY }"
         >
           <WorkflowIcon class="size-4" />
         </Button>
       </Tooltip>
-      <Tooltip text="刷新">
+      <Tooltip :text="t('common.refresh')">
         <Button
           variant="quiet"
           size="icon"
           :disabled="!repo || busy || refreshing"
-          aria-label="刷新"
+          :aria-label="t('common.refresh')"
           @click="doRefresh"
         >
           <RefreshCw class="size-4" :class="refreshing && 'animate-spin'" />
         </Button>
       </Tooltip>
-      <Tooltip text="新建分支">
-        <Button variant="quiet" size="icon" :disabled="!repo || busy" aria-label="新建分支" @click="openCreateBranch">
+      <Tooltip :text="t('app.header.newBranch')">
+        <Button variant="quiet" size="icon" :disabled="!repo || busy" :aria-label="t('app.header.newBranch')" @click="openCreateBranch">
           <GitBranchPlus class="size-4" />
         </Button>
       </Tooltip>
-      <Tooltip text="设置">
-        <Button variant="quiet" size="icon" aria-label="设置" @click="showSettings = true">
+      <Tooltip :text="t('app.header.settings')">
+        <Button variant="quiet" size="icon" :aria-label="t('app.header.settings')" @click="showSettings = true">
           <SettingsIcon class="size-4" />
         </Button>
       </Tooltip>
@@ -3212,7 +3256,7 @@ onUnmounted(() => {
         :style="{ width: leftW + 'px' }"
       >
         <div class="flex items-center gap-1 px-3 pt-3.5 pb-2 text-xs font-semibold tracking-wide text-muted-foreground">
-          <span>分支</span>
+          <span>{{ t("common.branch") }}</span>
           <!-- 远程 Fetch 失败的就地重试：只在失败时出现，不常驻错误条、不新开弹窗。
                放在标题右侧（不是列表上方），成功即消失，不挤动下方分支行。 -->
           <button
@@ -3220,8 +3264,8 @@ onUnmounted(() => {
             type="button"
             class="ml-1 flex min-w-0 cursor-pointer items-center gap-1 rounded-xs px-0.5 text-2xs font-normal tracking-normal text-muted-foreground transition-colors duration-fast hover:bg-hover hover:text-foreground disabled:cursor-default disabled:opacity-70"
             :disabled="fetchingRemote"
-            :title="fetchingRemote ? '正在重新获取远程状态' : '上次获取远程状态失败，点击重试'"
-            :aria-label="fetchingRemote ? '正在重新获取远程状态' : '上次获取远程状态失败，点击重试'"
+            :title="fetchingRemote ? t('app.branch.fetchingRemote') : t('app.branch.fetchFailed')"
+            :aria-label="fetchingRemote ? t('app.branch.fetchingRemote') : t('app.branch.fetchFailed')"
             @click="fetchOnce()"
           >
             <RefreshCw
@@ -3229,14 +3273,14 @@ onUnmounted(() => {
               :class="fetchingRemote && 'animate-spin'"
               aria-hidden="true"
             />
-            <span class="truncate">{{ fetchingRemote ? "获取中…" : "获取失败，重试" }}</span>
+            <span class="truncate">{{ fetchingRemote ? t("app.branch.fetchingShort") : t("app.branch.fetchFailedShort") }}</span>
           </button>
           <!-- 视图切换：目录树（按 / 分层）/ 平铺（一行一个完整分支名）。
                偏好存设置里跨重启保留；与变更列表的 tree/flat 相互独立。 -->
-          <Tooltip :text="settings.branchView === 'flat' ? '切换到目录树' : '切换到平铺列表'">
+          <Tooltip :text="settings.branchView === 'flat' ? t('app.branch.switchToTree') : t('app.branch.switchToFlat')">
             <button
               class="ml-auto cursor-pointer rounded-xs p-0.5 text-muted-foreground transition-colors duration-fast hover:bg-hover hover:text-foreground"
-              :aria-label="settings.branchView === 'flat' ? '切换到目录树' : '切换到平铺列表'"
+              :aria-label="settings.branchView === 'flat' ? t('app.branch.switchToTree') : t('app.branch.switchToFlat')"
               @click="toggleBranchView"
             >
               <ListTree v-if="settings.branchView === 'flat'" class="size-3.5" />
@@ -3252,7 +3296,7 @@ onUnmounted(() => {
             <Search
               class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
             />
-            <Input v-model="branchFilter" placeholder="搜索分支…" class="h-7 pl-7 text-xs" />
+            <Input v-model="branchFilter" :placeholder="t('app.branch.searchPlaceholder')" class="h-7 pl-7 text-xs" />
           </div>
         </div>
         <!-- 分支列表：一层高亮 + 三组（本地 / 各远程 / 标签）。
@@ -3279,7 +3323,7 @@ onUnmounted(() => {
             >
               <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('gz:pinned') && '-rotate-90'" />
               <Pin class="size-3.5 shrink-0 text-muted-foreground" />
-              已置顶
+              {{ t("app.branch.pinned") }}
               <span
                 class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
                 :class="!collapsedGroups.has('gz:pinned') && 'invisible'"
@@ -3312,7 +3356,7 @@ onUnmounted(() => {
           >
             <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('local') && '-rotate-90'" />
             <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
-            本地
+            {{ t("app.branch.local") }}
             <!-- 数量只在这个组收起时显示：展开后「有几个」一目了然，而收起时它是唯一的信息。
                  位子用 visibility 留着 —— 数字的出现不该让组名右边缘跳一格 -->
             <span
@@ -3372,13 +3416,13 @@ onUnmounted(() => {
           <!-- 标签组：右键组头出 新建/AI Release Notes，右键行出 推送/删除/复制 -->
           <div
             class="mt-1.5 flex h-[var(--row-h-group)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
-            title="右键：新建标签 / AI Release Notes"
+            :title="t('app.branch.tagsTitle')"
             @click="toggleGroup('gz:tags')"
             @contextmenu.prevent="tagHeaderMenu = { x: $event.clientX, y: $event.clientY }"
           >
             <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('gz:tags') && '-rotate-90'" />
             <Tag class="size-3.5 shrink-0 text-muted-foreground" />
-            标签
+            {{ t("app.branch.tags") }}
             <span
               class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
               :class="!collapsedGroups.has('gz:tags') && 'invisible'"
@@ -3390,17 +3434,17 @@ onUnmounted(() => {
                 <!-- 标签行与分支行同一套行高与左起点（28px）：它们读起来是同一种东西 ——
                      叶子。字号仍小一档：标签是标注，不是工作分支 -->
                 <li
-                  v-for="t in tagsFiltered"
-                  :key="t.name"
+                  v-for="tag in tagsFiltered"
+                  :key="tag.name"
                   class="flex h-[var(--row-h-branch)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-7 transition-colors duration-fast hover:bg-hover"
-                  :title="`${t.annotated ? '附注标签' : '轻量标签'} · ${relDateText(t.date)} · 指向 ${t.target.slice(0, 10)}${t.message ? '\n' + t.message : ''}（右键更多操作）`"
-                  @contextmenu.prevent="openTagMenu($event, t.name)"
+                  :title="tagTooltip(tag)"
+                  @contextmenu.prevent="openTagMenu($event, tag.name)"
                 >
                   <Tag class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span class="truncate text-xs">{{ t.name }}</span>
+                  <span class="truncate text-xs">{{ tag.name }}</span>
                 </li>
                 <li v-if="!tagsFiltered.length" class="flex h-[var(--row-h-branch)] items-center pr-2 pl-7 text-xs text-muted-foreground">
-                  {{ tags.length ? "无匹配标签" : "暂无标签 · 右键组头新建" }}
+                  {{ tags.length ? t("app.branch.noMatchingTags") : t("app.branch.noTags") }}
                 </li>
               </ul>
             </div>
@@ -3421,14 +3465,14 @@ onUnmounted(() => {
       <div
         class="flex shrink-0 cursor-col-resize items-center justify-center transition-colors duration-fast hover:bg-primary/40"
         :class="leftFold ? 'w-3' : 'w-1'"
-        :title="leftFold ? '展开侧栏（Ctrl+Shift+L）' : '拖宽 · 双击折叠'"
+        :title="leftFold ? t('app.sidebar.expand', { key: 'Ctrl+Shift+L' }) : t('app.sidebar.resizeHint')"
         @dblclick="toggleFold('l')"
         @mousedown="!leftFold && startResize('l')"
       >
         <ChevronRight
           v-if="leftFold"
           class="size-3 text-muted-foreground"
-          aria-label="展开左侧栏"
+          :aria-label="t('app.sidebar.expandLeft')"
           @click.stop="toggleFold('l')"
           @dblclick.stop
         />
@@ -3442,32 +3486,32 @@ onUnmounted(() => {
             v-model="historyMode"
             class="h-7 w-28 shrink-0 text-xs"
             :options="[
-              { value: 'current', label: '当前分支' },
-              { value: 'all', label: '所有分支' },
+              { value: 'current', label: t('app.history.currentBranch') },
+              { value: 'all', label: t('app.history.allBranches') },
             ]"
           />
           <!-- 文件路径过滤 chip，× 退出 -->
           <div
             v-if="historyFilePath"
             class="flex shrink-0 cursor-default items-center gap-1 rounded-xs bg-muted px-2 py-1 text-xs"
-            :title="`历史已按文件过滤：${historyFilePath}`"
+            :title="t('app.history.filteredByFile', { path: historyFilePath })"
           >
             {{ historyFilePath.split(/[\\/]/).pop() }}
             <X class="size-3 cursor-pointer transition-colors duration-fast hover:text-destructive" @click="historyFilePath = null" />
           </div>
           <div class="relative min-w-0 flex-1">
             <Search class="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input v-model="filter" placeholder="搜索提交信息 / 作者…" class="h-7 pl-8 text-xs" />
+            <Input v-model="filter" :placeholder="t('app.history.searchPlaceholder')" class="h-7 pl-8 text-xs" />
           </div>
           <!-- 时间线放在历史区：用户在这里看提交，「找回被覆盖的提交」才想得起来。
                它只记录 HEAD 的移动，救不了未提交的改动 —— 这点在弹窗和确认框里都写明 -->
-          <Tooltip text="时间线 · 找回被覆盖的提交">
+          <Tooltip :text="t('app.history.reflogTooltip')">
             <Button
               variant="quiet"
               size="icon"
               class="size-7 shrink-0"
               :disabled="!repo || busy"
-              aria-label="时间线"
+              :aria-label="t('app.history.reflog')"
               @click="openReflog"
             >
               <History class="size-3.5" />
@@ -3481,7 +3525,7 @@ onUnmounted(() => {
               v-if="historyLoading"
               class="absolute inset-0 z-10 grid place-items-center bg-background/60 text-sm backdrop-blur-[2px]"
             >
-              <Spinner label="加载中…" />
+              <Spinner :label="t('common.loading')" />
             </div>
           </Transition>
           <HistoryGraph
@@ -3505,8 +3549,8 @@ onUnmounted(() => {
               <div class="grid size-12 place-items-center rounded-lg bg-primary-soft">
                 <GitBranch class="size-6 text-primary" />
               </div>
-              <div class="text-sm text-muted-foreground">这个仓库还没有提交</div>
-              <div class="text-xs text-muted-foreground">在右侧暂存改动、写好提交信息，就能创建第一个提交</div>
+              <div class="text-sm text-muted-foreground">{{ t("app.history.emptyTitle") }}</div>
+              <div class="text-xs text-muted-foreground">{{ t("app.history.emptyHint") }}</div>
             </div>
           </div>
           <!-- 首屏：欢迎 + 最近仓库 + 拖拽提示 -->
@@ -3516,14 +3560,14 @@ onUnmounted(() => {
                 <GitBranch class="size-7 text-primary" />
               </div>
               <div>
-                <div class="text-lg font-semibold">打开一个 Git 仓库开始</div>
+                <div class="text-lg font-semibold">{{ t("app.welcome.title") }}</div>
                 <div class="mt-1.5 text-xs text-muted-foreground">
-                  把仓库文件夹拖进窗口，或从下面选择最近打开的
+                  {{ t("app.welcome.hint") }}
                 </div>
               </div>
               <Button size="sm" @click="openModal = 'choose'">
                 <FolderOpen class="size-3.5" />
-                打开仓库…
+                {{ t("app.welcome.openRepo") }}
               </Button>
               <ul v-if="repos.length" class="max-h-44 w-full space-y-0.5 overflow-y-auto text-left">
                 <li v-for="r in repos.slice(0, 8)" :key="r.path">
@@ -3547,14 +3591,14 @@ onUnmounted(() => {
       <div
         class="flex shrink-0 cursor-col-resize items-center justify-center transition-colors duration-fast hover:bg-primary/40"
         :class="rightFold ? 'w-3' : 'w-1'"
-        :title="rightFold ? '展开侧栏（Ctrl+Shift+R）' : '拖宽 · 双击折叠'"
+        :title="rightFold ? t('app.sidebar.expand', { key: 'Ctrl+Shift+R' }) : t('app.sidebar.resizeHint')"
         @dblclick="toggleFold('r')"
         @mousedown="!rightFold && startResize('r')"
       >
         <ChevronLeft
           v-if="rightFold"
           class="size-3 text-muted-foreground"
-          aria-label="展开右侧栏"
+          :aria-label="t('app.sidebar.expandRight')"
           @click.stop="toggleFold('r')"
           @dblclick.stop
         />
@@ -3587,12 +3631,18 @@ onUnmounted(() => {
           @discard-staged="askDiscardStaged"
           @reset-clean="askResetClean"
           @open-external="openConflictFile"
-          @discard="(t: DiffTarget) =>
+          @discard="(target: DiffTarget) =>
             openConfirm({
-              title: t.untracked ? '删除未跟踪文件' : '丢弃更改',
-              okText: t.untracked ? '删除文件' : '丢弃更改',
-              body: `确认${t.untracked ? '删除' : '丢弃'} ${t.path}？此操作不可恢复。`,
-              ok: () => api.discard(repo, t.path, t.untracked),
+              title: target.untracked
+                ? t('app.changes.deleteUntrackedTitle')
+                : t('app.changes.discardTitle'),
+              okText: target.untracked
+                ? t('app.changes.deleteFile')
+                : t('app.changes.discard'),
+              body: target.untracked
+                ? t('app.changes.deleteUntrackedBody', { path: target.path })
+                : t('app.changes.discardBody', { path: target.path }),
+              ok: () => api.discard(repo, target.path, target.untracked),
             })"
         />
       </aside>
@@ -3649,36 +3699,41 @@ onUnmounted(() => {
       :x="commitCtx.x"
       :y="commitCtx.y"
       :items="[
-        { label: '复制短 hash', fn: () => copyHash(commitCtx!.c.hash.slice(0, 10)) },
-        { label: '复制完整 hash', fn: () => copyHash(commitCtx!.c.hash) },
-        { label: '复制提交信息', fn: () => copyText(commitCtx!.c.subject) },
-        { label: '复制作者', fn: () => copyText(commitCtx!.c.author) },
+        { label: t('app.commitMenu.copyShortHash'), fn: () => copyHash(commitCtx!.c.hash.slice(0, 10)) },
+        { label: t('app.commitMenu.copyFullHash'), fn: () => copyHash(commitCtx!.c.hash) },
+        { label: t('app.commitMenu.copyMessage'), fn: () => copyText(commitCtx!.c.subject) },
+        { label: t('app.commitMenu.copyAuthor'), fn: () => copyText(commitCtx!.c.author) },
         { separator: true, label: '' },
-        { label: '新建标签…', fn: () => openCreateTag(commitCtx!.c.hash) },
+        { label: t('app.commitMenu.createTag'), fn: () => openCreateTag(commitCtx!.c.hash) },
         {
-          label: 'Checkout 到该提交',
+          label: t('app.commitMenu.checkout'),
           fn: () =>
             openConfirm({
-              title: 'Checkout 提交',
-              body: `将进入 detached HEAD 状态（${commitCtx!.c.hash.slice(0, 10)}），后续可切回任意分支。`,
+              title: t('app.commitMenu.checkoutTitle'),
+              body: t('app.commitMenu.checkoutBody', {
+                hash: commitCtx!.c.hash.slice(0, 10),
+              }),
               ok: () => api.checkout(repo, commitCtx!.c.hash.slice(0, 10)),
             }),
         },
         {
-          label: 'Revert 该提交',
+          label: t('app.commitMenu.revert'),
           fn: () =>
             openConfirm({
-              title: 'Revert 提交',
-              body: `确认 revert「${commitCtx!.c.subject}」？会生成一个反向提交。`,
+              title: t('app.commitMenu.revertTitle'),
+              body: t('app.commitMenu.revertBody', { subject: commitCtx!.c.subject }),
               ok: () => api.revert(repo, commitCtx!.c.hash),
             }),
         },
         {
-          label: 'Cherry-pick 到当前分支',
+          label: t('app.commitMenu.cherryPick'),
           fn: () =>
             openConfirm({
-              title: 'Cherry-pick 提交',
-              body: `把「${commitCtx!.c.subject}」拣选到当前分支 ${status?.branch ?? ''}？若该改动已在当前分支（空拣选）或产生冲突会失败停留。`,
+              title: t('app.commitMenu.cherryPickTitle'),
+              body: t('app.commitMenu.cherryPickBody', {
+                subject: commitCtx!.c.subject,
+                branch: status?.branch ?? '',
+              }),
               ok: () => api.cherryPick(repo, commitCtx!.c.hash),
             }),
         },
@@ -3714,8 +3769,8 @@ onUnmounted(() => {
       :x="tagHeaderMenu.x"
       :y="tagHeaderMenu.y"
       :items="[
-        { label: '新建标签（打在当前 HEAD）', fn: () => openCreateTag() },
-        { label: 'AI 生成 Release Notes', fn: openReleaseNotes },
+        { label: t('app.tagHeader.createTag'), fn: () => openCreateTag() },
+        { label: t('app.tagHeader.releaseNotes'), fn: openReleaseNotes },
       ]"
       @close="tagHeaderMenu = null"
     />
@@ -3832,7 +3887,7 @@ onUnmounted(() => {
         :class="status ? 'opacity-100' : 'opacity-0'"
         :aria-hidden="!status"
       >
-        {{ status ? `${status.files.length} 个变更文件` : "0 个变更文件" }}
+        {{ status ? t("app.footer.changedFiles", { count: status.files.length }) : t("app.footer.changedFiles", { count: 0 }) }}
       </span>
       <!-- 不用 v-if 是为了不撑高底栏（见上）；淡入而不是突然 visible：
            远程信息是异步到的，硬切一帧就显得突兀。
@@ -3843,7 +3898,7 @@ onUnmounted(() => {
         :class="remoteWebUrl ? 'opacity-100' : 'opacity-0'"
         :aria-hidden="!remoteWebUrl"
       >
-        <Tooltip :text="remoteWebUrl ? '打开远程仓库网页（右键更多）' : '正在读取远程信息…'">
+        <Tooltip :text="remoteWebUrl ? t('app.footer.openRemoteTooltip') : t('app.footer.readingRemote')">
           <Button
             variant="ghost"
             size="sm"
@@ -3854,12 +3909,17 @@ onUnmounted(() => {
             @contextmenu.prevent="remoteCtx = { x: $event.clientX, y: $event.clientY }"
           >
           <ExternalLink class="size-3" />
-          远程
+          {{ t("app.footer.remote") }}
           </Button>
         </Tooltip>
       </span>
-      <Badge v-if="currentBranchNoUpstream" variant="warning" class="cursor-default">
-        当前分支尚未推送到远程
+      <Badge
+        v-if="currentBranchNoUpstream"
+        variant="warning"
+        class="max-w-[24rem] cursor-default truncate"
+        :title="t('app.footer.noUpstream')"
+      >
+         {{ t("app.footer.noUpstream") }}
       </Badge>
     </footer>
 
@@ -3903,11 +3963,11 @@ onUnmounted(() => {
       :x="tabCtx.x"
       :y="tabCtx.y"
       :items="[
-        { label: '重命名…', fn: openRenameModal },
-        { label: '工作树…', fn: () => openWorktreeOf(tabCtx!.path) },
+        { label: t('app.tabMenu.rename'), fn: openRenameModal },
+        { label: t('app.tabMenu.worktree'), fn: () => openWorktreeOf(tabCtx!.path) },
         { separator: true, label: '' },
-        { label: '关闭', danger: true, fn: () => askCloseTab(tabCtx!.path) },
-        { label: '关闭其他', fn: () => askCloseOthers(tabCtx!.path) },
+        { label: t('common.close'), danger: true, fn: () => askCloseTab(tabCtx!.path) },
+        { label: t('app.tabMenu.closeOthers'), fn: () => askCloseOthers(tabCtx!.path) },
       ]"
       @close="tabCtx = null"
     />
@@ -3920,9 +3980,9 @@ onUnmounted(() => {
       :x="folderCtx.x"
       :y="folderCtx.y"
       :items="[
-        { label: '重命名…', fn: () => openGroupRename(folderCtx!.group) },
-        { label: '管理分组…', fn: () => openGroupMgr(folderCtx!.group) },
-        { label: '删除分组', danger: true, fn: () => askDeleteGroup(folderCtx!.group) },
+        { label: t('app.folderMenu.rename'), fn: () => openGroupRename(folderCtx!.group) },
+        { label: t('app.folderMenu.manage'), fn: () => openGroupMgr(folderCtx!.group) },
+        { label: t('app.folderMenu.delete'), danger: true, fn: () => askDeleteGroup(folderCtx!.group) },
       ]"
       @close="folderCtx = null"
     />
@@ -4113,7 +4173,7 @@ onUnmounted(() => {
       v-if="dragOver"
       class="pointer-events-none fixed inset-0 z-[70] grid place-items-center border-2 border-dashed border-primary/60 bg-primary/5 text-sm text-primary"
     >
-      松开打开这个仓库
+      {{ t("app.dropHint") }}
     </div>
 
     <!-- 错误确认框：渲染在 ErrorDialog.vue -->

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { imeGuard } from "../lib/imeGuard";
 import { Button, Input } from "@/components/ui";
+import { t } from "@/i18n";
 
 // open 由 App.vue 的 renameTarget 推导（overlayLayers.tabRename 指向它）
 const open = defineModel<boolean>("open", { required: true });
@@ -30,22 +31,22 @@ const imeClose = imeGuard(() => {
     >
       <div class="dialog-shell w-dlg-sm surface rounded-lg pop-in">
         <header class="dialog-header">
-          <div id="dlg-rename-tab-title" class="dialog-title">重命名仓库选项卡</div>
+          <div id="dlg-rename-tab-title" class="dialog-title">{{ t('dialogs.tabRename.title') }}</div>
         </header>
         <div class="dialog-body space-y-4">
           <label class="dialog-field text-xs">
-            <span class="font-medium">显示名称</span>
+            <span class="font-medium">{{ t('dialogs.tabRename.displayName') }}</span>
             <Input v-model="draft" v-focus @keydown.enter.prevent="imeConfirm" @keydown.esc="imeClose" />
           </label>
-          <p class="text-xs leading-relaxed text-muted-foreground">只修改标签栏中的名称，不改变仓库目录。</p>
+          <p class="text-xs leading-relaxed text-muted-foreground">{{ t('dialogs.tabRename.note') }}</p>
           <div class="rounded-sm border border-border bg-muted p-3 text-xs">
-            <span class="text-muted-foreground">仓库位置</span>
+            <span class="text-muted-foreground">{{ t('dialogs.tabRename.location') }}</span>
             <div class="mt-1 break-all" :title="path">{{ path }}</div>
           </div>
         </div>
         <footer class="dialog-footer">
-          <Button variant="ghost" size="sm" @click="open = false">取消</Button>
-          <Button variant="default" size="sm" @click="emit('confirm')">保存名称</Button>
+          <Button variant="ghost" size="sm" @click="open = false">{{ t('common.cancel') }}</Button>
+          <Button variant="default" size="sm" @click="emit('confirm')">{{ t('dialogs.tabRename.saveName') }}</Button>
         </footer>
       </div>
     </div>

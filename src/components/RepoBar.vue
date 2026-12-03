@@ -4,6 +4,7 @@
 import { ChevronDown, Folder, FolderGit2, FolderPlus, GitBranch, LayoutGrid, X } from "@lucide/vue";
 import { VueDraggable } from "vue-draggable-plus";
 import { Button, Tooltip } from "@/components/ui";
+import { t } from "@/i18n";
 
 // 与 App.vue 的 BarEntry 同构：不为它反向依赖 App
 interface BarGroup {
@@ -68,8 +69,12 @@ function worktreeTip(path: string): string {
   const info = props.worktreeInfo.get(path);
   if (!info) return path;
   return info.isMain
-    ? `${path}\n主工作树 · 其他工作树与它共享同一个 .git`
-    : `${path}\n工作树 · 属于 ${info.mainPath}`;
+    ? t("shell.repoBar.worktreeMainTip", { path })
+    : t("shell.repoBar.worktreeLinkedTip", { path, main: info.mainPath });
+}
+
+function groupTip(name: string): string {
+  return t("shell.repoBar.groupTip", { name, count: props.groupCount(name) });
 }
 
 // 拖拽排序写回 App 的 barOrder（gz.barOrder 的持久化在 App 的 deep watch 里）
@@ -110,7 +115,7 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
                 ? 'border-border border-t-primary bg-background font-medium text-foreground'
                 : 'border-transparent text-muted-foreground hover:bg-hover hover:text-foreground',
           ]"
-          :title="`分组「${item.name}」· ${groupCount(item.name)} 个仓库 · 点击展开；拖仓库到此处可收进分组，右键可重命名/删除`"
+          :title="groupTip(item.name)"
           @click.stop="emit('folder-toggle', item.name, $event)"
           @keydown.enter.prevent="emit('folder-toggle', item.name, $event)"
           @keydown.space.prevent="emit('folder-toggle', item.name, $event)"
@@ -164,31 +169,31 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
                 ? 'bg-muted text-muted-foreground'
                 : 'bg-[var(--badge-info-bg)] text-[var(--badge-info-fg)]'
             "
-          >{{ worktreeInfo.get(item.path)?.isMain ? "主" : "工作树" }}</span>
+          >{{ worktreeInfo.get(item.path)?.isMain ? t("shell.repoBar.mainBadge") : t("shell.repoBar.worktreeBadge") }}</span>
           <!-- 关闭键始终占位（避免 hover 时才挤进来导致页签宽度跳动）；
                当前页签常态可见但压低，其余页签悬停整行才出现。 -->
           <X
             class="size-3 shrink-0 transition-opacity duration-fast hover:text-destructive"
             :class="item.path === currentRepo ? 'opacity-45 hover:!opacity-100' : 'pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-60 hover:!opacity-100'"
-            aria-label="关闭仓库选项卡"
+            :aria-label="t('shell.repoBar.closeTab')"
             @mousedown.stop
             @click.stop="emit('close-tab', item.path)"
           />
         </div>
       </template>
     </VueDraggable>
-    <Tooltip text="所有仓库总览">
+    <Tooltip :text="t('shell.repoBar.overview')">
       <Button
         variant="ghost"
         size="icon"
         class="mr-1 h-7 w-7 shrink-0"
-        aria-label="所有仓库总览"
+        :aria-label="t('shell.repoBar.overview')"
         @click="emit('open-overview')"
       >
         <LayoutGrid class="size-4" />
       </Button>
     </Tooltip>
-    <Tooltip text="管理分组">
+    <Tooltip :text="t('shell.repoBar.manageGroups')">
       <Button variant="ghost" size="icon" class="mr-1 h-7 w-7 shrink-0" @click="emit('open-group-mgr')">
         <FolderPlus class="size-4" />
       </Button>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { ArrowDown, ArrowUp } from "@lucide/vue";
+import { t } from "@/i18n";
 
 // 分支行的同步提示（↑ 待推送 / ↓ 待拉取）：小箭头 + 右上角一个通知点。
 // 不画胶囊、不常驻数字 —— 实心药丸读起来像按钮，数字一变整列宽度也会跟着抖。
@@ -14,8 +15,10 @@ const props = withDefaults(
 );
 
 const freshnessTip = computed(() =>
-  props.freshness ? ` · 远程状态 ${props.freshness}` : "",
+  props.freshness ? t("lib.sync.remoteState", { freshness: props.freshness }) : "",
 );
+const aheadTip = computed(() => t("lib.sync.ahead", { count: props.ahead }) + freshnessTip.value);
+const behindTip = computed(() => t("lib.sync.behind", { count: props.behind }) + freshnessTip.value);
 </script>
 
 <template>
@@ -24,8 +27,8 @@ const freshnessTip = computed(() =>
       v-if="props.ahead"
       class="relative inline-block h-[18px] w-[26px] shrink-0 text-muted-foreground"
       role="img"
-      :aria-label="`待推送 ${props.ahead} 个提交${freshnessTip}`"
-      :title="`待推送 ${props.ahead} 个提交${freshnessTip}`"
+      :aria-label="aheadTip"
+      :title="aheadTip"
     >
       <ArrowUp class="absolute left-[3px] top-[3px] size-[12px]" aria-hidden="true" />
       <span
@@ -37,8 +40,8 @@ const freshnessTip = computed(() =>
       v-if="props.behind"
       class="relative inline-block h-[18px] w-[26px] shrink-0 text-muted-foreground"
       role="img"
-      :aria-label="`待拉取 ${props.behind} 个提交${freshnessTip}`"
-      :title="`待拉取 ${props.behind} 个提交${freshnessTip}`"
+      :aria-label="behindTip"
+      :title="behindTip"
     >
       <ArrowDown class="absolute left-[3px] top-[3px] size-[12px]" aria-hidden="true" />
       <span

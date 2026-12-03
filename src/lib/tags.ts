@@ -3,6 +3,7 @@
 // 后端仍会用 `git check-ref-format` 再校验一次；这里先拦是为了：
 // 1. 弹窗里即时给出中文原因，而不是等一次失败的命令；
 // 2. 重命名前就能确认「新名字合法且不冲突」，失败时不会碰原标签。
+import { t } from "../i18n/index.ts";
 
 export type RemoteTagsState = "idle" | "loading" | "ready" | "error";
 
@@ -16,25 +17,25 @@ export function isValidTagName(name: string): boolean {
   return tagNameError(name) === "";
 }
 
-/** 返回空串表示合法；否则是给用户看的中文原因。 */
+/** 返回空串表示合法；否则是给用户看的原因（按当前界面语言）。 */
 export function tagNameError(name: string): string {
-  if (!name) return "请输入标签名";
-  if (name.startsWith("-")) return "标签名不能以 - 开头";
+  if (!name) return t("tags.err.empty");
+  if (name.startsWith("-")) return t("tags.err.startDash");
   if (name !== name.trim() || name.includes(" ")) {
-    return "标签名不能包含空格";
+    return t("tags.err.space");
   }
   if (BAD_CHARS.test(name)) {
-    return "标签名不能包含 ~ ^ : ? * [ \\ 或控制字符";
+    return t("tags.err.badChars");
   }
-  if (name.includes("..")) return "标签名不能包含 ..";
-  if (name.includes("@{")) return "标签名不能包含 @{";
-  if (name === "@") return "标签名不能是单独的 @";
-  if (name.startsWith("/") || name.endsWith("/")) return "标签名不能以 / 开头或结尾";
-  if (name.includes("//")) return "标签名不能包含连续的 /";
-  if (name.endsWith(".")) return "标签名不能以 . 结尾";
+  if (name.includes("..")) return t("tags.err.dotDot");
+  if (name.includes("@{")) return t("tags.err.atBrace");
+  if (name === "@") return t("tags.err.atOnly");
+  if (name.startsWith("/") || name.endsWith("/")) return t("tags.err.slashEnds");
+  if (name.includes("//")) return t("tags.err.doubleSlash");
+  if (name.endsWith(".")) return t("tags.err.dotEnd");
   for (const part of name.split("/")) {
-    if (part.startsWith(".")) return "以 / 分隔的每一段不能以 . 开头";
-    if (part.endsWith(".lock")) return "以 / 分隔的每一段不能以 .lock 结尾";
+    if (part.startsWith(".")) return t("tags.err.segmentDot");
+    if (part.endsWith(".lock")) return t("tags.err.segmentLock");
   }
   return "";
 }
@@ -47,8 +48,8 @@ export function validateTagRename(
 ): string {
   const bad = tagNameError(newName);
   if (bad) return bad;
-  if (newName === oldName) return "新标签名与原名称相同";
-  if (existingNames.includes(newName)) return `已存在同名标签「${newName}」`;
+  if (newName === oldName) return t("tags.err.same");
+  if (existingNames.includes(newName)) return t("tags.err.duplicate", { name: newName });
   return "";
 }
 
@@ -71,12 +72,12 @@ export interface TagMenuAvailability {
 /** 标签右键菜单的可用性。纯函数，便于把「检查中 / 检查失败 / 远程没有」三种情形钉死。 */
 export function tagMenuAvailability(ctx: TagMenuContext): TagMenuAvailability {
   const push = ctx.hasRemote && !ctx.busy;
-  let deleteRemoteLabel = "删除远程标签";
-  if (!ctx.hasRemote) deleteRemoteLabel = "删除远程标签（未配置 origin）";
+  let deleteRemoteLabel = t("tags.menu.deleteRemote");
+  if (!ctx.hasRemote) deleteRemoteLabel = t("tags.menu.noRemote");
   else if (ctx.remoteState === "idle" || ctx.remoteState === "loading")
-    deleteRemoteLabel = "删除远程标签（检查 origin 中…）";
-  else if (ctx.remoteState === "error") deleteRemoteLabel = "删除远程标签（无法读取 origin）";
-  else if (!ctx.remoteHas) deleteRemoteLabel = "删除远程标签（origin 无此标签）";
+    deleteRemoteLabel = t("tags.menu.checking");
+  else if (ctx.remoteState === "error") deleteRemoteLabel = t("tags.menu.readError");
+  else if (!ctx.remoteHas) deleteRemoteLabel = t("tags.menu.remoteMissing");
 
   return {
     rename: !ctx.busy,
@@ -91,13 +92,13 @@ export function tagMenuAvailability(ctx: TagMenuContext): TagMenuAvailability {
 /** 重命名弹窗里的说明：明确「只改本地」，已推送过时给出后续步骤。 */
 export function renameRemoteHint(state: RemoteTagsState, remoteHas: boolean): string {
   if (!remoteHas && state === "ready") {
-    return "该标签不在 origin 上，重命名只改本地即可。";
+    return t("tags.rename.onlyLocal");
   }
   if (remoteHas) {
-    return "该标签已存在于 origin。重命名只改本地，不会移动远程标签——完成后请推送新名，并删除远程旧名。";
+    return t("tags.rename.pushed");
   }
   if (state === "error") {
-    return "无法读取 origin 状态。重命名只改本地；若它已推送过，请手动推送新名并删除远程旧名。";
+    return t("tags.rename.readError");
   }
-  return "正在检查 origin…";
+  return t("tags.rename.checking");
 }

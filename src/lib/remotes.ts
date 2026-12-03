@@ -5,6 +5,7 @@
 // 存的是本机偏好（gz.defaultRemotes，按仓库路径），不是 git 配置。
 
 import type { RemoteEntry } from "../gitApi";
+import { t } from "../i18n/index.ts";
 
 /** `git remote -v` 的一行是 `name<TAB>url (fetch)`；同一远程可能同时有 fetch/push 两行 */
 export function parseRemoteVerbose(output: string): RemoteEntry[] {
@@ -29,20 +30,20 @@ export function parseRemoteVerbose(output: string): RemoteEntry[] {
  */
 export function remoteNameError(raw: string): string {
   const name = raw;
-  if (!name) return "远程名不能为空";
-  if (name !== name.trim()) return "远程名不能以空格开头或结尾";
-  if (name.startsWith("-")) return "远程名不能以 - 开头";
-  if (name.startsWith("/")) return "远程名不能以 / 开头";
-  if (name.endsWith("/")) return "远程名不能以 / 结尾";
-  if (name.endsWith(".")) return "远程名不能以 . 结尾";
-  if (name.includes("//")) return "远程名不能包含连续斜杠";
-  if (name.includes("..")) return "远程名不能包含 ..";
-  if (name.includes("@{")) return "远程名不能包含 @{";
-  if (/[\s~^:?*[\\\]]/.test(name)) return "远程名不能包含空白或 ~ ^ : ? * [ \\ 等字符";
+  if (!name) return t("remote.err.empty");
+  if (name !== name.trim()) return t("remote.err.trim");
+  if (name.startsWith("-")) return t("remote.err.startDash");
+  if (name.startsWith("/")) return t("remote.err.slashStart");
+  if (name.endsWith("/")) return t("remote.err.slashEnd");
+  if (name.endsWith(".")) return t("remote.err.dotEnd");
+  if (name.includes("//")) return t("remote.err.doubleSlash");
+  if (name.includes("..")) return t("remote.err.dotDot");
+  if (name.includes("@{")) return t("remote.err.atBrace");
+  if (/[\s~^:?*[\\\]]/.test(name)) return t("remote.err.badChars");
   for (const seg of name.split("/")) {
-    if (!seg) return "远程名的路径分段不能为空";
-    if (seg.startsWith(".")) return "远程名的路径分段不能以 . 开头";
-    if (seg.endsWith(".lock")) return "远程名的路径分段不能以 .lock 结尾";
+    if (!seg) return t("remote.err.segmentEmpty");
+    if (seg.startsWith(".")) return t("remote.err.segmentDot");
+    if (seg.endsWith(".lock")) return t("remote.err.segmentLock");
   }
   return "";
 }

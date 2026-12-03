@@ -8,6 +8,7 @@
 import { computed } from "vue";
 import { Download, TriangleAlert } from "@lucide/vue";
 import { Button } from "@/components/ui";
+import { t } from "@/i18n";
 import type { UpdaterPhase } from "@/composables/useUpdater";
 
 const phase = defineModel<UpdaterPhase>("phase", { required: true });
@@ -40,20 +41,20 @@ const percent = computed(() => {
           <div class="flex items-center gap-2">
             <Download class="size-4 shrink-0 text-primary" aria-hidden="true" />
             <div id="dlg-update-title" class="dialog-title min-w-0 flex-1 truncate">
-              <template v-if="phase.kind === 'available'">有新版本 {{ phase.version }}</template>
-              <template v-else-if="phase.kind === 'downloading'">正在下载 {{ phase.version }}</template>
-              <template v-else-if="phase.kind === 'ready'">安装完成，即将重启</template>
-              <template v-else>更新失败</template>
+              <template v-if="phase.kind === 'available'">{{ t('shell.update.available', { version: phase.version }) }}</template>
+              <template v-else-if="phase.kind === 'downloading'">{{ t('shell.update.downloading', { version: phase.version }) }}</template>
+              <template v-else-if="phase.kind === 'ready'">{{ t('shell.update.ready') }}</template>
+              <template v-else>{{ t('shell.update.failed') }}</template>
             </div>
             <span v-if="phase.kind === 'downloading'" class="shrink-0 text-xs text-muted-foreground tabular-nums">
-              {{ percent < 0 ? "下载中…" : percent + "%" }}
+              {{ percent < 0 ? t('shell.update.downloadingShort') : percent + "%" }}
             </span>
           </div>
           <p v-if="phase.kind === 'available' && phase.date" class="mt-1 text-xs text-muted-foreground">
-            发布于 {{ phase.date }}
+            {{ t('shell.update.published', { date: phase.date }) }}
           </p>
           <p v-else-if="phase.kind === 'downloading'" class="mt-1 text-xs text-muted-foreground">
-            下载期间不能关闭这个窗口，完成后会自动重启。
+            {{ t('shell.update.downloadNote') }}
           </p>
         </header>
 
@@ -66,7 +67,7 @@ const percent = computed(() => {
               class="rounded-sm bg-muted/60 p-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words"
               >{{ phase.notes }}</pre
             >
-            <p v-else class="text-xs text-muted-foreground">本次更新没有附说明。</p>
+            <p v-else class="text-xs text-muted-foreground">{{ t('shell.update.noNotes') }}</p>
           </template>
 
           <template v-else-if="phase.kind === 'downloading'">
@@ -78,12 +79,12 @@ const percent = computed(() => {
               />
             </div>
             <p class="mt-2 text-xs tabular-nums text-muted-foreground">
-              {{ percent < 0 ? "总大小未知，正在下载…" : `已完成 ${percent}%` }}
+              {{ percent < 0 ? t('shell.update.unknownSize') : t('shell.update.progress', { percent }) }}
             </p>
           </template>
 
           <template v-else-if="phase.kind === 'ready'">
-            <p class="text-xs leading-relaxed text-muted-foreground">应用会自动重启，无需手动操作。</p>
+            <p class="text-xs leading-relaxed text-muted-foreground">{{ t('shell.update.readyNote') }}</p>
           </template>
 
           <template v-else-if="phase.kind === 'error'">
@@ -92,7 +93,7 @@ const percent = computed(() => {
               <span class="min-w-0 flex-1 break-words text-xs leading-relaxed text-destructive">{{ phase.message }}</span>
             </div>
             <p class="mt-2 text-xs leading-relaxed text-muted-foreground">
-              网络中断或安装包校验失败时常见，稍后重试通常就能过去；也可以先关掉，之后在设置 › 关于里再试。
+              {{ t('shell.update.errorNote') }}
             </p>
           </template>
         </div>
@@ -101,12 +102,12 @@ const percent = computed(() => {
              没有动作就不画动作区，否则底部会挂着一条空的分隔线。 -->
         <footer v-if="phase.kind === 'available' || phase.kind === 'error'" class="dialog-footer">
           <template v-if="phase.kind === 'available'">
-            <Button variant="ghost" size="sm" @click="emit('later')">稍后</Button>
-            <Button variant="default" size="sm" @click="emit('install')">下载并安装</Button>
+            <Button variant="ghost" size="sm" @click="emit('later')">{{ t('shell.update.later') }}</Button>
+            <Button variant="default" size="sm" @click="emit('install')">{{ t('shell.update.downloadInstall') }}</Button>
           </template>
           <template v-else>
-            <Button variant="ghost" size="sm" @click="emit('close')">关闭</Button>
-            <Button variant="default" size="sm" @click="emit('retry')">重试</Button>
+            <Button variant="ghost" size="sm" @click="emit('close')">{{ t('common.close') }}</Button>
+            <Button variant="default" size="sm" @click="emit('retry')">{{ t('common.retry') }}</Button>
           </template>
         </footer>
       </div>

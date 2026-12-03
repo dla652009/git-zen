@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Button } from "@/components/ui";
+import { t } from "@/i18n";
 
 // open 由 App.vue 的 error 推导（overlayLayers.error 指向它）
 const open = defineModel<boolean>("open", { required: true });
@@ -29,19 +30,19 @@ const emit = defineEmits<{ retry: []; action: [] }>();
     >
       <div class="dialog-shell w-dlg-md rounded-lg border border-destructive/40 bg-elevated shadow-elev-4 pop-in">
         <header class="dialog-header">
-          <div id="dlg-error-title" class="dialog-title text-destructive">操作失败</div>
+          <div id="dlg-error-title" class="dialog-title text-destructive">{{ t('dialogs.error.title') }}</div>
         </header>
         <div class="dialog-body space-y-4 text-sm leading-relaxed">
           <p class="whitespace-pre-line break-words">{{ message }}</p>
           <details v-if="detail" class="rounded-sm border border-border p-3">
-            <summary class="cursor-pointer text-xs text-muted-foreground">查看详细信息</summary>
+            <summary class="cursor-pointer text-xs text-muted-foreground">{{ t('dialogs.error.details') }}</summary>
             <pre class="mt-2 overflow-x-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">{{ detail }}</pre>
           </details>
         </div>
         <footer class="dialog-footer">
           <Button v-if="actionText" variant="default" size="sm" @click="emit('action')">{{ actionText }}</Button>
-          <Button v-if="canRetry" variant="secondary" size="sm" @click="emit('retry')">重试</Button>
-          <Button variant="secondary" size="sm" @click="open = false">知道了</Button>
+          <Button v-if="canRetry" variant="secondary" size="sm" @click="emit('retry')">{{ t('common.retry') }}</Button>
+          <Button variant="secondary" size="sm" @click="open = false">{{ t('dialogs.error.dismiss') }}</Button>
         </footer>
       </div>
     </div>

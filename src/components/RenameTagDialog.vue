@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { imeGuard } from "../lib/imeGuard";
 import { Button, Input } from "@/components/ui";
+import { t } from "@/i18n";
 
 // open 与草稿留在 App.vue（overlayLayers.tagRename 与 Esc 分层关闭才不会失联）
 const open = defineModel<boolean>("open", { required: true });
@@ -35,15 +36,15 @@ const imeClose = imeGuard(() => {
     >
       <div class="dialog-shell w-dlg-sm surface rounded-lg pop-in">
         <header class="dialog-header">
-          <div id="dlg-rename-tag-title" class="dialog-title">重命名标签</div>
+          <div id="dlg-rename-tag-title" class="dialog-title">{{ t("tags.rename.title") }}</div>
         </header>
         <div class="dialog-body space-y-4">
           <div class="rounded-sm border border-border bg-muted p-3 text-xs">
-            <span class="text-muted-foreground">原标签名称</span>
+            <span class="text-muted-foreground">{{ t("tags.rename.oldName") }}</span>
             <div class="mt-1 break-all font-mono">{{ tagName }}</div>
           </div>
           <label class="dialog-field text-xs">
-            <span class="font-medium">新标签名称</span>
+            <span class="font-medium">{{ t("tags.rename.newName") }}</span>
             <Input v-model="draft" v-focus @keydown.enter.prevent="imeConfirm" @keydown.esc="imeClose" />
             <span v-if="error" class="mt-1 block text-destructive">{{ error }}</span>
           </label>
@@ -52,14 +53,14 @@ const imeClose = imeGuard(() => {
           </div>
         </div>
         <footer class="dialog-footer">
-          <Button variant="ghost" size="sm" @click="open = false">取消</Button>
+          <Button variant="ghost" size="sm" @click="open = false">{{ t("common.cancel") }}</Button>
           <Button
             variant="default"
             size="sm"
             :disabled="!!error || !draft.trim() || busy"
             @click="emit('confirm')"
           >
-            重命名标签
+            {{ t("tags.rename.submit") }}
           </Button>
         </footer>
       </div>

@@ -5,22 +5,22 @@
 // （设置页的 overflow-y-auto、弹窗的 overflow-hidden），absolute 定位会被祖先
 // 裁掉 —— 表现就是列表在容器底部被切断、尾部选项点不到。fixed 相对视口，
 // 不受任何祖先裁剪影响；代价是锚点要自己算，且滚动/缩放时要跟着重算。
-import { ref, onMounted, onUnmounted, nextTick, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from "vue";
 import { ChevronDown } from "@lucide/vue";
 import { cn } from "@/lib/utils";
+import { t } from "@/i18n";
 
-const props = withDefaults(
-  defineProps<{
-    options: { value: string; label: string }[];
-    placeholder?: string;
-    id?: string;
-    /** 触发按钮的无障碍名称：值本身读不出「这是什么参数」时用 */
-    label?: string;
-    class?: string;
-    disabled?: boolean;
-  }>(),
-  { placeholder: "请选择" }
-);
+const props = defineProps<{
+  options: { value: string; label: string }[];
+  placeholder?: string;
+  id?: string;
+  /** 触发按钮的无障碍名称：值本身读不出「这是什么参数」时用 */
+  label?: string;
+  class?: string;
+  disabled?: boolean;
+}>();
+
+const placeholderText = computed(() => props.placeholder ?? t("ui.select.placeholder"));
 
 const model = defineModel<string>({ required: true });
 const open = ref(false);
@@ -109,7 +109,7 @@ const current = () => props.options.find((o) => o.value === model.value);
       type="button"
       :id="props.id"
       :disabled="disabled"
-      :title="current()?.label ?? placeholder"
+      :title="current()?.label ?? placeholderText"
       :aria-label="props.label"
       :class="
         cn(
@@ -123,7 +123,7 @@ const current = () => props.options.find((o) => o.value === model.value);
       @keydown="onKey"
     >
       <span class="truncate" :class="current() ? '' : 'text-muted-foreground'">
-        {{ current()?.label ?? placeholder }}
+        {{ current()?.label ?? placeholderText }}
       </span>
       <ChevronDown class="size-3.5 shrink-0 text-muted-foreground" />
     </button>

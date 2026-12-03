@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { Bot, X } from "@lucide/vue";
 import { Button, Md, Spinner } from "@/components/ui";
+import { t } from "@/i18n";
 
 // open 由 App.vue 的 reviewOpen 传入（overlayLayers.aiReview 指向它）；生成与保存仍在 App
 const open = defineModel<boolean>("open", { required: true });
@@ -20,13 +21,15 @@ const emit = defineEmits<{ save: []; regen: [] }>();
 // 头部只留「这是什么 + 范围 + 生成状态」三层，正文专心读报告。
 // 生成状态与保存结果分开放：前者说「有没有内容」，后者是动作回执，留在按钮旁边
 const rangeLabel = computed(() =>
-  props.ahead === undefined ? "未推送的提交（当前分支无上游）" : `未推送的 ${props.ahead} 个提交`
+  props.ahead === undefined
+    ? t("history.ai.review.rangeNoUpstream")
+    : t("history.ai.review.range", { count: props.ahead })
 );
 const status = computed(() => {
-  if (props.busy) return { text: "正在生成…", tone: "text-primary" };
-  if (props.err) return { text: "生成失败", tone: "text-destructive" };
-  if (props.text) return { text: "已生成", tone: "" };
-  return { text: "待生成", tone: "" };
+  if (props.busy) return { text: t("history.ai.status.generating"), tone: "text-primary" };
+  if (props.err) return { text: t("history.ai.status.failed"), tone: "text-destructive" };
+  if (props.text) return { text: t("history.ai.status.done"), tone: "" };
+  return { text: t("history.ai.status.idle"), tone: "" };
 });
 </script>
 
@@ -48,7 +51,7 @@ const status = computed(() => {
           <Bot class="size-4 shrink-0 text-primary" />
           <span id="dlg-review-title" class="dialog-title">AI Review</span>
           <span class="flex-1" />
-          <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="关闭" @click="open = false">
+          <Button variant="quiet" size="icon" class="h-6 w-6" :aria-label="t('common.close')" @click="open = false">
             <X class="size-4" />
           </Button>
         </div>
@@ -61,19 +64,19 @@ const status = computed(() => {
       </header>
 
       <div class="dialog-body space-y-3 text-base leading-relaxed">
-        <Spinner v-if="busy" label="AI 正在审查未推送的变更…" />
+        <Spinner v-if="busy" :label="t('history.ai.review.spinner')" />
         <div v-else-if="err" class="text-destructive">{{ err }}</div>
         <Md v-else-if="text" :source="text" />
-        <div v-else class="text-muted-foreground">还没有内容：点下方「重新生成」开始审查。</div>
+        <div v-else class="text-muted-foreground">{{ t("history.ai.review.empty") }}</div>
       </div>
 
       <footer class="dialog-footer">
-        <span v-if="saved" class="mr-auto text-xs text-primary">已保存 ✓</span>
-        <Button variant="secondary" size="sm" :disabled="busy || !text" @click="emit('save')">保存到本地</Button>
+        <span v-if="saved" class="mr-auto text-xs text-primary">{{ t("history.ai.saved") }}</span>
+        <Button variant="secondary" size="sm" :disabled="busy || !text" @click="emit('save')">{{ t("history.ai.save") }}</Button>
         <Button variant="secondary" size="sm" :disabled="busy || !ahead" @click="emit('regen')">
-          重新生成
+          {{ t("history.ai.regen") }}
         </Button>
-        <Button variant="secondary" size="sm" @click="open = false">关闭</Button>
+        <Button variant="secondary" size="sm" @click="open = false">{{ t("common.close") }}</Button>
       </footer>
     </div>
   </div>

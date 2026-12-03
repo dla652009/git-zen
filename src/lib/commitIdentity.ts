@@ -4,6 +4,7 @@
 // user.name / user.email（仓库级，不动全局、SSH 与凭据）。
 // active 记录「这个仓库上一次是从哪个预设写入的」，删除预设时只解除关联，
 // 不会反过来改仓库里已经写好的身份。
+import { t } from "../i18n/index.ts";
 
 export interface IdentityValue {
   name: string;
@@ -59,10 +60,10 @@ export interface PresetDraft {
 
 export function validatePresetDraft(d: PresetDraft): IdentityFieldErrors {
   const errors: IdentityFieldErrors = {};
-  if (!d.label.trim()) errors.label = "请填写预设名称";
-  if (!d.name.trim()) errors.name = "请填写名称";
-  if (!d.email.trim()) errors.email = "请填写邮箱";
-  else if (!isValidEmail(d.email)) errors.email = "邮箱需形如 name@example.com（单 @、不含空白）";
+  if (!d.label.trim()) errors.label = t("identity.err.label");
+  if (!d.name.trim()) errors.name = t("identity.err.name");
+  if (!d.email.trim()) errors.email = t("identity.err.email");
+  else if (!isValidEmail(d.email)) errors.email = t("identity.err.emailFormat");
   return errors;
 }
 

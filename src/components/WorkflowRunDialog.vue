@@ -11,6 +11,7 @@ import { Check, Minus, Workflow as WorkflowIcon, X } from "@lucide/vue";
 import { describeStep } from "../workflow";
 import type { Workflow } from "../workflow";
 import { Button, Spinner } from "@/components/ui";
+import { t } from "@/i18n";
 
 interface WfStepState {
   state: "pending" | "running" | "done" | "skip" | "fail";
@@ -61,7 +62,7 @@ const totalCount = computed(() => props.run?.states.length ?? 0);
         </div>
         <!-- 起始分支是「切回起始分支」这类步骤的唯一参照，长名折行也不藏起来 -->
         <p v-if="run.start" class="mt-1 break-all text-xs text-muted-foreground">
-          起始分支 {{ run.start }}
+          {{ t("workflow.run.startBranch", { branch: run.start }) }}
         </p>
       </header>
 
@@ -91,7 +92,7 @@ const totalCount = computed(() => props.run?.states.length ?? 0);
       </div>
 
       <footer class="dialog-footer">
-        <span class="mr-auto text-xs text-muted-foreground">执行期间可以关掉这个窗口，流程会继续跑</span>
+        <span class="mr-auto text-xs text-muted-foreground">{{ t("workflow.run.cancelHint") }}</span>
         <!-- 只在「某一步失败」时给重试：切走仓库导致的中止，重试没有意义 -->
         <Button
           v-if="run.failIndex >= 0 && !run.repoChanged"
@@ -100,9 +101,9 @@ const totalCount = computed(() => props.run?.states.length ?? 0);
           :disabled="busy"
           @click="emit('retry')"
         >
-          从失败处重试
+          {{ t("workflow.run.retry") }}
         </Button>
-        <Button variant="secondary" size="sm" @click="emit('close')">关闭</Button>
+        <Button variant="secondary" size="sm" @click="emit('close')">{{ t("common.close") }}</Button>
       </footer>
     </div>
   </div>

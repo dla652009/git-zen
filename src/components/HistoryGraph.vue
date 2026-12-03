@@ -4,6 +4,7 @@ import { layout, LANE_COLORS } from "../graph";
 import type { LogEntry } from "../gitApi";
 import { Badge, Button, Spinner, Tooltip } from "@/components/ui";
 import { relDateText } from "@/lib/relDate";
+import { t } from "@/i18n";
 
 // 泳道历史图：虚拟滚动——几千提交时只渲染可视区 ± BUFFER 行的内容与连线，
 // 全量高度用空占位撑起（行高固定 26px，窗口换算无需测量）。
@@ -54,7 +55,7 @@ function tip(c: LogEntry): string {
     c.subject,
     `${c.hash.slice(0, 10)} · ${c.author} · ${shortDate(c.date)}`,
     c.refs.length ? c.refs.join(" ") : "",
-    "再次单击查看变更 · 右键更多操作",
+    t("history.graph.tooltipHint"),
   ]
     .filter(Boolean)
     .join("\n");
@@ -175,9 +176,9 @@ const squashInfo = computed(() => {
 });
 const canSquash = computed(() => !!squashInfo.value?.contiguous);
 const squashHint = computed(() => {
-  if (canSquash.value) return "把所选提交压成一条，改动回到暂存区后重新提交";
-  if (!squashInfo.value?.sequential) return "所选提交不连续";
-  return "所选提交包含根提交，没有父提交可回退";
+  if (canSquash.value) return t("history.graph.squashHint.ok");
+  if (!squashInfo.value?.sequential) return t("history.graph.hint.nonSequential");
+  return t("history.graph.squashHint.root");
 });
 
 // 导出 patch：base..head 会包含区间内所有提交，所以和压条同判定——
@@ -200,9 +201,9 @@ const exportInfo = computed(() => {
 });
 const canExport = computed(() => !!exportInfo.value?.contiguous);
 const exportHint = computed(() => {
-  if (canExport.value) return "导出所选区间的 patch（区间内提交需全部选中）";
-  if (!exportInfo.value?.sequential) return "所选提交不连续";
-  return "所选提交包含根提交，没有父提交可作为起点";
+  if (canExport.value) return t("history.graph.exportHint.ok");
+  if (!exportInfo.value?.sequential) return t("history.graph.hint.nonSequential");
+  return t("history.graph.exportHint.root");
 });
 
 // 比较 A..B：恰好两个时出现；props.commits 新→旧，下标大的更早，作为 a
@@ -338,9 +339,11 @@ function refLabel(ref: string): string {
 
 /** tooltip 给全名：短名把 origin/ 去掉后，光看徽标分不出本地还是远程的同名分支 */
 function refTitle(ref: string): string {
-  if (ref === "HEAD") return "HEAD（当前检出）";
-  if (ref.startsWith("tag: ")) return `标签 ${ref.slice(5)}`;
-  return ref.startsWith("origin/") ? `远程分支 ${ref}` : `本地分支 ${ref}`;
+  if (ref === "HEAD") return t("history.graph.headCurrent");
+  if (ref.startsWith("tag: ")) return t("history.graph.tag", { name: ref.slice(5) });
+  return ref.startsWith("origin/")
+    ? t("history.graph.remoteBranch", { ref })
+    : t("history.graph.localBranch", { ref });
 }
 
 /** 折起来的那些 refs，tooltip 里一次列全 */
@@ -388,7 +391,7 @@ const hitSegments = computed(() => {
     @keydown="onKeydown"
   >
     <div v-if="!shown.length" class="grid h-full place-items-center text-sm text-muted-foreground">
-      无匹配提交
+      {{ t("history.graph.empty") }}
     </div>
     <div v-else class="relative" :style="{ height: shown.length * ROW_H + 'px' }">
       <svg
@@ -497,8 +500,8 @@ const hitSegments = computed(() => {
       aria-live="polite"
       class="flex h-6 items-center justify-center text-xs text-muted-foreground"
     >
-      <Spinner v-if="loadingMore" :size="12" label="正在加载更多…" />
-      <span v-else>已到底部</span>
+      <Spinner v-if="loadingMore" :size="12" :label="t('history.graph.loadingMore')" />
+      <span v-else>{{ t("history.graph.end") }}</span>
     </div>
     <!-- 批量操作条：sticky 在列表底部，不随滚动离开视口。
          选中 1 个也显示（导出 patch 对单个提交同样有意义），批量按钮从 2 个起出现 -->
@@ -507,16 +510,16 @@ const hitSegments = computed(() => {
       class="pointer-events-none sticky bottom-0 z-20 flex justify-center px-2 pb-2"
     >
       <div
-        class="pointer-events-auto surface-menu shadow-elev-3 flex items-center gap-1 rounded-md px-2 py-1"
+        class="pointer-events-auto surface-menu shadow-elev-3 flex max-w-full flex-wrap items-center gap-1 rounded-md px-2 py-1"
       >
-        <span class="px-1 text-xs text-muted-foreground">已选 {{ selectionCount }}</span>
+        <span class="px-1 text-xs text-muted-foreground">{{ t("history.graph.selected", { count: selectionCount }) }}</span>
         <template v-if="selectionCount >= 2">
           <Button variant="ghost" size="sm" @click="emitCherryPick">Cherry-pick</Button>
           <Button variant="ghost" size="sm" @click="emitBatchRevert">Revert</Button>
           <Tooltip :text="squashHint">
             <span class="inline-flex">
               <Button variant="ghost" size="sm" :disabled="!canSquash" @click="emitSquash">
-                压成一条
+                {{ t("history.graph.squash") }}
               </Button>
             </span>
           </Tooltip>
@@ -524,12 +527,12 @@ const hitSegments = computed(() => {
         <Tooltip :text="exportHint">
           <span class="inline-flex">
             <Button variant="ghost" size="sm" :disabled="!canExport" @click="emitExportPatch">
-              导出 patch
+              {{ t("history.graph.export") }}
             </Button>
           </span>
         </Tooltip>
-        <Button v-if="comparePair" variant="ghost" size="sm" @click="emitCompare">比较 A..B</Button>
-        <Button variant="ghost" size="sm" @click="clearSelection">清除</Button>
+        <Button v-if="comparePair" variant="ghost" size="sm" @click="emitCompare">{{ t("history.graph.compare") }}</Button>
+        <Button variant="ghost" size="sm" @click="clearSelection">{{ t("history.graph.clear") }}</Button>
       </div>
     </div>
   </div>

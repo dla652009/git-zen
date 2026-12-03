@@ -9,6 +9,7 @@
 // 复制出去的），撞了之后 App 侧按 id 找流程会拿到错的。
 
 import type { BranchRef, Workflow, WorkflowStep } from "../workflow";
+import { t } from "../i18n/index.ts";
 
 /** 导出文件的格式标记：将来要换格式靠它分辨，而不是猜字段 */
 export const EXPORT_KIND = "git-zen/workflows";
@@ -160,7 +161,7 @@ export function parseWorkflowFile(text: string, makeId: () => string): ImportRes
   try {
     data = JSON.parse(text);
   } catch {
-    return { ok: false, error: "文件不是合法的 JSON" };
+    return { ok: false, error: t("workflow.io.invalidJson") };
   }
 
   let list: unknown[];
@@ -168,7 +169,7 @@ export function parseWorkflowFile(text: string, makeId: () => string): ImportRes
     // 带 kind 时校验一下：认得出是别的东西就直说，别硬当工作流导入
     const kind = str(data.kind);
     if (kind && kind !== EXPORT_KIND) {
-      return { ok: false, error: `不是工作流文件（kind：${kind}）` };
+      return { ok: false, error: t("workflow.io.wrongKind", { kind }) };
     }
     list = data.workflows;
   } else if (Array.isArray(data)) {
@@ -176,7 +177,7 @@ export function parseWorkflowFile(text: string, makeId: () => string): ImportRes
   } else if (isRecord(data)) {
     list = [data];
   } else {
-    return { ok: false, error: "文件内容既不是工作流，也不是工作流列表" };
+    return { ok: false, error: t("workflow.io.notWorkflow") };
   }
 
   const out: Workflow[] = [];
@@ -189,7 +190,7 @@ export function parseWorkflowFile(text: string, makeId: () => string): ImportRes
   if (!out.length) {
     return {
       ok: false,
-      error: skipped ? `文件里的 ${skipped} 个工作流都无法识别` : "文件里没有工作流",
+      error: skipped ? t("workflow.io.noneRecognized", { count: skipped }) : t("workflow.io.empty"),
     };
   }
   return { ok: true, workflows: out, skipped };
@@ -197,7 +198,7 @@ export function parseWorkflowFile(text: string, makeId: () => string): ImportRes
 
 /** 名字去重：与已存在的重名时加「(2)」「(3)」…，而不是默默覆盖 */
 export function uniqueName(name: string, taken: string[]): string {
-  const base = name.trim() || "未命名工作流";
+  const base = name.trim() || t("workflow.io.unnamed");
   if (!taken.includes(base)) return base;
   for (let i = 2; i < 1000; i++) {
     const candidate = `${base} (${i})`;

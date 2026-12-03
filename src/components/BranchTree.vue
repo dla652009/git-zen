@@ -3,6 +3,7 @@ import { computed } from "vue";
 import { ChevronDown, FolderGit2 } from "@lucide/vue";
 import { Tooltip } from "@/components/ui";
 import BranchSyncBadge from "./BranchSyncBadge.vue";
+import { t } from "@/i18n";
 import type { Branch } from "../gitApi";
 import type { BNode } from "../branchTree";
 
@@ -84,9 +85,9 @@ const emit = defineEmits<{
 // 本地分支：单击切换（原有手感）。远程分支：单击不动作，双击才 checkout 到本地 ——
 // 远程分支是「别人那边的」参照物，误点一下就切走代价太大；双击是有意的动作。
 function branchTitle(b: Branch): string {
-  if (b.current) return `${b.name}（当前分支）`;
-  if (b.remote) return `${b.name}（双击检出到本地 · 右键更多操作）`;
-  return `${b.name}（单击切换 · 右键更多操作）`;
+  if (b.current) return t("branches.tree.currentTitle", { name: b.name });
+  if (b.remote) return t("branches.tree.remoteTitle", { name: b.name });
+  return t("branches.tree.localTitle", { name: b.name });
 }
 function onBranchClick(b: Branch) {
   if (b.current || b.remote) return;
@@ -133,7 +134,7 @@ function toggle(path: string) {
     >
       <span class="min-w-0 flex-1 truncate">{{ n.branch!.name }}</span>
       <!-- 已在别的目录检出：点一下切不过去，先标出来 -->
-      <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
+      <Tooltip v-if="ownedBy(n.branch!)" :text="t('branches.tree.checkedOutAt', { path: ownedBy(n.branch!) })">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
       <BranchSyncBadge
@@ -152,7 +153,7 @@ function toggle(path: string) {
         @click="toggle(n.path)"
       >
         <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsed.has(n.path) && '-rotate-90'" />
-        <span class="min-w-0 flex-1 truncate" :title="`${n.seg}（含 ${n.count} 个分支）`">{{ n.seg }}</span>
+        <span class="min-w-0 flex-1 truncate" :title="t('branches.tree.folderTitle', { name: n.seg, count: n.count })">{{ n.seg }}</span>
         <!-- 数量只在收起时显示，展开时用 visibility 占着位（见 style.css 的尺寸稳定性约定：
              数字进出不该让名字右边缘跳一格） -->
         <span
@@ -197,7 +198,7 @@ function toggle(path: string) {
       @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
     >
       <span class="min-w-0 flex-1 truncate">{{ n.seg }}</span>
-      <Tooltip v-if="ownedBy(n.branch!)" :text="`已在 ${ownedBy(n.branch!)} 检出`">
+      <Tooltip v-if="ownedBy(n.branch!)" :text="t('branches.tree.checkedOutAt', { path: ownedBy(n.branch!) })">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>
       <BranchSyncBadge

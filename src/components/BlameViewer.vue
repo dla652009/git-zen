@@ -11,6 +11,7 @@ import type { BlameBlock, BlameView } from "../gitApi";
 import { humanizeMsg } from "../lib/errors";
 import { relFrom } from "../lib/relDate";
 import { Button, Spinner, Tooltip } from "@/components/ui";
+import { t } from "@/i18n";
 
 const props = defineProps<{ repo: string; path: string; rev?: string | null }>();
 const emit = defineEmits<{
@@ -46,7 +47,7 @@ onMounted(() => load(false));
 // 切到别的仓库后这份 blame 已不属于当前仓库，直接关闭（与 DiffViewer 一致）
 watch(() => props.repo, () => emit("close"));
 
-const revLabel = computed(() => (props.rev ? props.rev.slice(0, 8) : "工作区"));
+const revLabel = computed(() => (props.rev ? props.rev.slice(0, 8) : t("diff.blame.worktree")));
 const totalLines = computed(() => view.value?.total_lines ?? 0);
 const blockCount = computed(() => view.value?.blocks.length ?? 0);
 
@@ -107,48 +108,48 @@ function openCommit(block: BlameBlock) {
       <header class="flex shrink-0 items-start gap-2 border-b border-border px-3 py-2">
         <div class="min-w-0 flex-1">
           <div id="dlg-blame-title" class="truncate font-medium" :title="path">
-            Blame · {{ path }}
+            {{ t("diff.blame.title", { path }) }}
           </div>
           <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
             <span class="shrink-0">{{ revLabel }}</span>
             <template v-if="view">
               <span aria-hidden="true">·</span>
-              <span class="shrink-0">{{ totalLines }} 行</span>
+              <span class="shrink-0">{{ t("diff.blame.lines", { count: totalLines }) }}</span>
               <span aria-hidden="true">·</span>
-              <span class="shrink-0">{{ blockCount }} 段</span>
+              <span class="shrink-0">{{ t("diff.blame.blocks", { count: blockCount }) }}</span>
             </template>
           </div>
         </div>
-        <Tooltip text="关闭（Esc）">
-          <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="关闭 blame 视图" @click="emit('close')">
+        <Tooltip :text="t('diff.blame.closeTooltip')">
+          <Button variant="quiet" size="icon" class="h-6 w-6" :aria-label="t('diff.blame.closeAria')" @click="emit('close')">
             <X class="size-3.5" />
           </Button>
         </Tooltip>
       </header>
 
       <div ref="scrollEl" class="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-xs">
-        <Spinner v-if="loading" label="读取 blame…" />
+        <Spinner v-if="loading" :label="t('diff.blame.loading')" />
         <div v-else-if="err" class="space-y-2">
           <div class="text-destructive">{{ err }}</div>
-          <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" @click="load(false)">重试</Button>
+          <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" @click="load(false)">{{ t("common.retry") }}</Button>
         </div>
 
         <!-- 大文件先确认：不让一次点击把界面卡住几十秒 -->
         <div v-else-if="view?.too_large" class="max-w-xl space-y-3 py-6">
           <p class="text-foreground">
-            这个文件较大（{{ totalLines }} 行 / {{ fmtBytes(view.bytes) }}），加载 blame 可能需要几秒。
+            {{ t("diff.blame.tooLarge", { lines: totalLines, size: fmtBytes(view.bytes) }) }}
           </p>
           <p class="text-muted-foreground">
-            blame 需要逐行追溯提交，文件越大越慢；加载后也只渲染首屏 {{ PAGE }} 行。
+            {{ t("diff.blame.tooLargeHint", { page: PAGE }) }}
           </p>
           <Button size="sm" :disabled="forceLoading" @click="load(true)">
             <Spinner v-if="forceLoading" :size="12" />
-            仍然加载
+            {{ t("diff.blame.loadAnyway") }}
           </Button>
         </div>
 
         <div v-else-if="!view || !blockCount" class="text-muted-foreground">
-          这个文件没有可显示的 blame 内容。
+          {{ t("diff.blame.empty") }}
         </div>
 
         <template v-else>
@@ -162,18 +163,18 @@ function openCommit(block: BlameBlock) {
               <span class="max-w-[12em] shrink-0 truncate text-foreground" :title="v.block.author">{{ v.block.author }}</span>
               <span class="shrink-0 text-muted-foreground">{{ relFrom(v.block.time) }}</span>
               <span class="shrink-0 text-muted-foreground tabular-nums">
-                {{ v.block.start === v.block.end ? `${v.block.start}` : `${v.block.start}–${v.block.end}` }} 行
+                {{ v.block.start === v.block.end ? t("diff.blame.rangeSingle", { count: v.block.start }) : t("diff.blame.range", { start: v.block.start, end: v.block.end }) }}
               </span>
               <span class="min-w-0 flex-1 truncate text-muted-foreground" :title="v.block.subject">{{ v.block.subject }}</span>
-              <Tooltip text="打开这个提交的 diff">
+              <Tooltip :text="t('diff.blame.openDiff')">
                 <Button
                   variant="ghost"
                   size="sm"
-                  class="h-5 shrink-0 px-1.5 text-xs"
-                  :aria-label="`查看提交 ${v.block.hash.slice(0, 8)} 的变更`"
+                  class="h-5 shrink-0 whitespace-nowrap px-1.5 text-xs"
+                  :aria-label="t('diff.blame.viewCommitAria', { hash: v.block.hash.slice(0, 8) })"
                   @click="openCommit(v.block)"
                 >
-                  查看提交
+                  {{ t("diff.blame.viewCommit") }}
                 </Button>
               </Tooltip>
             </div>
@@ -187,14 +188,14 @@ function openCommit(block: BlameBlock) {
             </div>
             <!-- 当前分组被截断时，把「继续加载」放在这一组末尾，读到这里再决定 -->
             <div v-if="v.cut" class="flex justify-center border-b border-border-soft py-2">
-              <Button variant="ghost" size="sm" class="h-6 gap-1 px-2 text-xs" @click="loadMore">
-                <ChevronDown class="size-3" />继续加载（剩余 {{ remaining }} 行）
+              <Button variant="ghost" size="sm" class="h-6 gap-1 whitespace-nowrap px-2 text-xs" @click="loadMore">
+                <ChevronDown class="size-3" />{{ t("diff.blame.loadMore", { count: remaining }) }}
               </Button>
             </div>
           </section>
           <div v-if="remaining > 0 && !visibleBlocks.some((b) => b.cut)" class="flex justify-center py-2">
-            <Button variant="ghost" size="sm" class="h-6 gap-1 px-2 text-xs" @click="loadMore">
-              <ChevronDown class="size-3" />继续加载（剩余 {{ remaining }} 行）
+            <Button variant="ghost" size="sm" class="h-6 gap-1 whitespace-nowrap px-2 text-xs" @click="loadMore">
+              <ChevronDown class="size-3" />{{ t("diff.blame.loadMore", { count: remaining }) }}
             </Button>
           </div>
         </template>

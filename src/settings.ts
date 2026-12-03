@@ -2,8 +2,11 @@
 import { reactive, watch } from "vue";
 import { readJsonObject } from "./lib/safeJson";
 import { normalizeHex, resolveAccent } from "./lib/accent";
+import { setLocale, t, type Locale } from "./i18n";
 
 export interface Settings {
+  /** 界面语言：中文（默认）/ 英文。切换由 applySettings 同步到 i18n，无需重启。 */
+  language: Locale;
   /**
    * 明暗模式：light / dark / system。
    * 与配色方案分开存，因为「跟随系统」是一个独立于配色的意图 ——
@@ -24,7 +27,8 @@ export interface Settings {
   aiBaseUrl: string; // OpenAI 兼容入口，如 https://api.openai.com/v1 或 http://localhost:11434/v1
   aiApiKey: string;
   aiModel: string;
-  aiCommitLang: string; // AI 生成提交信息的语言：中文 / English
+  /** AI 生成提交信息的语言。存 zh/en；旧版本的「中文 / English」在 load() 里迁移。 */
+  aiCommitLang: "zh" | "en";
   /** AI 生成分支名时的自定义命名规则：全局共用、自动存本机；空 = 默认小写 kebab-case */
   aiBranchRule: string;
   aiEnabled: string; // "on" / "off"，AI 功能总开关
@@ -79,37 +83,49 @@ export interface ThemeScheme {
 export const THEME_SCHEMES: ThemeScheme[] = [
   {
     id: "light",
-    label: "默认浅色",
+    get label() {
+      return t("theme.light");
+    },
     mode: "light",
     swatches: ["#fafafa", "#ffffff", "#6b5cf0", "#1c1c23", "#1a7f37", "#1a6fb5"],
   },
   {
     id: "catppuccin-latte",
-    label: "Catppuccin Latte",
+    get label() {
+      return t("theme.latte");
+    },
     mode: "light",
     swatches: ["#eff1f5", "#e6e9ef", "#5e4eef", "#4c4f69", "#1a7f37", "#1a6fb5"],
   },
   {
     id: "win7",
-    label: "Windows 7",
+    get label() {
+      return t("theme.win7");
+    },
     mode: "light",
     swatches: ["#eef2f6", "#f7f9fb", "#2f6f9f", "#1b1f24", "#1a7f37", "#1668a8"],
   },
   {
     id: "xp",
-    label: "Windows XP",
+    get label() {
+      return t("theme.xp");
+    },
     mode: "light",
     swatches: ["#e3e5e9", "#f1f2f4", "#2a4fbd", "#1a1d21", "#1a7f37", "#1a6fb5"],
   },
   {
     id: "dark",
-    label: "默认深色",
+    get label() {
+      return t("theme.dark");
+    },
     mode: "dark",
     swatches: ["#101014", "#17171d", "#8b7ff5", "#e8e8ee", "#5cb87a", "#5f9fd8"],
   },
   {
     id: "catppuccin-mocha",
-    label: "Catppuccin Mocha",
+    get label() {
+      return t("theme.mocha");
+    },
     mode: "dark",
     swatches: ["#1e1e2e", "#181825", "#8b7ff5", "#cdd6f4", "#5cb87a", "#5f9fd8"],
   },
@@ -117,8 +133,18 @@ export const THEME_SCHEMES: ThemeScheme[] = [
 
 /** 兼容旧代码：只需要 id + label 的地方（如“当前主题”文案）继续用它 */
 export const THEMES = [
-  { id: "system", label: "跟随系统" },
-  ...THEME_SCHEMES.map((s) => ({ id: s.id, label: s.label })),
+  {
+    id: "system",
+    get label() {
+      return t("theme.system");
+    },
+  },
+  ...THEME_SCHEMES.map((s) => ({
+    id: s.id,
+    get label() {
+      return s.label;
+    },
+  })),
 ];
 
 /** 某模式下可选的配色方案 */
@@ -143,6 +169,7 @@ export const FONT_SIZE_MIN = 14;
 export const FONT_SIZE_MAX = 20;
 
 const DEFAULTS: Settings = {
+  language: "zh",
   themeMode: "dark",
   themeScheme: "dark",
   fontFamily:
@@ -153,7 +180,7 @@ const DEFAULTS: Settings = {
   aiBaseUrl: "https://api.openai.com/v1",
   aiApiKey: "",
   aiModel: "gpt-4o-mini",
-  aiCommitLang: "中文",
+  aiCommitLang: "zh",
   aiBranchRule: "",
   aiEnabled: "on",
   mrAiGen: "off",
@@ -202,6 +229,7 @@ function load(): Settings {
         : DEFAULTS.themeScheme;
 
   return {
+    language: saved.language === "en" ? "en" : "zh",
     themeMode,
     themeScheme,
     fontFamily: pickStr(saved.fontFamily, DEFAULTS.fontFamily),
@@ -211,7 +239,9 @@ function load(): Settings {
     aiBaseUrl: pickStr(saved.aiBaseUrl, DEFAULTS.aiBaseUrl),
     aiApiKey: pickStr(saved.aiApiKey, DEFAULTS.aiApiKey),
     aiModel: pickStr(saved.aiModel, DEFAULTS.aiModel),
-    aiCommitLang: pickStr(saved.aiCommitLang, DEFAULTS.aiCommitLang),
+    // 旧版本存的是「中文 / English」，迁移成稳定代码；脏值一律回中文
+    aiCommitLang:
+      saved.aiCommitLang === "en" || saved.aiCommitLang === "English" ? "en" : "zh",
     // 旧存储没有这个键 / 被手改成非字符串时回退空串，保持默认生成规则
     aiBranchRule: pickStr(saved.aiBranchRule, DEFAULTS.aiBranchRule),
     aiEnabled: pickStr(saved.aiEnabled, DEFAULTS.aiEnabled),
@@ -296,6 +326,8 @@ function resolvedTheme(): string {
 }
 
 export function applySettings() {
+  // 先同步语言：模板里的 t() 依赖 locale ref，切换后立即重渲染
+  setLocale(settings.language);
   const root = document.documentElement;
   root.dataset.theme = resolvedTheme();
   root.style.fontFamily = settings.fontFamily;

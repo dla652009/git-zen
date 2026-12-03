@@ -3,6 +3,7 @@
 // 后端只回答「路径 + 当前提交 + 父仓库记录的提交 + 状态 + 层级」，
 // 展示用的中文标签、徽标色、title 文案全部收在这里，保证侧栏与将来的其他入口口径一致。
 import type { SubmoduleEntry } from "../gitApi";
+import { t } from "../i18n/index.ts";
 
 export type SubmoduleState =
   | "uninitialized"
@@ -29,22 +30,48 @@ export function toState(status: string): SubmoduleState {
   }
 }
 
+// 用 getter 而不是预计算字符串：语言切换后再次读取即可拿到新文案，
+// 调用方（模板 / 纯函数）无需改成函数。
 export const SUBMODULE_STATE_LABEL: Record<SubmoduleState, string> = {
-  uninitialized: "未初始化",
-  clean: "已同步",
-  drift: "提交不一致",
-  dirty: "有本地改动",
-  conflict: "冲突",
-  missing: "目录缺失",
+  get uninitialized() {
+    return t("submodule.state.uninitialized");
+  },
+  get clean() {
+    return t("submodule.state.clean");
+  },
+  get drift() {
+    return t("submodule.state.drift");
+  },
+  get dirty() {
+    return t("submodule.state.dirty");
+  },
+  get conflict() {
+    return t("submodule.state.conflict");
+  },
+  get missing() {
+    return t("submodule.state.missing");
+  },
 };
 
 export const SUBMODULE_STATE_DESC: Record<SubmoduleState, string> = {
-  uninitialized: "尚未初始化，目录里没有检出内容",
-  clean: "检出的提交与父仓库记录一致",
-  drift: "检出的提交与父仓库记录不一致",
-  dirty: "子模块目录内有未提交的改动",
-  conflict: "子模块存在合并冲突",
-  missing: "子模块目录不存在（可能被手动删除）",
+  get uninitialized() {
+    return t("submodule.desc.uninitialized");
+  },
+  get clean() {
+    return t("submodule.desc.clean");
+  },
+  get drift() {
+    return t("submodule.desc.drift");
+  },
+  get dirty() {
+    return t("submodule.desc.dirty");
+  },
+  get conflict() {
+    return t("submodule.desc.conflict");
+  },
+  get missing() {
+    return t("submodule.desc.missing");
+  },
 };
 
 export const SUBMODULE_STATE_BADGE: Record<SubmoduleState, SubmoduleBadge> = {
@@ -87,8 +114,8 @@ export function toSubmoduleRows(entries: SubmoduleEntry[]): SubmoduleRow[] {
     const state = toState(e.status);
     const label = SUBMODULE_STATE_LABEL[state];
     const shortHead = shortHash(e.head);
-    const shortRecorded = e.recorded.trim() ? shortHash(e.recorded) : "未记录";
-    const nesting = e.depth > 0 ? `\n嵌套层级 ${e.depth}` : "";
+    const shortRecorded = e.recorded.trim() ? shortHash(e.recorded) : t("submodule.notRecorded");
+    const nesting = e.depth > 0 ? t("submodule.nesting", { depth: e.depth }) : "";
     return {
       ...e,
       state,
@@ -97,7 +124,14 @@ export function toSubmoduleRows(entries: SubmoduleEntry[]): SubmoduleRow[] {
       name: tailName(e.path),
       shortHead,
       shortRecorded,
-      title: `${e.path}\n${label} · ${SUBMODULE_STATE_DESC[state]}\n当前 ${shortHead} · 父仓库记录 ${shortRecorded}${nesting}`,
+      title: t("submodule.title", {
+        path: e.path,
+        label,
+        desc: SUBMODULE_STATE_DESC[state],
+        head: shortHead,
+        recorded: shortRecorded,
+        nesting,
+      }),
     };
   });
 }

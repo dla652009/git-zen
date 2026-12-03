@@ -8,14 +8,18 @@
 // 最大化图标必须靠 onResized 回来同步：双击、Win+↑、拖到屏幕上沿贴边都不经过本组件的点击。
 //
 // z-[90]：弹窗的遮罩在 z-30..80，但真窗口的标题栏永远可拖可关，不能被自己的弹窗盖住。
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, GitBranch, Minus, Square, X } from "@lucide/vue";
+import { t } from "@/i18n";
 
 withDefaults(defineProps<{ title?: string }>(), { title: "Git Zen" });
 
 const appWindow = getCurrentWindow();
 const maximized = ref(false);
+const maxLabel = computed(() =>
+  t(maximized.value ? "shell.titleBar.restore" : "shell.titleBar.maximize"),
+);
 let unlisten: (() => void) | undefined;
 let disposed = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -87,8 +91,8 @@ onUnmounted(() => {
       <button
         type="button"
         data-caption-btn="min"
-        aria-label="最小化"
-        title="最小化"
+        :aria-label="t('shell.titleBar.minimize')"
+        :title="t('shell.titleBar.minimize')"
         class="grid w-11 place-items-center rounded-sm text-muted-foreground transition-colors duration-fast hover:bg-muted hover:text-foreground"
         @click="minimize"
       >
@@ -97,8 +101,8 @@ onUnmounted(() => {
       <button
         type="button"
         data-caption-btn="max"
-        :aria-label="maximized ? '向下还原' : '最大化'"
-        :title="maximized ? '向下还原' : '最大化'"
+        :aria-label="maxLabel"
+        :title="maxLabel"
         class="grid w-11 place-items-center rounded-sm text-muted-foreground transition-colors duration-fast hover:bg-muted hover:text-foreground"
         @click="toggleMaximize"
       >
@@ -108,8 +112,8 @@ onUnmounted(() => {
       <button
         type="button"
         data-caption-btn="close"
-        aria-label="关闭"
-        title="关闭"
+        :aria-label="t('common.close')"
+        :title="t('common.close')"
         class="grid w-11 place-items-center rounded-sm text-muted-foreground transition-colors duration-fast hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
         @click="close"
       >

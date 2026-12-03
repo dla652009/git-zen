@@ -6,6 +6,7 @@ import { AlertTriangle, Boxes, ChevronDown, RefreshCw } from "@lucide/vue";
 import { Badge } from "@/components/ui";
 import type { SubmoduleEntry } from "../gitApi";
 import { toSubmoduleRows } from "../lib/submodules";
+import { locale, t } from "@/i18n";
 
 const props = defineProps<{
   entries: SubmoduleEntry[];
@@ -17,7 +18,11 @@ const props = defineProps<{
 const emit = defineEmits<{ retry: [] }>();
 
 const open = ref(true);
-const rows = computed(() => toSubmoduleRows(props.entries));
+const rows = computed(() => {
+  // 行模型里的 label/title 是 getter 文案，语言切换后需重算
+  void locale.value;
+  return toSubmoduleRows(props.entries);
+});
 </script>
 
 <template>
@@ -35,7 +40,7 @@ const rows = computed(() => toSubmoduleRows(props.entries));
         aria-hidden="true"
       />
       <Boxes class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-      子模块
+      {{ t("branches.submodule.group") }}
       <!-- 与其它组一致：数量只在收起时显示，位子用 visibility 留着，展开不导致右边缘跳动 -->
       <span
         class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
@@ -51,12 +56,12 @@ const rows = computed(() => toSubmoduleRows(props.entries));
             :title="error"
           >
             <AlertTriangle class="size-3.5 shrink-0 text-[var(--c-conf)]" aria-hidden="true" />
-            <span class="min-w-0 flex-1 truncate">子模块状态读取失败</span>
+            <span class="min-w-0 flex-1 truncate">{{ t("branches.submodule.loadFailed") }}</span>
             <button
               type="button"
               class="flex shrink-0 cursor-pointer items-center gap-1 rounded-xs px-1 py-0.5 text-2xs transition-colors duration-fast hover:bg-hover hover:text-foreground disabled:cursor-default disabled:opacity-70"
               :disabled="retrying"
-              :title="retrying ? '正在重新读取子模块状态' : error"
+              :title="retrying ? t('branches.submodule.retryingTitle') : error"
               @click="emit('retry')"
             >
               <RefreshCw
@@ -64,7 +69,7 @@ const rows = computed(() => toSubmoduleRows(props.entries));
                 :class="retrying && 'animate-spin'"
                 aria-hidden="true"
               />
-              {{ retrying ? "重试中…" : "重试" }}
+              {{ retrying ? t("branches.submodule.retrying") : t("common.retry") }}
             </button>
           </li>
           <li
@@ -73,7 +78,7 @@ const rows = computed(() => toSubmoduleRows(props.entries));
             class="flex h-[var(--row-h-branch)] cursor-default items-center gap-1.5 rounded-sm pr-2 text-xs transition-colors duration-fast select-none hover:bg-hover"
             :style="{ paddingLeft: 28 + r.depth * 12 + 'px' }"
             :title="r.title"
-            :aria-label="`${r.path}，${r.label}，当前 ${r.shortHead}，父仓库记录 ${r.shortRecorded}`"
+            :aria-label="t('branches.submodule.rowAria', { path: r.path, label: r.label, head: r.shortHead, recorded: r.shortRecorded })"
             tabindex="0"
           >
             <Boxes class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -84,7 +89,7 @@ const rows = computed(() => toSubmoduleRows(props.entries));
             v-if="!rows.length && !error"
             class="flex h-[var(--row-h-branch)] items-center pr-2 pl-7 text-xs text-muted-foreground"
           >
-            暂无子模块
+            {{ t("branches.submodule.empty") }}
           </li>
         </ul>
       </div>

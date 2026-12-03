@@ -16,6 +16,7 @@ import { composeBranchName } from "../lib/branchName";
 import type { BranchRef, InputSlot, Workflow, WorkflowStep } from "../workflow";
 import { humanize } from "../lib/errors";
 import { toast } from "../components/ui";
+import { t } from "../i18n/index.ts";
 
 /** 单步状态：pending/running/done/skip/fail；失败标红停住保留弹窗，成功自动关 */
 export type WfStepState = { state: "pending" | "running" | "done" | "skip" | "fail"; note: string };
@@ -120,7 +121,9 @@ export function useWorkflowRun(opts: {
   }
   // 新建分支槽的占位符跟着选中的前缀走：选了 feat/ 就该看到「feat/分支名」
   function slotPlaceholder(s: InputSlot): string {
-    return s.branch ? `${wfPrefixes.value[s.index] ?? ""}分支名` : s.placeholder;
+    return s.branch
+      ? t("workflow.slot.branchPlaceholder", { prefix: wfPrefixes.value[s.index] ?? "" })
+      : s.placeholder;
   }
   // 有任一必填槽为空就不放行（按钮同时置灰，这里是回车路径的兜底）
   function flowInputsReady(): boolean {
@@ -284,7 +287,7 @@ export function useWorkflowRun(opts: {
     let ok = true;
     try {
       ok = await runSteps(path, wf, run, inputs, prefixes, startBranch, fromIndex, () =>
-        opts.repo.value !== path ? "执行期间切换了仓库，工作流已中止" : null,
+        opts.repo.value !== path ? t("workflow.err.repoChanged") : null,
       );
       await opts.refresh();
     } finally {
@@ -294,7 +297,7 @@ export function useWorkflowRun(opts: {
     if (ok) {
       wfRun.value = null;
       wfRunOpen.value = false;
-      toast("工作流已完成");
+      toast(t("workflow.toast.done"));
     } else if (!wfRunOpen.value) {
       // 执行期间被关掉了，但失败了得让用户看见。把 run 挂回去：它可能已被置空
       wfRun.value = run;
@@ -333,7 +336,7 @@ export function useWorkflowRun(opts: {
     /** 问用户要一条提交信息；取消则抛错（步骤失败、流程停住，可重试） */
     async function askWhy(reason: string): Promise<string | null> {
       const manual = await askCommitMessage(reason);
-      if (manual === null) throw new Error(`${reason}（已取消手动填写）`);
+      if (manual === null) throw new Error(t("workflow.err.askCancelled", { reason }));
       return manual.trim();
     }
 
@@ -341,9 +344,7 @@ export function useWorkflowRun(opts: {
     // 前端知道空的原因（游离 HEAD），能说清该怎么办
     const usesStart = step.kind === "switchBack" || ("ref" in step && step.ref?.mode === "start");
     if (usesStart && !startBranch) {
-      throw new Error(
-        "仓库处于游离 HEAD（不在任何分支上），取不到「起始分支」：请先切到一个分支，或在流程里把分支写成具体名字",
-      );
+      throw new Error(t("workflow.err.detachedHead"));
     }
     switch (step.kind) {
       case "checkout":
@@ -352,7 +353,7 @@ export function useWorkflowRun(opts: {
         return {};
       case "checkoutRemote": {
         const name = step.name.trim();
-        if (!name) throw new Error("检出远程分支：分支名不能为空");
+        if (!name) throw new Error(t("workflow.err.checkoutRemoteEmpty"));
         // 先 fetch：这个节点的语义是「拿到远程那份」，用旧的 origin/* 引用就失去意义了。
         // fetch 失败 = 网络问题，要单独报出来，别让用户以为分支有问题
         await api.fetchAll(path);
@@ -384,37 +385,35 @@ export function useWorkflowRun(opts: {
         // 写死名字时，步骤里配的 prefix 视为分支名的一部分（describeStep 也这么展示），
         // 所以只在「运行时输入」的分支上补前缀，免得固定名被加两遍前缀
         const name = composeBranchName(fixed ? "" : inputPrefix, fixed || inputBranch);
-        if (!name) throw new Error("新建分支：分支名为空（流程里没写死名字，也没在确认框里填写）");
+        if (!name) throw new Error(t("workflow.err.createBranchEmpty"));
         await api.branchCreate(path, name);
         return {};
       }
       case "createMr": {
-        if (!opts.openMr) throw new Error("未接入 MR 入口，无法打开新建页");
+        if (!opts.openMr) throw new Error(t("workflow.err.mrUnavailable"));
         const dst = step.dst.trim();
-        if (!dst) throw new Error("提 MR：目标分支不能为空");
+        if (!dst) throw new Error(t("workflow.err.mrNoDst"));
         // src 留空 = 当前分支。现读而不是用 status.value：流程里前面的 checkout 已经切走了，
         // 那个 ref 还停在流程开始时的分支上（与 push 步骤同一个坑）
         const src = step.src?.trim() || (await api.status(path)).branch;
-        if (!src) throw new Error("提 MR：取不到当前分支（仓库可能处于游离 HEAD）");
+        if (!src) throw new Error(t("workflow.err.mrNoSrc"));
         // App 侧构造不出 URL 时会抛错，让这一步如实失败，而不是静默开个首页
         await opts.openMr({ repo: path, src, dst, title: step.title?.trim() || undefined });
-        return { note: `已在浏览器打开 MR 页：${src} → ${dst}（需手动点 Create）` };
+        return { note: t("workflow.note.mrOpened", { src, dst }) };
       }
       case "switchBack": {
         // 起始分支可能已经被前面的「删除分支」步骤删掉：那时 checkout 只会甩一句英文
         // pathspec，而且删除已经发生、重试永远停在这一步
         const list = await api.branches(path);
         if (!list.some((b) => !b.remote && b.name === startBranch)) {
-          throw new Error(
-            `起始分支「${startBranch}」已不存在（可能被前面的步骤删掉了），无法切回`,
-          );
+          throw new Error(t("workflow.err.startBranchGone", { branch: startBranch }));
         }
         await api.checkout(path, startBranch);
         return {};
       }
       case "deleteBranch": {
         const name = step.name.trim();
-        if (!name) throw new Error("删除分支：分支名不能为空");
+        if (!name) throw new Error(t("workflow.err.deleteBranchEmpty"));
         // 用分支列表把名字解析成「规范名」再删：git 的 -D 对大小写不敏感（Windows 上
         // feature/x 能删掉 Feature/X 的同一个 ref 文件），而 status.branch 是原始大小写，
         // 直接字符串比较会漏掉这种情况 —— 删掉当前分支后 HEAD 变 unborn，后续提交直接断历史
@@ -424,17 +423,13 @@ export function useWorkflowRun(opts: {
         const ci = local.filter((b) => b.name.toLowerCase() === name.toLowerCase());
         const hit = exact ?? (ci.length === 1 ? ci[0] : undefined);
         // 清理步骤是「有就删」的语义：本来就不在 = 目的已达成，跳过而不是卡住整条流程
-        if (!hit) return { note: `分支「${name}」不存在，跳过`, skipped: true };
+        if (!hit) return { note: t("workflow.note.branchMissing", { name }), skipped: true };
         const st = await api.status(path);
         if (hit.name === st.branch) {
-          throw new Error(
-            `不能删除当前所在的分支「${hit.name}」：请在这之前切到别的分支（或显式加一步「切回起始分支」）`,
-          );
+          throw new Error(t("workflow.err.deleteCurrent", { branch: hit.name }));
         }
         if (hit.name === startBranch && startNeededLater) {
-          throw new Error(
-            `「${hit.name}」是本次流程的起始分支，后面的步骤还要用它（「切回起始分支」或「起始分支」分支来源）：先删掉那些步骤，或把它写成具体名字`,
-          );
+          throw new Error(t("workflow.err.deleteStartNeeded", { branch: hit.name }));
         }
         await api.branchDelete(path, hit.name, true);
         await opts.onBranchDeleted?.(path, hit.name);
@@ -445,13 +440,11 @@ export function useWorkflowRun(opts: {
         // 分支名原样传，不剥 origin/ 前缀 —— 远程上真存在名叫 origin/foo 的分支时，
         // 剥掉会把「另一个同名分支」删掉，而 git 自己完全能精确删 origin/foo。
         const name = step.name.trim();
-        if (!name) throw new Error("删除远程分支：分支名不能为空");
+        if (!name) throw new Error(t("workflow.err.deleteRemoteEmpty"));
         // 只接受分支名本身：refs/tags/v1 这类 refspec 会把远程 tag 删掉，:x / +x / foo:bar
         // git 自己会拒，但错误是英文，这里先统一挡掉
         if (/^refs\//.test(name) || name.includes(":") || name.startsWith("+")) {
-          throw new Error(
-            "删除远程分支：填分支名本身即可（如 feat/x），不要写 refs/…、+…、foo:bar 这类 refspec",
-          );
+          throw new Error(t("workflow.err.deleteRemoteRefspec"));
         }
         try {
           await api.pushDelete(path, "origin", name);
@@ -462,18 +455,18 @@ export function useWorkflowRun(opts: {
           // 这条提示比「跳过」有用得多——名字写错了却静默跳过，用户会以为删成功了
           if (name.startsWith("origin/") && missing) {
             const plain = name.slice("origin/".length);
-            throw new Error(
-              `远程上没有「${name}」：这一步填远程上的分支名，不要带 origin/ 前缀 —— 要删 ${name} 就填 ${plain}`,
-            );
+            throw new Error(t("workflow.err.originPrefix", { name, plain }));
           }
           // 与本地删除同一语义：远程上本来就没有 = 目的已达成
-          if (missing) return { note: `远程分支「${name}」不存在，跳过`, skipped: true };
+          if (missing) return { note: t("workflow.note.remoteMissing", { name }), skipped: true };
           throw e;
         }
         return {};
       }
       case "commitPush": {
-        if (!(await api.status(path)).files.length) return { note: "无改动，跳过", skipped: true };
+        if (!(await api.status(path)).files.length) {
+          return { note: t("workflow.note.noChanges"), skipped: true };
+        }
 
         // 取提交信息的三种来路，优先级：固定信息 → AI → 手填兜底。
         // AI 这条路上任何一环失败都不直接判死整条流程：前面的 checkout/merge 已经生效，
@@ -494,12 +487,15 @@ export function useWorkflowRun(opts: {
               // 统一规范由提示词固定，不再取近期提交推断风格
               msg = await aiComplete(
                 AI_PROMPTS.commitMessage.system(settings.aiCommitLang),
-                `【暂存区 diff】\n${clipForAI(diff)}`,
+                AI_PROMPTS.commitMessage.user(clipForAI(diff)),
               );
             } catch (e) {
               // 前置检查过了但调用仍失败（网络断、配额耗尽、模型下线）：
               // 文件已经暂存好了，这时让用户手填一句比整次执行作废划算
-              msg = (await askWhy(`AI 生成失败：${humanize(String(e)).msg}`)) ?? "";
+              msg =
+                (await askWhy(
+                  t("workflow.err.aiGenerateFailed", { msg: humanize(String(e)).msg }),
+                )) ?? "";
             }
           }
         } else {
@@ -509,15 +505,15 @@ export function useWorkflowRun(opts: {
         // 手填可能等了几分钟，是最容易被切仓库/切分支的窗口：
         // 提交前重新取一次分支，别用工位已经过期的快照往错误的分支上推
         const branchNow = (await api.status(path)).branch;
-        if (!alive()) throw new Error("执行期间切换了仓库，工作流已中止");
-        if (!msg) throw new Error("提交信息为空");
+        if (!alive()) throw new Error(t("workflow.err.repoChanged"));
+        if (!msg) throw new Error(t("workflow.err.emptyMessage"));
         await api.commit(path, msg);
         await pushWithDefaultRemote(path, branchNow); // 无上游时用默认远程建立跟踪
         return {};
       }
       default:
         // 加了新的步骤原语却漏了执行分支：这里报出来，不要静默「什么都没做」
-        throw new Error(`未知的步骤类型：${(step as { kind: string }).kind}`);
+        throw new Error(t("workflow.err.unknownStep", { kind: (step as { kind: string }).kind }));
     }
   }
 
@@ -652,19 +648,28 @@ export function useWorkflowRun(opts: {
       // 重试/继续只动了少部分行，不能说成「整批又跑了一遍」
       toast(
         kind === "run"
-          ? `「${batch.wf.name}」已在 ${done} 个仓库上执行完成`
-          : `「${batch.wf.name}」补跑完成，${done} 个仓库全部通过`,
+          ? t("workflow.toast.batchDone", { name: batch.wf.name, count: done })
+          : t("workflow.toast.batchRerun", { name: batch.wf.name, count: done }),
       );
       return;
     }
     wfBatchOpen.value = true;
     const names = failRows.map((r) => r.name);
-    const bits = [`${done} 个成功`];
+    const bits = [t("workflow.batch.okPart", { count: done })];
     if (failRows.length) {
-      bits.push(`${failRows.length} 个失败（${names.slice(0, 3).join("、")}${names.length > 3 ? " 等" : ""}）`);
+      const shown =
+        names.slice(0, 3).join(t("workflow.sep.list")) +
+        (names.length > 3 ? t("workflow.batch.moreNames") : "");
+      bits.push(t("workflow.batch.failPart", { count: failRows.length, names: shown }));
     }
-    if (skipped) bits.push(`${skipped} 个未执行`);
-    toast(`「${batch.wf.name}」批量执行：${bits.join("，")}`, "warn");
+    if (skipped) bits.push(t("workflow.batch.notRunPart", { count: skipped }));
+    toast(
+      t("workflow.toast.batchSummary", {
+        name: batch.wf.name,
+        summary: bits.join(t("workflow.sep.clause")),
+      }),
+      "warn",
+    );
   }
 
   // 收尾：刷新当前仓库 + 让总览重取行。失败不该盖掉已经跑完的批次结果

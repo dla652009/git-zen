@@ -6,6 +6,7 @@ import type { CommitBrief } from "../gitApi";
 import { patchSections } from "../lib/patch";
 import { humanizeMsg } from "../lib/errors";
 import { Button, Spinner, Tooltip } from "@/components/ui";
+import { t } from "@/i18n";
 
 // 比较 A..B：上段提交清单 + 下段合并 diff 汇总。
 // 刻意不嵌 DiffViewer（双栏 + 搜索 + AI 对「看区间差异」太重），只做简化渲染
@@ -82,19 +83,19 @@ const emptyKind = computed<"none" | "diff-only" | "commits-only" | null>(() => {
             <span class="min-w-0 [overflow-wrap:anywhere]">{{ bSubject }}</span>
           </div>
           <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground tabular-nums">
-            <span v-if="!loading && !err">{{ commits.length }} 个提交 · {{ sections.length }} 个文件</span>
-            <span v-else-if="loading">加载中…</span>
-            <span v-else>区间比较</span>
+            <span v-if="!loading && !err">{{ t("diff.range.commitCount", { count: commits.length }) }} · {{ t("diff.range.fileCount", { count: sections.length }) }}</span>
+            <span v-else-if="loading">{{ t("common.loading") }}</span>
+            <span v-else>{{ t("diff.range.label") }}</span>
             <span class="font-mono">{{ a.slice(0, 8) }}..{{ b.slice(0, 8) }}</span>
           </div>
         </div>
         <span class="flex shrink-0 items-center gap-0.5">
-          <Tooltip :text="fullscreen ? '退出全屏' : '全屏查看'">
+          <Tooltip :text="fullscreen ? t('diff.actions.exitFullscreen') : t('diff.actions.fullscreen')">
             <Button
               variant="quiet"
               size="icon"
               class="h-6 w-6"
-              :aria-label="fullscreen ? '退出全屏' : '全屏查看'"
+              :aria-label="fullscreen ? t('diff.actions.exitFullscreen') : t('diff.actions.fullscreen')"
               :aria-pressed="fullscreen"
               @click="fullscreen = !fullscreen"
             >
@@ -102,14 +103,14 @@ const emptyKind = computed<"none" | "diff-only" | "commits-only" | null>(() => {
               <Maximize2 v-else class="size-3.5" />
             </Button>
           </Tooltip>
-          <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="关闭" @click="emit('close')">
+          <Button variant="quiet" size="icon" class="h-6 w-6" :aria-label="t('common.close')" @click="emit('close')">
             <X class="size-4" />
           </Button>
         </span>
       </header>
 
       <div v-if="loading" class="grid min-h-0 flex-1 place-items-center">
-        <Spinner label="加载中…" />
+        <Spinner :label="t('common.loading')" />
       </div>
       <div v-else-if="err" class="min-h-0 flex-1 overflow-auto p-3 text-sm text-destructive">{{ err }}</div>
       <template v-else>
@@ -128,7 +129,7 @@ const emptyKind = computed<"none" | "diff-only" | "commits-only" | null>(() => {
                   class="size-3 shrink-0 transition-transform duration-fast"
                   :class="!commitsOpen && '-rotate-90'"
                 />
-                <span class="truncate tabular-nums">区间内的 {{ commits.length }} 个提交（新→旧）</span>
+                <span class="truncate tabular-nums">{{ t("diff.range.commitsHeader", { count: commits.length }) }}</span>
               </button>
             </div>
             <div v-if="commitsOpen" class="min-h-0 flex-1 overflow-auto border-t border-border-soft">
@@ -149,16 +150,16 @@ const emptyKind = computed<"none" | "diff-only" | "commits-only" | null>(() => {
           <!-- 下段：合并 diff 按文件汇总；着色复用 lib/patch.ts 的 PatchLine.cls -->
           <div class="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-5 select-text">
             <div v-if="emptyKind === 'none'" class="space-y-1 font-sans text-muted-foreground">
-              <div>这两个提交之间没有提交，也没有文件变更。</div>
+              <div>{{ t("diff.range.emptyNone") }}</div>
               <div class="text-2xs">
-                A..B 只比较「B 有而 A 没有」的提交；如果方向选反了，结果就会是空的。
+                {{ t("diff.range.emptyNoneHint") }}
               </div>
             </div>
             <div v-else-if="emptyKind === 'diff-only'" class="font-sans text-muted-foreground">
-              没有新增提交，但两个快照之间有文件差异。
+              {{ t("diff.range.emptyDiffOnly") }}
             </div>
             <div v-else-if="emptyKind === 'commits-only'" class="font-sans text-muted-foreground">
-              有 {{ commits.length }} 个提交，但两个快照的文件内容相同（改动可能已被后续提交抵消）。
+              {{ t("diff.range.emptyCommitsOnly", { count: commits.length }) }}
             </div>
             <!-- v-for 不能和 v-else 写在同一元素上（Vue 3 里 v-if 优先级更高，会拿不到 s） -->
             <template v-else>

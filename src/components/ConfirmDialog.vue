@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Button, Input } from "@/components/ui";
 import { imeGuard } from "../lib/imeGuard";
+import { t } from "@/i18n";
 
 // open 由 App.vue 的 confirmState 推导（overlayLayers.confirm 指向它）；
 // 确认结果（ok 回调 + run()）留在 App，这里只负责问
@@ -77,8 +78,8 @@ const imeConfirm = imeGuard(() => emit("confirm"));
             </label>
           </div>
           <div class="flex w-full shrink-0 flex-wrap justify-end gap-2">
-            <Button v-focus variant="ghost" size="sm" @click="open = false">取消</Button>
-            <Button :variant="okVariant ?? 'destructive'" size="sm" @click="emit('confirm')">{{ okText ?? '确认执行' }}</Button>
+            <Button v-focus variant="ghost" size="sm" @click="open = false">{{ t('common.cancel') }}</Button>
+            <Button :variant="okVariant ?? 'destructive'" size="sm" @click="emit('confirm')">{{ okText ?? t('common.confirm') }}</Button>
           </div>
         </footer>
       </div>

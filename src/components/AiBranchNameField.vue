@@ -13,6 +13,7 @@ import { AI_PROMPTS, aiComplete, aiUnavailableReason, isAbortError } from "../ai
 import { cleanAiBranchSuffix, composeBranchName } from "../lib/branchName";
 import { settings } from "../settings";
 import { Button, Input, Spinner } from "@/components/ui";
+import { t } from "@/i18n";
 
 const name = defineModel<string>("name", { required: true });
 const requirementId = useId();
@@ -43,7 +44,7 @@ const error = ref("");
 const filledValue = ref<string | null>(null);
 const filled = computed(() => filledValue.value !== null && filledValue.value === name.value);
 const filledText = computed(() =>
-  rule.value.trim() ? "已按命名规则生成，可继续修改" : "已按需求名生成，可继续修改",
+  rule.value.trim() ? t("branches.ai.filledByRule") : t("branches.ai.filledByRequirement"),
 );
 
 // 改动计数：需求名 / 命名规则 / 分支名被改过一次就 +1。在途结果回来时计数变了就丢弃。
@@ -101,8 +102,8 @@ async function generate() {
     if (disposed || at !== editSeq) return;
     // 超时 / 未配置 / 网络 / 格式错误都在行内说清楚，草稿一个都不清（直接能重试）
     error.value = isAbortError(e)
-      ? "生成已取消，可重试"
-      : `生成失败：${e instanceof Error ? e.message : String(e)}`;
+      ? t("branches.ai.cancelled")
+      : t("branches.ai.failed", { message: e instanceof Error ? e.message : String(e) });
   } finally {
     if (!disposed) loading.value = false;
   }
@@ -112,15 +113,15 @@ async function generate() {
 <template>
   <!-- 单根：父层传进来的 class（工作流里用来控制换行与缩进）要能落在一个元素上 -->
   <div class="min-w-0">
-    <label :for="requirementId" class="mb-1 block text-xs text-muted-foreground">需求名（可选）</label>
+    <label :for="requirementId" class="mb-1 block text-xs text-muted-foreground">{{ t("branches.ai.requirementLabel") }}</label>
     <div class="flex flex-wrap items-center gap-2">
       <!-- 回车在这里一律吞掉：填完需求名顺手一回车，不该把「创建分支 / 执行工作流」点了 -->
       <Input
         :id="requirementId"
         v-model="requirement"
         class="h-7 min-w-36 flex-1 text-xs"
-        placeholder="例如：优化订单列表筛选"
-        :aria-label="label ? `${label}：需求名（可选）` : '需求名（可选）'"
+        :placeholder="t('branches.ai.requirementPlaceholder')"
+        :aria-label="label ? t('branches.ai.requirementAria', { label }) : t('branches.ai.requirementLabel')"
         @keydown.enter.prevent
       />
       <!-- 宽度写死：生成中换成 Spinner + 「生成中」时按钮不许变宽变窄 -->
@@ -130,26 +131,26 @@ async function generate() {
         size="sm"
         class="h-7 w-22 shrink-0 px-0 text-xs"
         :disabled="loading || disabled || !requirement.trim()"
-        :aria-label="label ? `${label}：用需求名生成` : '用需求名生成'"
-        title="用需求名调用 AI，只把结果填进这个分支名"
+        :aria-label="label ? t('branches.ai.generateAria', { label }) : t('branches.ai.generateAriaBare')"
+        :title="t('branches.ai.generateTitle')"
         @click="generate"
       >
         <Spinner v-if="loading" :size="12" />
         <Sparkles v-else class="size-3.5" aria-hidden="true" />
-        <span>{{ loading ? "生成中" : "AI 生成" }}</span>
+        <span>{{ loading ? t("branches.ai.generating") : t("branches.ai.generate") }}</span>
       </Button>
       <span v-if="preview" class="flex min-w-0 max-w-full items-center gap-1 text-xs text-muted-foreground">
         <span aria-hidden="true">→</span>
         <span class="truncate font-mono text-foreground" :title="preview">{{ preview }}</span>
       </span>
     </div>
-    <label :for="ruleId" class="mt-2 mb-1 block text-xs text-muted-foreground">命名规则（可选）</label>
+    <label :for="ruleId" class="mt-2 mb-1 block text-xs text-muted-foreground">{{ t("branches.ai.ruleLabel") }}</label>
     <Input
       :id="ruleId"
       v-model="rule"
       class="h-7 w-full text-xs"
-      placeholder="例如：PROJ-123-功能简述，或保留需求单号"
-      :aria-label="label ? `${label}：命名规则（可选）` : '命名规则（可选）'"
+      :placeholder="t('branches.ai.rulePlaceholder')"
+      :aria-label="label ? t('branches.ai.ruleAria', { label }) : t('branches.ai.ruleLabel')"
       @keydown.enter.prevent
     />
     <!-- 状态行固定高度：出现/消失不推挤上下内容；无状态时说明规则的保存范围 -->
@@ -157,7 +158,7 @@ async function generate() {
       <span v-if="error" class="text-destructive">{{ error }}</span>
       <span v-else-if="filled" class="text-primary">{{ filledText }}</span>
       <span v-else class="text-muted-foreground">
-        命名规则自动保存在本机；需求名不会保存。
+        {{ t("branches.ai.storageNote") }}
       </span>
     </p>
   </div>

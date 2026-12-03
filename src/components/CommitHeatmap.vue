@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 提交热力图：GitHub 风格 12 个月每日提交格子（列=周，行=周一..周日）。
 // 只统计 authorEmail（设置页填写的提交邮箱）名下的提交；格子几百个，tooltip 用原生 title
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import * as api from "../gitApi";
 import { Spinner } from "@/components/ui";
+import { t } from "@/i18n";
 
 const props = defineProps<{ repo: string; authorEmail: string }>();
 
@@ -16,15 +17,47 @@ interface Cell {
   future: boolean; // 本周还没到的日子，占位不显示
 }
 const weeks = ref<Cell[][]>([]);
-const monthLabels = ref<{ col: number; label: string }[]>([]);
+const monthLabels = ref<{ col: number; month: number }[]>([]);
 const total = ref(0);
 const loading = ref(true);
 const failed = ref(false);
 
 // 档位配色必须写字面量（Tailwind 扫描源码生成，动态拼接的类名不会出现）
 const LEVEL_CLASS = ["bg-muted", "bg-primary/25", "bg-primary/45", "bg-primary/70", "bg-primary"];
-const LEVEL_DESC = ["无提交", "1-2 次提交", "3-5 次提交", "6-9 次提交", "10 次以上"];
-const WEEKDAY_LABELS = ["一", "", "三", "", "五", "", "日"];
+const LEVEL_KEYS = [
+  "history.heatmap.level.none",
+  "history.heatmap.level.low",
+  "history.heatmap.level.mid",
+  "history.heatmap.level.high",
+  "history.heatmap.level.max",
+] as const;
+const MONTH_KEYS = [
+  "history.heatmap.month.1",
+  "history.heatmap.month.2",
+  "history.heatmap.month.3",
+  "history.heatmap.month.4",
+  "history.heatmap.month.5",
+  "history.heatmap.month.6",
+  "history.heatmap.month.7",
+  "history.heatmap.month.8",
+  "history.heatmap.month.9",
+  "history.heatmap.month.10",
+  "history.heatmap.month.11",
+  "history.heatmap.month.12",
+] as const;
+const levelDesc = computed(() => LEVEL_KEYS.map((k) => t(k)));
+const WEEKDAY_LABELS = computed(() => [
+  t("history.heatmap.weekday.mon"),
+  "",
+  t("history.heatmap.weekday.wed"),
+  "",
+  t("history.heatmap.weekday.fri"),
+  "",
+  t("history.heatmap.weekday.sun"),
+]);
+function monthLabel(m: number): string {
+  return t(MONTH_KEYS[m]!);
+}
 
 function isoDate(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
@@ -58,14 +91,14 @@ async function load() {
     const start = new Date(today.getTime() - 370 * DAY_MS);
     start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
     const ws: Cell[][] = [];
-    const months: { col: number; label: string }[] = [];
+    const months: { col: number; month: number }[] = [];
     let lastMonth = -1;
     let sum = 0;
     for (let col = 0; ; col++) {
       const monday = new Date(start.getTime() + col * 7 * DAY_MS);
       if (monday > today) break;
       if (monday.getMonth() !== lastMonth) {
-        months.push({ col, label: `${monday.getMonth() + 1}月` });
+        months.push({ col, month: monday.getMonth() });
         lastMonth = monday.getMonth();
       }
       const week: Cell[] = [];
@@ -107,17 +140,17 @@ watch(
 <template>
   <!-- 未配置邮箱：没有"当前提交者"可过滤，显示引导而不是误导性的全量数据 -->
   <div v-if="!authorEmail.trim()" class="text-xs text-muted-foreground">
-    先在上方填写提交邮箱，热力图将只统计该邮箱名下的提交。
+    {{ t("history.heatmap.noEmail") }}
   </div>
   <div v-else-if="failed" class="text-xs text-muted-foreground">
-    无法加载提交统计（该仓库可能不是 Git 仓库或没有提交历史）。
+    {{ t("history.heatmap.failed") }}
   </div>
   <template v-else>
     <div class="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
       <span>
-        过去 12 个月
+        {{ t("history.heatmap.prefix") }}
         <span :title="authorEmail" class="font-medium text-foreground">{{ authorEmail }}</span>
-        共 <span class="font-medium text-foreground">{{ total }}</span> 次提交
+        {{ t("history.heatmap.countBefore") }} <span class="font-medium text-foreground">{{ total }}</span>{{ t("history.heatmap.countAfter", { count: total }) }}
       </span>
       <Spinner v-if="loading" :size="12" />
     </div>
@@ -135,7 +168,7 @@ watch(
               v-if="monthLabels.some((m) => m.col === col)"
               class="absolute left-0 whitespace-nowrap text-2xs leading-3 text-muted-foreground"
             >
-              {{ monthLabels.find((m) => m.col === col)!.label }}
+              {{ monthLabel(monthLabels.find((m) => m.col === col)!.month) }}
             </span>
           </div>
         </div>
@@ -155,20 +188,20 @@ watch(
                 v-for="(c, row) in w"
                 :key="row"
                 :class="[c.future ? 'opacity-0' : LEVEL_CLASS[c.level], 'size-[10px] rounded-xs']"
-                :title="c.future ? undefined : `${c.date}：${LEVEL_DESC[c.level]}`"
+                :title="c.future ? undefined : t('history.heatmap.cellTitle', { date: c.date, level: levelDesc[c.level] })"
               />
             </div>
           </div>
         </div>
         <!-- 图例 -->
         <div class="mt-1 flex items-center gap-1 pl-8 text-2xs text-muted-foreground">
-          <span>少</span>
+          <span>{{ t("history.heatmap.less") }}</span>
           <span
             v-for="i in 5"
             :key="i"
             :class="[LEVEL_CLASS[i - 1], 'size-[10px] rounded-xs']"
           />
-          <span>多</span>
+          <span>{{ t("history.heatmap.more") }}</span>
         </div>
       </div>
     </div>

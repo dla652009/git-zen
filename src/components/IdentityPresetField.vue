@@ -7,6 +7,7 @@ import { computed, nextTick, ref } from "vue";
 import { Check, Pencil, Plus, Trash2 } from "@lucide/vue";
 import { Button, Input, Tooltip } from "@/components/ui";
 import { imeGuard } from "../lib/imeGuard";
+import { t } from "@/i18n";
 import {
   addPreset,
   hasErrors,
@@ -114,15 +115,15 @@ function remove(p: IdentityPreset) {
   persist(res.store);
   if (props.activeId === p.id) emit("update:activeId", "");
   notice.value = res.unlinked.length
-    ? `已删除预设「${p.label}」并解除关联；仓库里已写入的提交身份没有被改动，保存后仍保持当前值。`
-    : `已删除预设「${p.label}」。`;
+    ? t("history.identity.removedLinked", { label: p.label })
+    : t("history.identity.removed", { label: p.label });
 }
 </script>
 
 <template>
   <section class="space-y-2">
     <div class="flex items-center gap-2">
-      <h3 class="text-xs tracking-wide text-muted-foreground">身份预设</h3>
+      <h3 class="text-xs tracking-wide text-muted-foreground">{{ t("history.identity.title") }}</h3>
       <span class="flex-1" />
       <Button
         variant="quiet"
@@ -131,17 +132,17 @@ function remove(p: IdentityPreset) {
         @click="startAdd"
       >
         <Plus class="size-3" />
-        新增预设
+        {{ t("history.identity.add") }}
       </Button>
     </div>
     <p class="text-xs text-muted-foreground">
-      预设只保存在本机。选择预设后点「保存」，会把它的名称与邮箱写入当前仓库的 git config。
+      {{ t("history.identity.desc") }}
     </p>
 
-    <p v-if="!props.repo" class="text-xs text-muted-foreground">先在左侧选择一个仓库。</p>
+    <p v-if="!props.repo" class="text-xs text-muted-foreground">{{ t("history.identity.selectRepo") }}</p>
     <template v-else>
       <div v-if="!store.presets.length" class="rounded-md border border-border bg-muted/25 px-3 py-2 text-xs text-muted-foreground">
-        还没有预设，点「新增预设」创建一条。
+        {{ t("history.identity.empty") }}
       </div>
       <div v-else class="space-y-1">
         <div
@@ -165,23 +166,23 @@ function remove(p: IdentityPreset) {
               </span>
             </span>
           </button>
-          <Tooltip :text="`编辑预设「${p.label}」`">
+          <Tooltip :text="t('history.identity.editTip', { label: p.label })">
             <Button
               variant="quiet"
               size="icon"
               class="size-7 shrink-0"
-              :aria-label="`编辑预设 ${p.label}`"
+              :aria-label="t('history.identity.editAria', { label: p.label })"
               @click="startEdit(p)"
             >
               <Pencil class="size-3.5" />
             </Button>
           </Tooltip>
-          <Tooltip :text="`删除预设「${p.label}」`">
+          <Tooltip :text="t('history.identity.deleteTip', { label: p.label })">
             <Button
               variant="quiet"
               size="icon"
               class="size-7 shrink-0"
-              :aria-label="`删除预设 ${p.label}`"
+              :aria-label="t('history.identity.deleteAria', { label: p.label })"
               @click="remove(p)"
             >
               <Trash2 class="size-3.5" />
@@ -198,13 +199,13 @@ function remove(p: IdentityPreset) {
           class="h-6 px-1.5 text-xs text-muted-foreground hover:text-foreground"
           @click="clearActive"
         >
-          不使用预设（保留当前填写值）
+          {{ t("history.identity.clearActive") }}
         </Button>
       </div>
 
       <!-- 选中了预设但手改过值：如实说明保存后的结果 -->
       <p v-if="diverged" class="text-xs text-[var(--c-conf)]">
-        当前填写与预设「{{ activePreset?.label }}」不一致，保存后按当前填写值写入并解除关联。
+        {{ t("history.identity.diverged", { label: activePreset?.label ?? "" }) }}
       </p>
 
       <p v-if="notice" role="status" class="text-xs text-muted-foreground">{{ notice }}</p>
@@ -216,13 +217,13 @@ function remove(p: IdentityPreset) {
         @keydown.esc.stop="editing = null"
       >
         <div class="flex items-start gap-3">
-          <label for="idp-label" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">预设名称</label>
+          <label for="idp-label" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">{{ t("history.identity.nameLabel") }}</label>
           <div class="min-w-0 flex-1">
             <Input
               id="idp-label"
               ref="labelInput"
               v-model="editing.label"
-              placeholder="例如：工作、个人"
+              :placeholder="t('history.identity.namePlaceholder')"
               :aria-invalid="!!editing.errors.label"
               :aria-describedby="editing.errors.label ? 'idp-label-err' : undefined"
               @keydown.enter="saveOnEnter"
@@ -233,12 +234,12 @@ function remove(p: IdentityPreset) {
           </div>
         </div>
         <div class="flex items-start gap-3">
-          <label for="idp-name" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">名字</label>
+          <label for="idp-name" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">{{ t("history.identity.personLabel") }}</label>
           <div class="min-w-0 flex-1">
             <Input
               id="idp-name"
               v-model="editing.name"
-              placeholder="提交历史中显示的名字"
+              :placeholder="t('history.identity.personPlaceholder')"
               :aria-invalid="!!editing.errors.name"
               :aria-describedby="editing.errors.name ? 'idp-name-err' : undefined"
               @keydown.enter="saveOnEnter"
@@ -249,7 +250,7 @@ function remove(p: IdentityPreset) {
           </div>
         </div>
         <div class="flex items-start gap-3">
-          <label for="idp-email" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">邮箱</label>
+          <label for="idp-email" class="w-16 shrink-0 pt-1.5 text-xs text-muted-foreground">{{ t("history.identity.emailLabel") }}</label>
           <div class="min-w-0 flex-1">
             <Input
               id="idp-email"
@@ -265,9 +266,9 @@ function remove(p: IdentityPreset) {
           </div>
         </div>
         <div class="flex justify-end gap-1.5">
-          <Button variant="ghost" size="sm" @click="editing = null">取消</Button>
+          <Button variant="ghost" size="sm" @click="editing = null">{{ t("common.cancel") }}</Button>
           <Button variant="default" size="sm" @click="saveEdit">
-            {{ editing.id ? "保存修改" : "添加预设" }}
+            {{ editing.id ? t("history.identity.saveChanges") : t("history.identity.addSubmit") }}
           </Button>
         </div>
       </div>

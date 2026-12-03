@@ -17,6 +17,7 @@ import {
   isAbortError,
 } from "../ai";
 import { settings } from "../settings";
+import { t } from "@/i18n";
 import { Button, Spinner, Tooltip } from "@/components/ui";
 import DiffSearchBar from "./DiffSearchBar.vue";
 import DiffDialogActions from "./DiffDialogActions.vue";
@@ -87,7 +88,7 @@ onMounted(async () => {
 // 行 hover 提示：选中提交的改动人信息
 const selectedMeta = computed(() => {
   const c = commits.value.find((x) => x.hash === selected.value);
-  return c ? `修改：${c.author} · ${relDateText(c.date)}（${c.hash.slice(0, 8)}）` : "";
+  return c ? t("diff.history.commitMeta", { author: c.author, date: relDateText(c.date), hash: c.hash.slice(0, 8) }) : "";
 });
 
 // 当前是第几个提交 / 一共几个：收起左栏之后，「现在看的是哪一条、还有没有下一条」
@@ -146,7 +147,7 @@ async function aiEvolution() {
   if (evoBusy.value || !commits.value.length) return;
   evoOpen.value = true;
   if (settings.aiEnabled !== "on") {
-    evoErr.value = "AI 功能已关闭：设置 → AI 页可开启";
+    evoErr.value = t("diff.ai.disabled");
     return;
   }
   evoBusy.value = true;
@@ -166,19 +167,25 @@ async function aiEvolution() {
       try {
         const d = await api.showFile(repo, c.hash, path);
         if (d.trim()) {
-          parts.push(`--- ${c.hash.slice(0, 7)}（${c.date} ${c.subject}）---\n${clipForAI(d, 1800)}`);
+          parts.push(
+            AI_PROMPTS.fileEvolution.entry(
+              c.hash.slice(0, 7),
+              c.date,
+              c.subject,
+              clipForAI(d, 1800),
+            ),
+          );
         }
       } catch {
         // 单个提交取不到 diff 不影响整体（例如改名前的路径差异）
       }
     }
-    const user = `【文件】${path}
-
-【提交时间线（新→旧，最多 40 条；该文件共 ${commits.value.length} 个提交）】
-${timeline || "（无提交历史）"}
-
-【若干次关键改动的 diff（旧→新）】
-${parts.join("\n\n") || "（取不到 diff）"}`;
+    const user = AI_PROMPTS.fileEvolution.user(
+      path,
+      commits.value.length,
+      timeline,
+      parts.join("\n\n"),
+    );
     const text = await aiComplete(AI_PROMPTS.fileEvolution.system, clipForAI(user));
     if (props.repo !== repo || props.path !== path) return;
     evoText.value = text;
@@ -219,22 +226,22 @@ function closeEvo() {
         <div class="min-w-0 flex-1">
           <div id="dlg-file-history-title" class="truncate font-medium" :title="path">{{ path }}</div>
           <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground tabular-nums">
-            <span class="shrink-0">文件变更历史</span>
+            <span class="shrink-0">{{ t("diff.history.title") }}</span>
             <span aria-hidden="true">·</span>
-            <span class="shrink-0">共 {{ commits.length }} 个提交</span>
+            <span class="shrink-0">{{ t("diff.history.commitCount", { count: commits.length }) }}</span>
             <template v-if="selected">
               <span aria-hidden="true">·</span>
-              <span class="shrink-0">第 {{ selectedNo }} / {{ commits.length }} 个</span>
+              <span class="shrink-0">{{ t("diff.history.position", { no: selectedNo, total: commits.length }) }}</span>
             </template>
           </div>
         </div>
         <span class="flex shrink-0 items-center gap-0.5">
-          <Tooltip :text="listOpen ? '收起提交列表' : '展开提交列表'">
+          <Tooltip :text="listOpen ? t('diff.history.listCollapse') : t('diff.history.listExpand')">
             <Button
               variant="quiet"
               size="icon"
               class="h-6 w-6"
-              :aria-label="listOpen ? '收起提交列表' : '展开提交列表'"
+              :aria-label="listOpen ? t('diff.history.listCollapse') : t('diff.history.listExpand')"
               :aria-pressed="listOpen"
               :disabled="!commits.length"
               @click="listOpen = !listOpen"
@@ -252,29 +259,29 @@ function closeEvo() {
             @close="emit('close')"
           >
             <template #before-search>
-              <Tooltip text="查看当前所选提交的 blame">
+              <Tooltip :text="t('diff.history.blameTooltip')">
                 <Button
                   variant="quiet"
                   size="icon"
                   class="h-6 w-6"
-                  aria-label="查看文件 blame"
+                  :aria-label="t('diff.history.blameAria')"
                   :disabled="!selected"
                   @click="emit('fileBlame', { path, rev: selected || null })"
                 >
                   <History class="size-3.5" />
                 </Button>
               </Tooltip>
-              <Tooltip text="AI 解读这个文件的演进">
+              <Tooltip :text="t('diff.history.aiTooltip')">
                 <Button
                   variant="quiet"
                   size="icon"
                   class="h-6 w-6"
-                  aria-label="AI 解读演进历史"
+                  :aria-label="t('diff.history.aiAria')"
                   :disabled="!commits.length"
                   @click="aiEvolution"
                 >
                   <Bot v-if="!evoBusy" class="size-3.5" :class="evoText ? 'text-primary' : ''" />
-                  <Spinner v-else :size="14" aria-label="解读中" />
+                  <Spinner v-else :size="14" :aria-label="t('diff.history.aiBusyAria')" />
                 </Button>
               </Tooltip>
             </template>
@@ -299,13 +306,13 @@ function closeEvo() {
       >
         <div class="mb-1 flex items-center gap-2">
           <Bot class="size-3.5 shrink-0 text-primary" />
-          <span class="text-xs font-medium">AI 演进解读</span>
+          <span class="text-xs font-medium">{{ t("diff.history.aiPanel") }}</span>
           <span class="flex-1" />
-          <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="收起解读" @click="closeEvo">
+          <Button variant="quiet" size="icon" class="h-6 w-6" :aria-label="t('diff.history.aiCollapse')" @click="closeEvo">
             <X class="size-3.5" />
           </Button>
         </div>
-        <Spinner v-if="evoBusy" label="解读中…" />
+        <Spinner v-if="evoBusy" :label="t('diff.history.aiLoading')" />
         <div v-else-if="evoErr" class="text-xs text-destructive">{{ evoErr }}</div>
         <div v-else-if="evoText" class="select-text whitespace-pre-wrap text-xs leading-relaxed">{{ evoText }}</div>
       </div>
@@ -313,10 +320,10 @@ function closeEvo() {
       <div class="flex min-h-0 flex-1">
         <!-- 左：提交列表（默认展开，可手动收起；仅影响展示） -->
         <aside v-if="listOpen" class="w-64 shrink-0 overflow-y-auto border-r border-border">
-          <Spinner v-if="loading" class="m-3" label="加载中…" />
+          <Spinner v-if="loading" class="m-3" :label="t('common.loading')" />
           <div v-else-if="err" class="m-3 text-xs text-destructive">{{ err }}</div>
           <div v-else-if="!commits.length" class="m-3 text-xs text-muted-foreground">
-            该文件没有提交历史（可能是新文件）。
+            {{ t("diff.history.empty") }}
           </div>
           <ul v-else>
             <li
@@ -341,7 +348,7 @@ function closeEvo() {
 
         <!-- 右：该提交中此文件的 diff（正文优先，占满剩余空间并自己滚动） -->
         <div class="min-w-0 flex-1 select-text overflow-auto p-3 font-mono text-xs leading-5">
-          <Spinner v-if="loading || diffLoading" label="加载中…" />
+          <Spinner v-if="loading || diffLoading" :label="t('common.loading')" />
           <div v-else-if="err || diffErr" class="font-sans text-destructive">{{ err || diffErr }}</div>
           <pre v-else-if="diffText" class="whitespace-pre-wrap [overflow-wrap:anywhere]"><span
             v-for="(l, li) in lines"
@@ -352,9 +359,9 @@ function closeEvo() {
             :data-hit="hitRow === li ? '1' : undefined"
           ><DiffLineText :segs="segsFor(li)" :current="cur" :text="l.text" /></span></pre>
           <div v-else class="font-sans text-muted-foreground">
-            <template v-if="!commits.length">该文件没有提交历史（可能是新文件）。</template>
-            <template v-else-if="!selected">左侧选择一个提交查看变更。</template>
-            <template v-else>这个提交没有改动该文件的内容。</template>
+            <template v-if="!commits.length">{{ t("diff.history.empty") }}</template>
+            <template v-else-if="!selected">{{ t("diff.history.pickCommit") }}</template>
+            <template v-else>{{ t("diff.history.noChanges") }}</template>
           </div>
         </div>
       </div>

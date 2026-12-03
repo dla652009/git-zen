@@ -2314,3 +2314,52 @@ mouseup 时只有落在**另一个**区才执行 stage / unstage。
 - 渲染选**分段加载**而不是虚拟滚动：分组标题让行高不连续，虚拟滚动要为每组标题单独补偿
   spacer；分段加载只需按行数截断首屏（800 行），实现小、没有行高假设。代价是「继续加载」
   之前读不到后面的行，对只读浏览足够。
+
+### i18n：一个 ref 驱动，字典按命名空间分片
+
+没有引 vue-i18n：需求只有中英两套文案、插值与英文简单复数。`locale` 是 `ref`，`t()` 每次读取它，
+模板和 computed 自然把它记为依赖，切换语言即重算；`settings.language` 只负责持久化，
+`applySettings()` 开头同步到 `locale`，所以设置页改完立刻生效。
+
+字典拆在 `src/i18n/messages/*.ts`，每个命名空间一个 `*Zh` / `*En` 对，`zh.ts` 汇总并导出
+`MessageKey`，`en.ts` 用 `Record<MessageKey, Message>` 汇总。这样少一个键、拼错一个键都是类型错误，
+不必等运行时报；单文件也不会长到无法 review。`Message` 为 `string | { one, other }`，
+`count === 1` 取 `one`，其余取 `other`，只覆盖英文需要的简单复数。
+
+回退规则：当前语言缺键或值为空串 → 中文；两边都没有 → 返回键名。空串也算缺失，
+否则英文漏填时会出现「有键但空白」的界面，比显示中文更难发现。
+
+### 模块级常量标签用 getter，不要改成函数或 Proxy
+
+主题、强调色、子模块状态、工作树标识这类标签原先在模块加载时求值一次，`t()` 引入后会永久定格在
+启动语言。改成对象 getter（`get label() { return t("theme.light"); }`）后，访问时才求值，
+既保留组件原有的 `item.label` 写法，也让 `t()` 的 `locale` 依赖进入调用方的 computed / 渲染。
+不要为此把常量改成 `label()` 函数——调用点散落且容易漏改。
+
+### Node 自检脚本不解析目录与别名
+
+`node --experimental-strip-types` 直接跑 `.ts` 时不会做目录导入（`../i18n` → `index.ts`）也不会认
+`@/` 别名。因此 `lib/`、`composables/`、`workflow.ts` 里引用 `i18n` 必须写显式 `../i18n/index.ts`；
+Vue 组件走 Vite，仍可用 `@/i18n`。i18n 内部的运行时导入同样补 `.ts` 扩展名，否则
+`i18n.test.ts` 一跑就报 `ERR_UNSUPPORTED_DIR_IMPORT`。
+
+### AI 提示词不是界面文案
+
+提示词里的中文脚手架（`【暂存区 diff】`、`【仓库贡献规范】` 等）和「输出中文/英文」是给模型看的，
+不属于界面语言，也不应随界面切换。它们集中到 `src/ai.ts` 的 `AI_PROMPTS`，调用点改用
+`AI_PROMPTS.commitMessage.user(...)` 这类构造器；`check-i18n.mjs` 整块豁免 `AI_PROMPTS`。
+界面语言与 AI 输出语言解耦：英文界面仍可让 AI 生成中文提交信息（由 `aiCommitLang` 决定）。
+
+### 中文残留扫描是行级的
+
+`check-i18n.mjs` 先抹掉 HTML 注释，再按行剥离块注释与行尾注释（避开 `https://`），跳过
+`console.*` 行、`*.test.ts`、`src/i18n/**` 与 `AI_PROMPTS` 块。按行而不是完整 tokenizer，
+是因为早先的 tokenizer 会被正则字面量里的引号带进字符串状态，把后续注释误判成代码；
+行级方案对现有代码足够，误报的处置是改写文案或补白名单，不扩大豁免。
+
+### 「预览已过期」是协议标记，不是界面文案
+
+逐行/逐块暂存需要判断后端是否返回了「预览已过期」错误，这个字符串只用于 `includes` 匹配、
+不直接展示。它放在 `src/i18n/messages/diff.ts` 并导出为 `STALE_PREVIEW_MARKER`：
+参数文案本身由 `diff.lines.stale` 提供，匹配标记留在字典文件里可以避免扫描器误报，
+也提醒后来者不要把它当 UI 文案改语言。

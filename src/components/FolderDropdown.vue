@@ -4,6 +4,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { X } from "@lucide/vue";
 import { Tooltip } from "@/components/ui";
+import { t } from "@/i18n";
 
 // 自己声明结构类型：字段与 App.vue 的 RepoTab 保持一致，不为它反向依赖 App
 interface GroupRepo {
@@ -79,7 +80,7 @@ onUnmounted(() => window.removeEventListener("resize", place));
     >
       <div class="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2.5 text-xs">
         <span class="min-w-0 flex-1 truncate font-semibold" :title="dd.group">{{ dd.group }}</span>
-        <span class="shrink-0 text-muted-foreground tabular-nums">{{ members.length }} 个仓库</span>
+        <span class="shrink-0 text-muted-foreground tabular-nums">{{ t('shell.folderDropdown.count', { count: members.length }) }}</span>
       </div>
       <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain py-1">
       <div
@@ -91,7 +92,7 @@ onUnmounted(() => window.removeEventListener("resize", place));
       >
         <button
           class="flex min-w-0 flex-1 cursor-grab items-center gap-2 px-3 py-1.5 text-left text-xs select-none"
-          :title="`${r.path} · 按住可拖到标签栏移出分组，或拖到别的文件夹换组`"
+          :title="t('shell.folderDropdown.dragHint', { path: r.path })"
           @mousedown="emit('drag-member', $event, r.path, r.name)"
           @click.stop="emit('member-activate', r.path)"
         >
@@ -101,10 +102,10 @@ onUnmounted(() => window.removeEventListener("resize", place));
           />
           <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ r.name }}</span>
         </button>
-        <Tooltip text="移出分组">
+        <Tooltip :text="t('shell.folderDropdown.remove')">
           <button
             class="mr-2 shrink-0 cursor-pointer rounded-xs p-1 text-muted-foreground transition-colors duration-fast hover:text-destructive"
-            aria-label="移出分组"
+            :aria-label="t('shell.folderDropdown.remove')"
             @mousedown.stop
             @click.stop="emit('remove-member', r.path)"
           >
@@ -113,7 +114,7 @@ onUnmounted(() => window.removeEventListener("resize", place));
         </Tooltip>
       </div>
       <div v-if="!members.length" class="px-3 py-2 text-xs text-muted-foreground">
-        空分组 · 用标签栏右侧的「管理分组」添加仓库
+        {{ t('shell.folderDropdown.empty') }}
       </div>
       </div>
       <div class="shrink-0 border-t border-border/60 py-1">
@@ -121,7 +122,7 @@ onUnmounted(() => window.removeEventListener("resize", place));
           class="block w-full cursor-pointer px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors duration-fast hover:bg-hover"
           @click.stop="emit('open-mgr', dd!.group)"
         >
-          管理分组…
+          {{ t('shell.folderDropdown.manage') }}
         </button>
       </div>
     </div>

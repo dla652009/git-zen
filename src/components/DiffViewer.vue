@@ -24,6 +24,8 @@ import { buildFileRows, type FileRow } from "../lib/fileTree";
 import { humanizeMsg } from "../lib/errors";
 import { relDateText, relFrom } from "../lib/relDate";
 import { FileDown } from "@lucide/vue";
+import { t } from "@/i18n";
+import { STALE_PREVIEW_MARKER } from "@/i18n/messages/diff";
 
 const savedTip = ref(false);
 async function saveExplainToFile() {
@@ -32,7 +34,7 @@ async function saveExplainToFile() {
   // saveDialog 放进 try：插件调用失败会 reject，放外面就是一次静默的未处理 rejection
   try {
     const target = await saveDialog({
-      title: "保存 AI 解释",
+      title: t("diff.ai.saveTitle"),
       defaultPath: `${base}.md`,
       filters: [{ name: "Markdown", extensions: ["md"] }],
     });
@@ -145,7 +147,7 @@ const explainErr = ref("");
 const explainText = ref("");
 async function loadExplain() {
   if (settings.aiEnabled !== "on") {
-    explainErr.value = "AI 功能已关闭：设置 → AI 页可开启";
+    explainErr.value = t("diff.ai.disabled");
     return;
   }
   explainBusy.value = true;
@@ -188,7 +190,7 @@ async function exportPatch() {
   // 同上
   try {
     const target = await saveDialog({
-      title: "导出 patch",
+      title: t("diff.export.dialogTitle"),
       defaultPath: `${base}.patch`,
       filters: [{ name: "Patch", extensions: ["patch", "diff"] }],
     });
@@ -260,7 +262,7 @@ function hunkOrdinal(li: number): number | undefined {
 }
 function hunkLabel(li: number): string {
   const n = hunkOrdinal(li);
-  return n === undefined ? "" : `暂存第 ${n + 1} 个块`;
+  return n === undefined ? "" : t("diff.hunk.stageLabel", { n: n + 1 });
 }
 
 /** 只暂存某一块。成功后重取预览（该块会从工作区 diff 消失），并让 App 走统一刷新。 */
@@ -276,20 +278,20 @@ async function stageHunkAt(li: number) {
     await api.stageHunks(props.repo, props.file!.path, [ordinal], p.token);
     staged = true;
     emit("refresh");
-    toast("已暂存所选块");
+    toast(t("diff.stage.done"));
     await reloadWorktreeDiff(true);
   } catch (e) {
     const msg = humanizeMsg(e);
     if (staged) {
       // 暂存已经成功，只是重新取预览失败：别让错误文案听起来像没暂存上
-      stageNote.value = { kind: "err", text: `已暂存所选块，但刷新预览失败：${msg}` };
-    } else if (msg.includes("预览已过期")) {
+      stageNote.value = { kind: "err", text: t("diff.stage.refreshFailed", { msg }) };
+    } else if (msg.includes(STALE_PREVIEW_MARKER)) {
       // 过期说明工作区/索引已变，直接载入最新预览；让用户看清后重新选择
       try {
         await reloadWorktreeDiff(true);
         stageNote.value = {
           kind: "err",
-          text: "预览已过期，已载入最新内容；请确认后重新选择要暂存的块。",
+          text: t("diff.stage.stale"),
         };
       } catch (e2) {
         stageNote.value = { kind: "err", text: `${msg} ${humanizeMsg(e2)}` };
@@ -380,18 +382,18 @@ async function stageSelectedLines() {
     await api.stageLines(props.repo, props.file!.path, req, p.token);
     staged = true;
     emit("refresh");
-    toast(`已暂存所选 ${n} 行`);
+    toast(t("diff.lines.staged", { count: n }));
     await reloadWorktreeDiff(true);
   } catch (e) {
     const msg = humanizeMsg(e);
     if (staged) {
-      stageNote.value = { kind: "err", text: `已暂存所选行，但刷新预览失败：${msg}` };
-    } else if (msg.includes("预览已过期")) {
+      stageNote.value = { kind: "err", text: t("diff.lines.refreshFailed", { msg }) };
+    } else if (msg.includes(STALE_PREVIEW_MARKER)) {
       try {
         await reloadWorktreeDiff(true);
         stageNote.value = {
           kind: "err",
-          text: "预览已过期，已载入最新内容；请确认后重新选择要暂存的行。",
+          text: t("diff.lines.stale"),
         };
       } catch (e2) {
         stageNote.value = { kind: "err", text: `${msg} ${humanizeMsg(e2)}` };
@@ -488,20 +490,23 @@ watch(
 
 function tipFor(l: PatchLine): string {
   const generic = props.commit
-    ? `修改：${props.commit.author} · ${relDateText(props.commit.date)}`
+    ? t("diff.tip.commit", { author: props.commit.author, date: relDateText(props.commit.date) })
     : props.file
-      ? `文件：${props.file.path}${props.file.cached ? "（已暂存）" : "（工作区）"}`
+      ? t("diff.tip.file", {
+          path: props.file.path,
+          state: props.file.cached ? t("diff.tip.stagedState") : t("diff.tip.worktreeState"),
+        })
       : "";
   const blameOf = (line?: number) =>
     line !== undefined ? blameStore.value.get(selectedFile.value)?.get(line) : undefined;
   const attribution = (b: BlameEntry) =>
-    `最后修改：${b.author} · ${relFrom(b.time)}（${b.hash.slice(0, 8)}）`;
+    t("diff.tip.blame", { author: b.author, time: relFrom(b.time), hash: b.hash.slice(0, 8) });
   if (props.commit) {
     if (l.text.startsWith("+")) return generic; // 本次提交新增 → 归属当前提交作者
     const b = blameOf(l.oldLine);
     return b ? attribution(b) : generic;
   }
-  if (l.text.startsWith("+")) return "工作区修改（未提交）";
+  if (l.text.startsWith("+")) return t("diff.tip.worktreeDirty");
   const b = blameOf(l.newLine);
   return b ? attribution(b) : generic;
 }
@@ -587,23 +592,23 @@ onUnmounted(() => {
           </div>
           <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
             <span class="shrink-0">
-              {{ commit ? `${commit.author} · ${relDateText(commit.date)}` : file?.cached ? "已暂存的变更" : "工作区变更" }}
+              {{ commit ? `${commit.author} · ${relDateText(commit.date)}` : file?.cached ? t("diff.title.cached") : t("diff.title.worktree") }}
             </span>
             <template v-if="sections.length">
               <span aria-hidden="true">·</span>
-              <span class="shrink-0">文件 {{ selectedNo }} / {{ sections.length }}</span>
+              <span class="shrink-0">{{ t("diff.filePosition", { no: selectedNo, total: sections.length }) }}</span>
             </template>
-            <Badge v-if="file?.conflict" variant="warning">合并冲突</Badge>
+            <Badge v-if="file?.conflict" variant="warning">{{ t("diff.badge.conflict") }}</Badge>
           </div>
         </div>
         <span class="flex shrink-0 items-center gap-0.5">
           <!-- 收起左列表：栏宽上限仍会吃掉近半数窗口宽，折行后的 diff 很难读 -->
-          <Tooltip v-if="sections.length > 1" :text="listOpen ? '收起文件列表' : '展开文件列表'">
+          <Tooltip v-if="sections.length > 1" :text="listOpen ? t('diff.list.collapse') : t('diff.list.expand')">
             <Button
               variant="quiet"
               size="icon"
               class="h-6 w-6"
-              :aria-label="listOpen ? '收起文件列表' : '展开文件列表'"
+              :aria-label="listOpen ? t('diff.list.collapse') : t('diff.list.expand')"
               :aria-pressed="listOpen"
               @click="listOpen = !listOpen"
             >
@@ -622,13 +627,13 @@ onUnmounted(() => {
             <!-- 逐行暂存：点行选中，Shift 连选；只在可暂存的工作区 diff 上出现 -->
             <Tooltip
               v-if="isWorktreeDiff && hunkPreview?.stageable && !loading && !err"
-              :text="lineMode ? '退出逐行暂存' : '逐行暂存（点行选择）'"
+              :text="lineMode ? t('diff.lineMode.exit') : t('diff.lineMode.enterTooltip')"
             >
               <Button
                 variant="quiet"
                 size="icon"
                 class="h-6 w-6"
-                :aria-label="lineMode ? '退出逐行暂存' : '逐行暂存'"
+                :aria-label="lineMode ? t('diff.lineMode.exit') : t('diff.lineMode.enterAria')"
                 :aria-pressed="lineMode"
                 @click="toggleLineMode"
               >
@@ -637,12 +642,12 @@ onUnmounted(() => {
             </Tooltip>
             <!-- 视图切换：只有一个文件时没有层级可省，按钮就不出现。
                  图标画的是「切过去会变成什么」，不是当前是什么 -->
-            <Tooltip v-if="sections.length > 1" :text="flatView ? '切换到目录树' : '切换到平铺列表'">
+            <Tooltip v-if="sections.length > 1" :text="flatView ? t('diff.view.tree') : t('diff.view.flat')">
               <Button
                 variant="quiet"
                 size="icon"
                 class="h-6 w-6"
-                :aria-label="flatView ? '切换到目录树' : '切换到平铺列表'"
+                :aria-label="flatView ? t('diff.view.tree') : t('diff.view.flat')"
                 @click="toggleChangeView"
               >
                 <ListTree v-if="flatView" class="size-3.5" />
@@ -650,23 +655,23 @@ onUnmounted(() => {
               </Button>
             </Tooltip>
             <template #before-close>
-              <Tooltip :text="savedPatchTip ? '已导出 ✓' : '导出 .patch'">
-                <Button variant="quiet" size="icon" class="h-6 w-6" aria-label="导出 patch" @click="exportPatch">
+              <Tooltip :text="savedPatchTip ? t('diff.export.done') : t('diff.export.tooltip')">
+                <Button variant="quiet" size="icon" class="h-6 w-6" :aria-label="t('diff.export.aria')" @click="exportPatch">
                   <FileDown class="size-3.5" />
                 </Button>
               </Tooltip>
-              <Tooltip v-if="settings.aiEnabled === 'on'" text="AI 解释这段变更">
+              <Tooltip v-if="settings.aiEnabled === 'on'" :text="t('diff.ai.explainTooltip')">
                 <Button
                   variant="quiet"
                   size="sm"
-                  class="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-                  aria-label="AI 解释变更"
+                  class="h-6 gap-1 px-2 text-xs whitespace-nowrap text-muted-foreground hover:text-foreground"
+                  :aria-label="t('diff.ai.explainAria')"
                   :disabled="explainBusy"
                   @click="explain"
                 >
                   <Spinner v-if="explainBusy" :size="12" />
                   <Bot v-else class="size-3.5 text-primary" />
-                AI 解释
+                {{ t("diff.ai.explain") }}
                 </Button>
               </Tooltip>
               <span class="mx-0.5 h-4 w-px shrink-0 bg-border" />
@@ -701,7 +706,7 @@ onUnmounted(() => {
           class="h-5 shrink-0 px-1.5 text-xs"
           @click="refreshPreview"
         >
-          刷新预览
+          {{ t("diff.preview.refresh") }}
         </Button>
       </div>
 
@@ -752,11 +757,11 @@ onUnmounted(() => {
                   class="mt-0.5 flex items-center gap-2 text-xs"
                   :class="selectedFile === row.item.file ? 'text-foreground' : 'text-muted-foreground'"
                 >
-                  <span class="tabular-nums">{{ row.item.lines.length }} 行</span>
+                  <span class="tabular-nums">{{ t("diff.lines", { count: row.item.lines.length }) }}</span>
                   <span
                     v-if="q.trim() && hitsOfFile(row.item.file)"
                     class="shrink-0 rounded-xs bg-primary-soft px-1 text-2xs text-foreground tabular-nums"
-                    >{{ hitsOfFile(row.item.file) }} 处</span
+                    >{{ t("diff.hits", { count: hitsOfFile(row.item.file) }) }}</span
                   >
                 </div>
               </li>
@@ -766,10 +771,10 @@ onUnmounted(() => {
         <!-- 文件列表拖宽把手 -->
         <div v-if="listOpen && sections.length > 1" class="w-1 shrink-0 cursor-col-resize transition-colors duration-fast hover:bg-primary/40" @mousedown="startListResize" />
         <div ref="diffScroll" tabindex="-1" class="min-w-0 flex-1 select-text overflow-auto p-3 font-mono text-xs leading-5 focus:outline-none">
-          <Spinner v-if="loading" label="加载中…" />
+          <Spinner v-if="loading" :label="t('common.loading')" />
           <div v-else-if="err" class="text-destructive">{{ err }}</div>
           <div v-else-if="!sections.length" class="text-muted-foreground">
-            {{ isWorktreeDiff ? "这个文件没有未暂存的改动。" : "没有文件变更。" }}
+            {{ isWorktreeDiff ? t("diff.empty.worktree") : t("diff.empty.none") }}
           </div>
           <template v-else>
             <div
@@ -796,7 +801,7 @@ onUnmounted(() => {
               type="button"
               role="checkbox"
               :aria-checked="lineChecked(li)"
-              :aria-label="(l.text.startsWith('+') ? '选择新增行 ' : '选择删除行 ') + (l.newLine ?? l.oldLine ?? '')"
+              :aria-label="(l.text.startsWith('+') ? t('diff.line.selectAdd') : t('diff.line.selectDelete')) + ' ' + (l.newLine ?? l.oldLine ?? '')"
               class="flex size-4 items-center justify-center rounded-xs border text-[10px] leading-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:outline-offset-1"
               :class="lineChecked(li) ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-transparent hover:border-primary/60'"
               @click.stop="toggleStageRow(li, $event.shiftKey)"
@@ -808,18 +813,18 @@ onUnmounted(() => {
               type="button"
               class="ml-2 shrink-0 rounded-xs border border-border px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary/60"
               @click.stop="hunkSelectAll(li, true)"
-            >全选本块</button><button
+            >{{ t("diff.hunk.selectAll") }}</button><button
               type="button"
               class="shrink-0 rounded-xs border border-border px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary/60"
               @click.stop="hunkSelectAll(li, false)"
-            >清空</button></template><Button
+            >{{ t("diff.hunk.clear") }}</button></template><Button
               v-if="hunkOrdinal(li) !== undefined"
               variant="ghost"
               size="icon"
               class="ml-2 size-5 shrink-0 text-foreground"
               :disabled="stageBusy !== null"
               :aria-label="hunkLabel(li)"
-              title="只暂存这一块改动"
+              :title="t('diff.hunk.stageOnly')"
               @click.stop="stageHunkAt(li)"
             ><Spinner v-if="stageBusy === hunkOrdinal(li)" :size="12" /><Plus v-else class="size-3.5" /></Button></span></pre>
           </template>
@@ -832,7 +837,7 @@ onUnmounted(() => {
         class="flex h-9 shrink-0 items-center gap-2 border-t border-border px-3 text-xs"
       >
         <span class="text-muted-foreground">
-          已选 <span class="text-foreground tabular-nums">{{ lineSummary.total }}</span> 行
+          {{ t("diff.line.selectedPrefix") }} <span class="text-foreground tabular-nums">{{ lineSummary.total }}</span> {{ t("diff.line.selectedSuffix", { count: lineSummary.total }) }}
         </span>
         <span class="text-muted-foreground tabular-nums" aria-hidden="true">
           +{{ lineSummary.adds }} / −{{ lineSummary.dels }}
@@ -841,24 +846,24 @@ onUnmounted(() => {
         <Button
           variant="ghost"
           size="sm"
-          class="h-6 px-2 text-xs"
+          class="h-6 whitespace-nowrap px-2 text-xs"
           :disabled="lineBusy || !lineSummary.total"
           @click="lineSel = emptyState()"
         >
-          清空选择
+          {{ t("diff.line.clearSelection") }}
         </Button>
-        <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" :disabled="lineBusy" @click="toggleLineMode">
-          退出逐行
+        <Button variant="ghost" size="sm" class="h-6 whitespace-nowrap px-2 text-xs" :disabled="lineBusy" @click="toggleLineMode">
+          {{ t("diff.line.exit") }}
         </Button>
         <Button
           size="sm"
-          class="h-6 gap-1 px-2 text-xs"
+          class="h-6 gap-1 whitespace-nowrap px-2 text-xs"
           :disabled="lineBusy || stageBusy !== null || !lineSummary.total"
           @click="stageSelectedLines"
         >
           <Spinner v-if="lineBusy" :size="12" />
           <Plus v-else class="size-3" />
-          暂存所选行
+          {{ t("diff.line.stageSelected") }}
         </Button>
       </div>
 
@@ -868,13 +873,13 @@ onUnmounted(() => {
         class="max-h-[35%] shrink-0 overflow-y-auto border-t border-border px-3 py-2"
       >
         <div class="mb-1 flex items-center gap-2">
-          <span class="text-xs tracking-wide text-muted-foreground">AI 解释</span>
-          <Button variant="ghost" size="sm" class="h-5 px-1.5 text-xs" :disabled="!explainText" @click="saveExplainToFile">
-            <FileDown class="size-3" />{{ savedTip ? "已保存 ✓" : "保存到本地" }}
+          <span class="text-xs tracking-wide text-muted-foreground">{{ t("diff.ai.panelTitle") }}</span>
+          <Button variant="ghost" size="sm" class="h-5 whitespace-nowrap px-1.5 text-xs" :disabled="!explainText" @click="saveExplainToFile">
+            <FileDown class="size-3" />{{ savedTip ? t("diff.ai.saved") : t("diff.ai.saveToFile") }}
           </Button>
           <span class="flex-1" />
         </div>
-        <Spinner v-if="explainBusy" label="AI 分析中…" />
+        <Spinner v-if="explainBusy" :label="t('diff.ai.analyzing')" />
         <div v-else-if="explainErr" class="text-xs text-destructive">{{ explainErr }}</div>
         <Md v-else :source="explainText" class="text-xs" />
       </div>
