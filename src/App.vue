@@ -1643,9 +1643,10 @@ function confirmCreateBranch() {
 // 兼容时 git 会把改动带到目标分支，用户常意识不到自己带着脏改动在写代码
 /**
  * @param pointer 这一下是鼠标点出来的（分支列表的行）
- *   只有鼠标点出来的切换、且 checkout 真的成功了，才允许高亮层滑过去：
- *   键盘（命令面板 / Ctrl+B）与程序状态（工作流步骤、打开仓库）走直接落位 ——
- *   屏幕上没有「手」，滑动只会让人以为是自己刚才那一下生效了。
+ *   只有鼠标点出来的切换才滑，而且从「切换被接受」的那一刻就滑 ——
+ *   和乐观加粗同一轮 DOM 起步，不等 checkout / refresh。键盘（命令面板 / Ctrl+B）
+ *   与程序状态（工作流步骤、打开仓库）走直接落位 —— 屏幕上没有「手」，
+ *   滑动只会让人以为是自己刚才那一下生效了。
  */
 async function switchBranch(b: Branch, pointer = false) {
   if (b.current || busy.value) return;
@@ -1672,25 +1673,27 @@ async function switchBranch(b: Branch, pointer = false) {
     // run() 只弹错误框，用户却以为自己已经在目标分支了。
     const prevBranch = status.value?.branch ?? "";
     const prevCurrent = branchList.value.map((x) => x.current);
+    // 高亮层从「接受切换」这一刻就起步：beginSlide 发许可，下面的乐观更新把当前行标到新行，
+    // 紧接着的 nextTick 在同一轮 DOM 落地后量位置 —— 滑动与加粗同时发生，不等 checkout。
+    if (pointer) beginBranchSlide();
     if (status.value && !b.remote) status.value.branch = b.name;
     branchList.value.forEach((x) => (x.current = x.name === b.name));
-    // 乐观更新已经把「当前行」标到新行了，但 checkout 还没回来：这期间按住高亮层，
-    // 否则一次刷新（尤其窗口重新获得焦点的静默刷新）就会把它落到一个可能被回滚的位置上。
-    if (pointer) holdBranchSlide();
+    // 乐观更新只改了 branch.current，不会触发下面那个 watch（它盯的是数组/过滤结果）；
+    // 显式排一次落位，才能保证许可在同一轮 DOM 更新里被消费。
+    if (pointer) void nextTick(placeBranchHighlight);
     historyLoading.value = true;
     try {
       // 远程叶子 name 已是剥掉远程前缀的 DWIM 名（release/dev），checkout 自动建同名本地跟踪分支；
       // 本地叶子 name 即分支名。不能用完整引用名（origin/xxx）checkout，那会进 detached HEAD
       await api.checkout(repo.value, b.name);
-      // 真的切过去了才发滑动许可：紧接着 run() 的 refresh 落地时消费它。
-      // 点下去就发的话，成功之前任何一次刷新都会先把许可用掉 —— 那一次滑的还不是结果。
-      if (pointer) armBranchSlide();
     } catch (e) {
       if (status.value) status.value.branch = prevBranch;
-      if (pointer) releaseBranchSlide(); // 失败：解除按住，也不留许可
       branchList.value.forEach((x, i) => (x.current = prevCurrent[i] ?? false));
       throw e; // 交给 run() 弹错误框
     } finally {
+      // 成功与否都在这里结算：解除落位锁定，并且不留许可。
+      // 成功后的 refresh 落回同一位置（空操作）；失败回滚后位置变回旧行，直接落回、不播第二次滑动。
+      if (pointer) endBranchSlide();
       historyLoading.value = false;
     }
   };
@@ -1699,16 +1702,15 @@ async function switchBranch(b: Branch, pointer = false) {
     openConfirm({
       title: "切换分支",
       body: `工作区有 ${dirty} 个未提交的文件改动，切换到 ${b.name} 会尝试把它们带过去（与目标分支冲突时 checkout 会被 git 拒绝）。继续切换？`,
-      // 动效许可不在这里发（见 doSwitch）：取消不留标记，失败也不会误滑。
-      // 失败不会误滑 —— checkout 抛错后 run() 会回滚当前分支，行位没变，落位时直接返回。
+      // 动效在 doSwitch 里、用户确认之后才起步：点「取消」什么都不发生。
+      // 失败回滚后 run() 会重拉状态，高亮直接落回旧行（不播第二次滑动，见 useBranchHighlight）。
       ok: () => {
-        // 许可在 checkout 成功之后才发（见 doSwitch）：取消与失败都不留标记
         return doSwitch();
       },
     });
     return;
   }
-  // 许可在 checkout 成功之后才发（见 doSwitch），不抢在操作之前
+  // 动效由 doSwitch 在鼠标路径里起步，这里不再另发许可
   await run(doSwitch);
 }
 
@@ -2654,9 +2656,8 @@ const {
   shown: branchHighlightShown,
   sliding: branchHighlightSliding,
   placeAfterChange: placeBranchHighlight,
-  armSlide: armBranchSlide,
-  holdSlide: holdBranchSlide,
-  releaseSlide: releaseBranchSlide,
+  beginSlide: beginBranchSlide,
+  endSlide: endBranchSlide,
   track: trackBranchHighlight,
   forget: forgetBranchHighlight,
 } = useBranchHighlight();

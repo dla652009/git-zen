@@ -4,9 +4,10 @@
 // 位置只用到 getBoundingClientRect / getClientRects / closest 三样，所以拿桩元素顶就行 ——
 // 不需要浏览器，也不需要 jsdom。
 //
-// 钉的是独立验收抓出来的两条：
-//   · checkout 还没成功时，一次刷新（窗口重新获得焦点的静默刷新）不能把高亮层提前落过去；
-//   · 失败 / 换仓库之后不许留下一次「等着下次落位就滑」的许可。
+// 钉的是三条：
+//   · 鼠标切换被接受的那一刻就滑（和乐观加粗同一轮 DOM），不用等 checkout / refresh；
+//   · checkout 还在飞时，陈旧刷新（窗口重新获得焦点的静默刷新）不能把高亮拉回旧行；
+//   · 失败 / 换仓库 / 行不渲染之后，不许留下一次「等着下次落位就滑」的许可。
 import assert from "node:assert";
 import { useBranchHighlight } from "./useBranchHighlight.ts";
 
@@ -38,34 +39,51 @@ assert.equal(hl.y.value, 100, "首帧落到当前分支行");
 assert.equal(hl.shown.value, true);
 assert.equal(hl.sliding.value, false, "首帧不该滑");
 
-// 2. 没有许可的落位（键盘 / 工作流 / 打开仓库）：跟量但不滑
+// 2. 没有 beginSlide 的落位（键盘 / 工作流 / 打开仓库 / 取消确认）：跟量但不滑
 row = rowOf(200);
 hl.placeAfterChange();
 assert.equal(hl.y.value, 200);
 assert.equal(hl.sliding.value, false, "程序改状态要直接落位");
 
-// 3. 成功路径：先按住 → 乐观更新把行挪到 300 → 一次刷新 → checkout 成功 → 落位滑过去
-hl.holdSlide();
-row = rowOf(300);
-hl.placeAfterChange(); // 期间的静默刷新（窗口重新获得焦点）
-assert.equal(hl.y.value, 200, "checkout 没回来之前不许落到新行");
-assert.equal(hl.sliding.value, false, "那一次既不该滑");
-hl.armSlide(); // await api.checkout 成功之后
-hl.placeAfterChange(); // run() 的最终 refresh
-assert.equal(hl.y.value, 300, "成功后才落到新行");
-assert.equal(hl.sliding.value, true, "并且是滑过去的");
+// 3. 指针切换：确认被接受后立刻滑 —— 这里没有解析任何 checkout promise
+hl.beginSlide(); // 用户点了分支（脏改动确认框已通过），checkout 仍在 pending
+row = rowOf(300); // 乐观更新把当前行标到新行
+hl.placeAfterChange(); // 同一轮 DOM 更新后量位置
+assert.equal(hl.y.value, 300, "接受的那一刻就落到新行，不等 checkout");
+assert.equal(hl.sliding.value, true, "无需解析 checkout promise 就开始动效");
 
-// 4. 失败：解除按住、不留许可 —— 位置没变就不动，之后无关的落位也不许滑
-hl.holdSlide();
-hl.releaseSlide(); // checkout 抛错，已回滚
+// 4. pending 期间的陈旧刷新（git 里还是旧分支）：不能把高亮拉回去
+row = rowOf(200);
+hl.placeAfterChange(); // 窗口重新获得焦点的静默刷新
+assert.equal(hl.y.value, 300, "checkout 没回来之前，刷新不许提前改位置");
+assert.equal(hl.sliding.value, true, "也不许中途取消这一次滑动");
+
+// 5. 成功结算：最终刷新落在同一位置，不产生第二次滑动
+hl.endSlide(); // await api.checkout 成功之后的 finally
+row = rowOf(300);
+hl.placeAfterChange(); // run() 的最终 refresh
+assert.equal(hl.y.value, 300, "成功后仍是新行");
+assert.equal(hl.sliding.value, true, "滑动状态没有被额外改写（同位置是空操作）");
+row = rowOf(350);
+hl.placeAfterChange(); // 之后一次无关的程序落位
+assert.equal(hl.sliding.value, false, "结算后没有留下滑动许可");
+
+// 6. 失败回滚：直接落回旧行，不二次滑动，也不留许可
+hl.beginSlide();
+row = rowOf(450);
 hl.placeAfterChange();
-assert.equal(hl.y.value, 300, "回滚后位置没变，高亮原地");
-row = rowOf(400);
+assert.equal(hl.y.value, 450);
+hl.endSlide(); // checkout 抛错，catch 已回滚当前分支
+row = rowOf(350);
+hl.placeAfterChange(); // run() 的失败后刷新
+assert.equal(hl.y.value, 350, "失败后回滚到旧行");
+assert.equal(hl.sliding.value, false, "回滚是瞬时的，不播第二次滑动");
+row = rowOf(360);
 hl.placeAfterChange();
 assert.equal(hl.sliding.value, false, "失败的切换不能在后面某次落位里偷偷滑一下");
 
-// 5. 换仓库：许可跟着旧坐标一起作废（新的第一次落位是跳，不是滑）
-hl.armSlide();
+// 7. 换仓库：许可跟着旧坐标一起作废（新的第一次落位是跳，不是滑）
+hl.beginSlide();
 hl.forget();
 row = rowOf(500);
 hl.placeAfterChange();
@@ -73,11 +91,11 @@ assert.equal(hl.shown.value, true);
 assert.equal(hl.y.value, 500);
 assert.equal(hl.sliding.value, false, "换仓库后第一次落位不滑");
 
-// 6. 行不渲染（搜索滤掉 / 组收起 / 被折叠容器裁住）：藏起来 + 忘坐标 + 不留许可
-hl.armSlide();
+// 8. pending 中行被搜索 / 折叠滤掉：仍然要藏，不能留一块幽灵底色
+hl.beginSlide();
 row = rowOf(500, 0);
 hl.placeAfterChange();
-assert.equal(hl.shown.value, false, "没有行就藏起来");
+assert.equal(hl.shown.value, false, "行不在了就藏起来（pending 也不例外）");
 row = rowOf(600);
 hl.placeAfterChange();
 assert.equal(hl.y.value, 600);

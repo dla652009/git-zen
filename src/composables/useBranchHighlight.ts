@@ -4,7 +4,9 @@
 // 只有这一层移动，文字与徽章原地不动。行一旦自己也画底色，滑动就会变成「两团色块交叉淡入」。
 //
 // 四条落地规则（对应 v4 视觉稿的动效要求）：
-// 1. 鼠标点出来、且 checkout 真的成功：从旧位置滑到新位置（时长与曲线见 style.css 的 `.branch-indicator`）。
+// 1. 鼠标点出来、切换被接受（脏改动确认已通过）的那一刻就滑：和乐观加粗同一轮 DOM 起步，
+//    不等 checkout / refresh。结算前（beginSlide → endSlide）的刷新一律不落位，
+//    否则陈旧的仓库状态会把高亮拉回旧行；失败回滚时直接落回，不播第二次滑动。
 // 2. 键盘 / 程序改状态（命令面板、工作流步骤、打开仓库）：直接落位 —— 屏幕上没有「手」，
 //    滑动只是延迟，还会让读者以为是自己点的那一下生效了。
 // 3. 折叠 / 展开：行位在 170ms 里一直动，跟着量但不滑；被折叠容器裁住的行（还在 overflow:hidden 里）
@@ -30,10 +32,10 @@ export function useBranchHighlight() {
   const sliding = ref(false);
 
   let lastY: number | undefined;
-  /** 鼠标点出来的那次切换，等数据到齐后允许滑一次 */
+  /** 下一次落位允许滑动：beginSlide 发出，place 消费一次 */
   let motion = false;
-  /** 指针点出来的切换还在飞：这期间落位一律跳过（见 holdSlide） */
-  let held = false;
+  /** 指针切换从「乐观落位」到「结算」之间：这期间的刷新不许改位置（见 place） */
+  let pending = false;
   let raf = 0;
   let until = 0;
 
@@ -42,8 +44,9 @@ export function useBranchHighlight() {
     shown.value = false;
     sliding.value = false;
     lastY = undefined;
-    // 许可跟着坐标一起作废：换仓库 / 行不渲染之后不该留下一次「等着滑」的许可
+    // 许可与在飞状态跟着坐标一起作废：换仓库 / 行不渲染之后不该留下一次「等着滑」的许可
     motion = false;
+    pending = false;
   }
 
   /**
@@ -51,16 +54,19 @@ export function useBranchHighlight() {
    * @param withMotion 允许这一帧滑动（无起点时自动降级为直接落位）
    */
   function place(withMotion = false) {
-    // 指针切换还在飞：乐观更新已经把「当前行」标到新行上了，但 checkout 还没成功。
-    // 这时候落位等于先替一个可能被回滚的结果落位 —— 而且坐标一旦对上，
-    // 成功后的那一次落位就没得滑了（症状：切成功却没有滑动）。
-    if (held) return;
     const box = root.value;
     const row = box?.querySelector<HTMLElement>(CURRENT_ROW);
-    if (!box || !row || !row.getClientRects().length || row.closest(COLLAPSING)) {
+    const visible =
+      !!box && !!row && row.getClientRects().length > 0 && !row.closest(COLLAPSING);
+    // 行不渲染（搜索滤掉 / 组收起 / 被折叠容器裁住）：任何情况下都先藏 ——
+    // 包括 pending。一块停在空处的底色比「稍后再落位」更显眼。
+    if (!box || !row || !visible) {
       hide();
       return;
     }
+    // 乐观落位之后、checkout 结算之前：陈旧刷新（git 里还是旧分支）会把这层拉回旧行。
+    // 那一下既不该落地，也会让已经开始的滑动抖一下。只剩「行消失时藏」走上面那条。
+    if (pending && !withMotion) return;
     const top = Math.round(row.getBoundingClientRect().top - box.getBoundingClientRect().top);
     // 位置没变就别动：否则每次刷新都会白改一次 transform，滑动中途还会被重置。
     // 但「许可」要在这里清掉 —— 失败的那次切换走到这里就是「位置没变」，
@@ -83,18 +89,19 @@ export function useBranchHighlight() {
   }
 
   /**
-   * 指针点出来的切换：先按住，等 checkout 的结论。
-   * 不按住的话，期间的任何一次刷新（窗口重新获得焦点的静默刷新、别的操作的 refresh）
-   * 都会把高亮层落到乐观更新标出来的新行上 —— 那一次既不该落地，也让成功后没得滑。
+   * 指针点出来的切换被接受（脏改动确认已通过）：从这一轮 DOM 更新开始滑。
+   * 不等 checkout —— 乐观更新已经让「当前行」落到新行，高亮必须和加粗同一帧起步；
+   * 切换期间锁住落位，陈旧的静默刷新才不会把它拉回去。
    */
-  function holdSlide() {
-    held = true;
+  function beginSlide() {
+    pending = true;
+    motion = true;
   }
 
-  /** 鼠标点出来的切换：确认 checkout 成功后的那一次落位允许滑动 */
-  function armSlide() {
-    held = false;
-    motion = true;
+  /** checkout 结算（成功或失败）：解除锁定，并且不留许可 —— 后续刷新只做落位，不再滑 */
+  function endSlide() {
+    pending = false;
+    motion = false;
   }
 
   /** 折叠 / 展开期间持续跟量（不滑）—— 行位在过渡里一直在动 */
@@ -118,12 +125,6 @@ export function useBranchHighlight() {
     raf = 0;
   });
 
-  /** checkout 失败（已回滚）：解除按住，并且不留许可 —— 不能留给后面某次无关的落位 */
-  function releaseSlide() {
-    held = false;
-    motion = false;
-  }
-
   return {
     root,
     y,
@@ -131,9 +132,8 @@ export function useBranchHighlight() {
     sliding,
     place,
     placeAfterChange,
-    armSlide,
-    holdSlide,
-    releaseSlide,
+    beginSlide,
+    endSlide,
     track,
     forget,
   };
