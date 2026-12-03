@@ -59,7 +59,7 @@ assert.equal(hl.y.value, 300, "checkout 没回来之前，刷新不许提前改�
 assert.equal(hl.sliding.value, true, "也不许中途取消这一次滑动");
 
 // 5. 成功结算：最终刷新落在同一位置，不产生第二次滑动
-hl.endSlide(); // await api.checkout 成功之后的 finally
+hl.endSlide(true); // await api.checkout 成功之后的 finally
 row = rowOf(300);
 hl.placeAfterChange(); // run() 的最终 refresh
 assert.equal(hl.y.value, 300, "成功后仍是新行");
@@ -100,5 +100,32 @@ row = rowOf(600);
 hl.placeAfterChange();
 assert.equal(hl.y.value, 600);
 assert.equal(hl.sliding.value, false, "重新出现时没有起点可滑");
+
+// 9. 远程独有分支（目标本地行要等 checkout 后才出现）：切换期间原地保留，成功后补一次滑动
+hl.beginSlide(true); // deferred：此刻 DOM 里没有当前行
+row = rowOf(700, 0);
+hl.placeAfterChange();
+assert.equal(hl.shown.value, true, "目标行还不存在时不要把高亮藏掉");
+assert.equal(hl.y.value, 600, "先停在原处，别凭空消失");
+row = rowOf(600);
+hl.placeAfterChange(); // pending 期间的陈旧刷新（旧行还在）
+assert.equal(hl.y.value, 600, "延迟滑动期间同样不许落位");
+hl.endSlide(true); // checkout 成功，新建的本地行出现
+row = rowOf(700);
+hl.placeAfterChange(); // run() 的最终刷新
+assert.equal(hl.y.value, 700, "成功后落到新的本地行");
+assert.equal(hl.sliding.value, true, "并且补上这一次滑动");
+
+// 10. 延迟滑动失败：原地不动，也不留许可
+hl.beginSlide(true);
+row = rowOf(700, 0);
+hl.placeAfterChange();
+hl.endSlide(false);
+row = rowOf(700);
+hl.placeAfterChange();
+assert.equal(hl.y.value, 700, "失败后高亮留在原处");
+row = rowOf(710);
+hl.placeAfterChange();
+assert.equal(hl.sliding.value, false, "延迟滑动的失败不留许可");
 
 console.log("useBranchHighlight: 全部断言通过");

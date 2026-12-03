@@ -36,6 +36,8 @@ export function useBranchHighlight() {
   let motion = false;
   /** 指针切换从「乐观落位」到「结算」之间：这期间的刷新不许改位置（见 place） */
   let pending = false;
+  /** 延迟滑动：目标行在切换期间根本不渲染（远程独有分支），成功后由最终刷新再滑 */
+  let deferred = false;
   let raf = 0;
   let until = 0;
 
@@ -47,6 +49,7 @@ export function useBranchHighlight() {
     // 许可与在飞状态跟着坐标一起作废：换仓库 / 行不渲染之后不该留下一次「等着滑」的许可
     motion = false;
     pending = false;
+    deferred = false;
   }
 
   /**
@@ -60,7 +63,10 @@ export function useBranchHighlight() {
       !!box && !!row && row.getClientRects().length > 0 && !row.closest(COLLAPSING);
     // 行不渲染（搜索滤掉 / 组收起 / 被折叠容器裁住）：任何情况下都先藏 ——
     // 包括 pending。一块停在空处的底色比「稍后再落位」更显眼。
+    // 例外是延迟滑动：远程独有分支要等 checkout 后在本地组里出现，这期间藏掉会先闪一下、
+    // 成功后也没有起点可滑，所以原地保留旧位置，等结算后的刷新再滑过去。
     if (!box || !row || !visible) {
+      if (pending && deferred) return;
       hide();
       return;
     }
@@ -92,16 +98,24 @@ export function useBranchHighlight() {
    * 指针点出来的切换被接受（脏改动确认已通过）：从这一轮 DOM 更新开始滑。
    * 不等 checkout —— 乐观更新已经让「当前行」落到新行，高亮必须和加粗同一帧起步；
    * 切换期间锁住落位，陈旧的静默刷新才不会把它拉回去。
+   * @param defer 目标行此刻不渲染（远程独有分支要等 checkout 后才在本地组出现）：
+   *   先停在原处，成功后由最终刷新落位并滑一次。
    */
-  function beginSlide() {
+  function beginSlide(defer = false) {
     pending = true;
-    motion = true;
+    deferred = defer;
+    motion = !defer;
   }
 
-  /** checkout 结算（成功或失败）：解除锁定，并且不留许可 —— 后续刷新只做落位，不再滑 */
-  function endSlide() {
+  /**
+   * checkout 结算：解除锁定。
+   * @param succeeded 成功且是延迟滑动时才补一次许可（让最终 refresh 从旧位置滑到新行）；
+   *   立即滑动在乐观落位时已经把许可用掉，失败则直接落回旧行，都不再滑。
+   */
+  function endSlide(succeeded = false) {
     pending = false;
-    motion = false;
+    motion = succeeded && deferred;
+    deferred = false;
   }
 
   /** 折叠 / 展开期间持续跟量（不滑）—— 行位在过渡里一直在动 */

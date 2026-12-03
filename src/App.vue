@@ -1673,27 +1673,37 @@ async function switchBranch(b: Branch, pointer = false) {
     // run() 只弹错误框，用户却以为自己已经在目标分支了。
     const prevBranch = status.value?.branch ?? "";
     const prevCurrent = branchList.value.map((x) => x.current);
+    // 远程叶子是剥前缀的浅拷贝：只有本地已有同名分支时，乐观更新才能标出一行真正渲染的当前行。
+    // 远程独有分支（checkout 会 DWIM 新建本地跟踪分支）此刻没有当前行可落位，
+    // 硬滑会先藏掉高亮、成功后凭空出现在本地组 —— 改为延迟到成功后的刷新再滑。
+    const canSlideNow = !b.remote || branchList.value.some((x) => !x.remote && x.name === b.name);
     // 高亮层从「接受切换」这一刻就起步：beginSlide 发许可，下面的乐观更新把当前行标到新行，
     // 紧接着的 nextTick 在同一轮 DOM 落地后量位置 —— 滑动与加粗同时发生，不等 checkout。
-    if (pointer) beginBranchSlide();
+    if (pointer) beginBranchSlide(!canSlideNow);
     if (status.value && !b.remote) status.value.branch = b.name;
     branchList.value.forEach((x) => (x.current = x.name === b.name));
     // 乐观更新只改了 branch.current，不会触发下面那个 watch（它盯的是数组/过滤结果）；
     // 显式排一次落位，才能保证许可在同一轮 DOM 更新里被消费。
-    if (pointer) void nextTick(placeBranchHighlight);
+    if (pointer && canSlideNow) void nextTick(placeBranchHighlight);
     historyLoading.value = true;
+    let switched = false;
     try {
       // 远程叶子 name 已是剥掉远程前缀的 DWIM 名（release/dev），checkout 自动建同名本地跟踪分支；
       // 本地叶子 name 即分支名。不能用完整引用名（origin/xxx）checkout，那会进 detached HEAD
       await api.checkout(repo.value, b.name);
+      switched = true;
     } catch (e) {
       if (status.value) status.value.branch = prevBranch;
       branchList.value.forEach((x, i) => (x.current = prevCurrent[i] ?? false));
+      // 回滚后立刻落回旧行，不等 run() 的善后 refresh —— 那次 refresh 若自身失败，
+      // 高亮会独自停在失败的目标行上。finally 的 endBranchSlide(false) 先于这次 nextTick 执行。
+      if (pointer) void nextTick(placeBranchHighlight);
       throw e; // 交给 run() 弹错误框
     } finally {
-      // 成功与否都在这里结算：解除落位锁定，并且不留许可。
+      // 成功与否都在这里结算：解除落位锁定。
       // 成功后的 refresh 落回同一位置（空操作）；失败回滚后位置变回旧行，直接落回、不播第二次滑动。
-      if (pointer) endBranchSlide();
+      // 只有延迟滑动（远程独有分支）在成功时才补一次许可，让最终刷新从旧行滑到新建的本地行。
+      if (pointer) endBranchSlide(switched);
       historyLoading.value = false;
     }
   };

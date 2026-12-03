@@ -8,6 +8,7 @@
 - [x] **根因**：`useBranchHighlight` 的滑动许可只在 `await api.checkout` 成功后发，切换期间 `holdSlide()` 按住所有落位。这段设计原本是为了挡住 checkout 期间静默刷新把高亮落到「可能被回滚的新行」，代价就是动效必须等结论。
 - [x] **修复**：改成「接受即滑」——`beginSlide()` 在乐观更新前发许可，显式 `nextTick` 在同一轮 DOM 落地后量位置（乐观更新只改 `branch.current`，不触发 App 里盯数组的 watch，必须显式排一次）；`beginSlide → endSlide` 之间锁住落位，陈旧刷新仍被挡住。`endSlide()` 放在 `doSwitch` 的 `finally`，成功/失败都解除锁定且不留许可：成功后的刷新同位置空操作，失败回滚后直接落回、不播第二次滑动。脏改动确认框取消不会走到 `doSwitch`，不会误移。
 - [x] **回归**：`useBranchHighlight.test.ts` 用可控 pending 钉住「beginSlide + 一次落位就滑，无需解析 checkout promise」；旧实现上该测试直接失败（方法不存在 / 位置不动）。
+- [x] **独立验收抓到的边角**：远程独有分支（双击远程叶子，本地还没有同名分支）乐观更新后没有可渲染的当前行，直接落位会把高亮藏掉、成功后也无起点可滑。改为「延迟滑」——切换期间原地保留旧位置，`endSlide(true)` 在成功后补一次许可，由最终 refresh 从旧行滑到 DWIM 新建的本地行；失败不留许可。
 
 ## 左侧分支名显示不全（2026-12-03）
 
