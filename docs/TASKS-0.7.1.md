@@ -1,6 +1,6 @@
 # 0.7.1 版本任务
 
-状态：两部分（置顶胶囊带、右栏改版）开发完成，待桌面人工验收与发布。范围与后续版本见 [路线图](ROADMAP.md)，发布说明见 [RELEASE-0.7.1](RELEASE-0.7.1.md)。
+状态：四部分（置顶胶囊带、右栏改版、顶栏改版、区块头与空态）开发完成，待桌面人工验收与发布。范围与后续版本见 [路线图](ROADMAP.md)，发布说明见 [RELEASE-0.7.1](RELEASE-0.7.1.md)。
 
 ## 1. 置顶区改为胶囊带
 
@@ -91,7 +91,25 @@
   - 标签栏激活 tab 为卡片底 + 顶边主色线，未激活透明，hover 为淡色；深色 / Win7 / XP 下边线清楚可见。
   - 系统开启「减少动态效果」后，顶栏与标签栏没有位移或缩放。
 
-## 8. 验收记录
+## 8. 区块头与空态
+
+- [x] 区块头 30px、左右内边距 8px，整条压 `--section-head-bg`（`--foreground` 4% 叠在画布上）浅底。
+- [x] 分隔线统一只用底部 0.5px `--border-soft`：两个区块都可能收起，上下各画一条会在 header 相邻时叠成 1px 实线。
+- [x] 标题 12px / 600 / `--foreground`；chevron 11px / `--muted-foreground`；计数胶囊保留（`--muted` 底、10.5px、tabular-nums、padding 0 5px、line-height 15px、`--muted-foreground` 文字）。
+- [x] 全部暂存 / 全部取消暂存 / 清除改为 22×22 图标按钮、间距 2px；常驻条件不变（计数 > 0 / hover 区块头 / `focus-within`），隐藏用 opacity，按钮仍可聚焦。
+- [x] 空态改为居中「图标 + 文案」：44px 高、gap 6px、图标 14px / 描边 1.6 / opacity .75、文案 11px `--muted-foreground`；已暂存用 `Inbox`、未暂存用 `List`、过滤无匹配用 `Search`。
+- [x] 未暂存空态新增 `changes.section.unstagedEmpty`（「没有未暂存的改动」/「No unstaged changes」），中英字典同步。
+- [x] 浅底条与空态的切换只过渡 `background-color` / `opacity`（`--dur-fast` + `--ease-out`）；空态进出场取消 ±6px 位移；`focus-within` 不包在 hover 媒体查询里，键盘可达；遵守 `prefers-reduced-motion`。
+- [x] `check-contrast.mjs` 新增「区块头浅底条」检查：6 套主题 × 背景/卡片 × 标题/计数文字共 24 项，均 ≥4.5:1。
+- [ ] 桌面人工验收：
+  - 六套主题下确认 4% 浅底条能看出分区但不脏（catppuccin-latte 与 win7/xp 浅色尤其看）；标题、chevron、计数胶囊与三个图标按钮比例正常。
+  - 计数为 0 时操作按钮隐藏，鼠标悬停区块头或 Tab 聚焦时淡入；计数 > 0 时常驻。
+  - 空区块显示居中图标 + 文案（已暂存 Inbox / 未暂存 List），过滤无匹配时显示 Search + 文案。
+  - 两个区块都收起时，两条 header 之间只有一条 0.5px 分隔线，没有叠成 1px。
+  - 字号 14 与 20 下区块头 30px、空态 44px 等比缩放，文字不裁切。
+  - 系统开启「减少动态效果」后，空态进出场只有透明度变化，没有上下位移。
+
+## 9. 验收记录
 
 - [x] `pnpm verify`（契约检查、6 套主题对比度、i18n 扫描、`vue-tsc`、全部前端自检、`vite build`）。
 - [x] `cargo check --locked`。

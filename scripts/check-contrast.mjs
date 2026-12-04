@@ -440,6 +440,44 @@ for (const [themeName, tokens] of themes) {
   }
 }
 
+// ---------- 区块头浅底条：4% 前景叠在画布 / 卡片上，标题与计数文字仍要 ≥4.5:1 ----------
+// 浅底条自己是半透明叠加，文字压在「底 + 4% 前景」的合成色上；读数不能拿原始画布对比度充数。
+const SECTION_HEAD_TEXT_MIN = 4.5;
+let sectionHeadChecks = 0;
+for (const [themeName, tokens] of themes) {
+  const merged = new Map([...rootTokens, ...tokens]);
+  const fg = parseColor(resolveToken(merged, "--foreground"));
+  const muted = parseColor(resolveToken(merged, "--muted-foreground"));
+  if (!fg || !muted) {
+    failures.push({
+      theme: themeName,
+      fgLabel: !fg ? "--foreground" : "--muted-foreground",
+      bgLabel: "（token 缺失）",
+      value: "—",
+      min: "存在",
+    });
+    continue;
+  }
+  for (const baseName of ["--background", "--card"]) {
+    const base = parseColor(resolveToken(merged, baseName));
+    if (!base) continue;
+    const bg = mixToken(merged, "--section-head-bg", base);
+    if (!bg) {
+      failures.push({
+        theme: themeName,
+        fgLabel: "--section-head-bg",
+        bgLabel: baseName,
+        value: "—",
+        min: "可解析",
+      });
+      continue;
+    }
+    sectionHeadChecks += 2;
+    check(themeName, "--foreground", `--section-head-bg over ${baseName}`, fg, bg, SECTION_HEAD_TEXT_MIN);
+    check(themeName, "--muted-foreground", `--section-head-bg over ${baseName}`, muted, bg, SECTION_HEAD_TEXT_MIN);
+  }
+}
+
 // ---------- 输出 ----------
 
 const total =
@@ -449,7 +487,8 @@ const total =
   semanticChecks +
   graphChecks +
   selectionChecks +
-  pinChipChecks;
+  pinChipChecks +
+  sectionHeadChecks;
 const themeNames = [...themes.keys()].join(" / ");
 
 if (failures.length === 0 && fatal.length === 0) {
@@ -459,8 +498,9 @@ if (failures.length === 0 && fatal.length === 0) {
       `危险按钮 ${dangerChecks}（≥${TEXT_MIN}）、` +
       `语义色 ${semanticChecks}（图标 ≥${GRAPH_MIN}，${SEMANTIC_TEXT} ≥${TEXT_MIN}）、` +
       `图形 ${graphChecks}（≥${GRAPH_MIN}）、` +
-      `选中行 ${selectionChecks}（正文与元信息 ≥${SELECTION_TEXT_MIN}）、` +
-      `置顶胶囊 ${pinChipChecks}（≥${PIN_CHIP_TEXT_MIN}）。`,
+      `选中行 ${selectionChecks}（正文与元信息 ≥${SELECTION_TEXT_MIN}）、 ` +
+      `置顶胶囊 ${pinChipChecks}（≥${PIN_CHIP_TEXT_MIN}）、` +
+      `区块头浅底条 ${sectionHeadChecks}（≥${SECTION_HEAD_TEXT_MIN}）。`,
   );
   if (notes.length) for (const n of notes) console.log(`  ! ${n}`);
   process.exit(0);

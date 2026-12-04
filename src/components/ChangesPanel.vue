@@ -20,6 +20,7 @@ import {
   FileSymlink,
   ListTree,
   List,
+  Inbox,
   Search,
   X,
 } from "@lucide/vue";
@@ -1057,7 +1058,7 @@ async function genCommitMsg() {
     </div>
 
     <!-- 变更列表：两个区块共用一条滚动区，提交区钉在底部。
-         区块头 26px 可折叠；文件行/目录行 30px，操作按钮 hover 或键盘聚焦时出现。 -->
+         区块头 30px 可折叠；文件行/目录行 30px，操作按钮 hover 或键盘聚焦时出现。 -->
     <div class="min-h-0 flex-1 overflow-y-auto pb-1">
       <!-- 已暂存（整块是拖拽投放区：把未暂存文件拖进来即 stage） -->
       <section ref="stagedZone" class="changes-section relative">
@@ -1173,9 +1174,13 @@ async function genCommitMsg() {
                 </li>
               </template>
               <!-- TransitionGroup 要求子节点都有 key：空态行也用固定 key，进出场跟着淡入淡出 -->
-              <li v-if="!staged.length" key="empty" class="changes-empty">{{ t("changes.section.stagedEmpty") }}</li>
+              <li v-if="!staged.length" key="empty" class="changes-empty">
+                <Inbox class="empty-icon" :stroke-width="1.6" aria-hidden="true" />
+                <span>{{ t("changes.section.stagedEmpty") }}</span>
+              </li>
               <li v-else-if="!stagedRows.length" key="nomatch" class="changes-empty">
-                {{ t("changes.empty.noMatch") }}
+                <Search class="empty-icon" :stroke-width="1.6" aria-hidden="true" />
+                <span>{{ t("changes.empty.noMatch") }}</span>
               </li>
             </TransitionGroup>
           </div>
@@ -1303,9 +1308,13 @@ async function genCommitMsg() {
                   </button>
                 </li>
               </template>
-              <li v-if="!unstaged.length" key="empty" class="changes-empty">{{ t("common.none") }}</li>
+              <li v-if="!unstaged.length" key="empty" class="changes-empty">
+                <List class="empty-icon" :stroke-width="1.6" aria-hidden="true" />
+                <span>{{ t("changes.section.unstagedEmpty") }}</span>
+              </li>
               <li v-else-if="!unstagedRows.length" key="nomatch" class="changes-empty">
-                {{ t("changes.empty.noMatch") }}
+                <Search class="empty-icon" :stroke-width="1.6" aria-hidden="true" />
+                <span>{{ t("changes.empty.noMatch") }}</span>
               </li>
             </TransitionGroup>
           </div>
@@ -1647,14 +1656,20 @@ async function genCommitMsg() {
 
 <style scoped>
 /* ── 区块头 ───────────────────────────────────────────────────────
-   26px 一行：chevron + 标题 + 胶囊计数；操作随计数 / hover / 键盘聚焦出现，
-   隐藏时只降透明度，按钮仍在 Tab 序列里。 */
+   30px 一行：chevron + 标题 + 胶囊计数；整条压一层 4% 前景浅底，
+   与正文列表分区但不抢眼。操作随计数 / hover / 键盘聚焦出现，
+   隐藏时只降透明度，按钮仍在 Tab 序列里。
+   分隔线只用「底部一条」：两个区块都可能收起，上下各画一条会在
+   header 相邻时叠成 1px 实线。 */
 .changes-sec-head {
   display: flex;
-  height: 1.8571rem; /* 26px @14 */
+  height: 2.1429rem; /* 30px @14 */
   align-items: center;
   gap: 0.25rem;
   padding: 0 0.5714rem; /* 8px */
+  background: var(--section-head-bg);
+  border-bottom: 0.5px solid var(--border-soft);
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
 .sec-toggle {
   display: flex;
@@ -1666,8 +1681,8 @@ async function genCommitMsg() {
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--muted-foreground);
-  font-size: 0.7857rem; /* 11px */
+  color: var(--foreground);
+  font-size: 0.8571rem; /* 12px */
   font-weight: 600;
   letter-spacing: 0.02em;
   text-align: left;
@@ -1683,6 +1698,12 @@ async function genCommitMsg() {
   flex: none;
   transition: transform var(--dur-base) var(--ease-out);
 }
+/* 区块头的 chevron 比目录行小一档，并固定为次要文字色（不跟随标题的前景色） */
+.changes-sec-head .section-chevron {
+  width: 0.7857rem; /* 11px */
+  height: 0.7857rem;
+  color: var(--muted-foreground);
+}
 .section-chevron.is-collapsed {
   transform: rotate(-90deg);
 }
@@ -1697,7 +1718,7 @@ async function genCommitMsg() {
   color: var(--muted-foreground);
   font-size: 0.75rem; /* 10.5px */
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.0714rem; /* 15px */
   font-variant-numeric: tabular-nums;
 }
 .count-flash {
@@ -1737,6 +1758,11 @@ async function genCommitMsg() {
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
+/* 区块头的操作键比文件行小一档，30px 头里留出上下 4px 呼吸 */
+.changes-sec-head .mini-btn {
+  width: 1.5714rem; /* 22px */
+  height: 1.5714rem;
+}
 .mini-btn:focus-visible,
 .changes-row-act:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -1748,14 +1774,34 @@ async function genCommitMsg() {
   opacity: 0;
 }
 
-/* ── 空态 ───────────────────────────────────────────────────────── */
+/* ── 空态 ─────────────────────────────────────────────────────────
+   44px 居中「图标 + 文案」：空区块也要像一句话，而不是一块待填的空白。
+   离场/进场只留透明度，不跟着文件行动画上下滑。 */
 .changes-empty {
   display: flex;
-  height: 1.8571rem; /* 26px */
+  height: 3.1429rem; /* 44px */
   align-items: center;
-  padding: 0 0.5714rem 0 1.5714rem; /* 左缩进 22px */
+  justify-content: center;
+  gap: 0.4286rem; /* 6px */
+  padding: 0;
   color: var(--muted-foreground);
-  font-size: 0.8214rem; /* 11.5px */
+  font-size: 0.7857rem; /* 11px */
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.empty-icon {
+  width: 1rem; /* 14px */
+  height: 1rem;
+  flex: none;
+  color: var(--muted-foreground);
+  opacity: 0.75;
+}
+.changes-empty.row-enter-active,
+.changes-empty.row-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.changes-empty.row-enter-from,
+.changes-empty.row-leave-to {
+  transform: none;
 }
 
 /* ── 文件 / 目录行 ───────────────────────────────────────────────── */

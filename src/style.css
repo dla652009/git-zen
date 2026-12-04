@@ -87,6 +87,10 @@
   /* ── 派生令牌：只写一次，随各主题的 --foreground / --border 自动变 ── */
   --hover: color-mix(in srgb, var(--foreground) 7%, transparent);
   --active: color-mix(in srgb, var(--foreground) 12%, transparent);
+  /* 区块头的浅底条：4% 前景叠在画布上，六套主题得到同一档感知亮度差；
+     不用 --muted 是因为它在浅色主题里重到像第二层卡片（latte 差 63 级），
+     深色主题里又几乎看不出来。详见 docs/NOTES.md「浅底条用 4% 前景」。 */
+  --section-head-bg: color-mix(in srgb, var(--foreground) 4%, transparent);
   --border-soft: color-mix(in srgb, var(--border) 55%, transparent);
   --primary-soft: color-mix(in srgb, var(--primary) 16%, transparent);
 
