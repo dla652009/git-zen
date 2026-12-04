@@ -91,22 +91,24 @@
   - 标签栏激活 tab 为卡片底 + 顶边主色线，未激活透明，hover 为淡色；深色 / Win7 / XP 下边线清楚可见。
   - 系统开启「减少动态效果」后，顶栏与标签栏没有位移或缩放。
 
-## 8. 区块头与空态
+## 8. 区块头与空态（A2 编辑式）
 
-- [x] 区块头 30px、左右内边距 8px，整条压 `--section-head-bg`（`--foreground` 4% 叠在画布上）浅底。
-- [x] 分隔线统一只用底部 0.5px `--border-soft`：两个区块都可能收起，上下各画一条会在 header 相邻时叠成 1px 实线。
-- [x] 标题 12px / 600 / `--foreground`；chevron 11px / `--muted-foreground`；计数胶囊保留（`--muted` 底、10.5px、tabular-nums、padding 0 5px、line-height 15px、`--muted-foreground` 文字）。
-- [x] 全部暂存 / 全部取消暂存 / 清除改为 22×22 图标按钮、间距 2px；常驻条件不变（计数 > 0 / hover 区块头 / `focus-within`），隐藏用 opacity，按钮仍可聚焦。
-- [x] 空态改为居中「图标 + 文案」：44px 高、gap 6px、图标 14px / 描边 1.6 / opacity .75、文案 11px `--muted-foreground`；已暂存用 `Inbox`、未暂存用 `List`、过滤无匹配用 `Search`。
-- [x] 未暂存空态新增 `changes.section.unstagedEmpty`（「没有未暂存的改动」/「No unstaged changes」），中英字典同步。
-- [x] 浅底条与空态的切换只过渡 `background-color` / `opacity`（`--dur-fast` + `--ease-out`）；空态进出场取消 ±6px 位移；`focus-within` 不包在 hover 媒体查询里，键盘可达；遵守 `prefers-reduced-motion`。
-- [x] `check-contrast.mjs` 新增「区块头浅底条」检查：6 套主题 × 背景/卡片 × 标题/计数文字共 24 项，均 ≥4.5:1。
+- [x] 去掉整条通栏浅底条，只保留 0.5px hairline：已暂存用底部分隔线，未暂存用顶部分隔线；已暂存收起时模板省略未暂存顶线，避免相邻叠成 1px 实线。
+- [x] hairline 统一用 `--border`：0.5px 下半透明线会被像素覆盖再打个折，`--border-soft` 在六套主题都发虚；不新造颜色变量。
+- [x] 区块头 32px、左右内边距 10px、gap 7px。
+- [x] 标题 11px / 500 / letter-spacing 0.06em / `--muted-foreground`（不再用前景色与 600）。
+- [x] 计数去掉胶囊底：10px、opacity .7、tabular-nums、`--muted-foreground`；0→1 改为颜色闪一次主色。
+- [x] 右侧操作键 20×20、图标 12px，默认 opacity .35，hover / `focus-within` 到 1；计数 > 0 才常驻，计数为 0 时隐藏但仍在 Tab 序列里；Stash 常驻同档透明度。
+- [x] chevron 10px、`--muted-foreground`、opacity .8。
+- [x] 空态 52px 居中、gap 7px；图标 16px / 描边 1.4 / opacity .35；文案 10.5px / letter-spacing 0.04em / opacity .75；文案缩为「暂无改动」「没有改动」，中英字典同步。
+- [x] 动效只过渡 color / background-color / opacity（`--dur-fast` + `--ease-out`），无位移与缩放；空态进出场去掉 ±6px，只留透明度。
 - [ ] 桌面人工验收：
-  - 六套主题下确认 4% 浅底条能看出分区但不脏（catppuccin-latte 与 win7/xp 浅色尤其看）；标题、chevron、计数胶囊与三个图标按钮比例正常。
-  - 计数为 0 时操作按钮隐藏，鼠标悬停区块头或 Tab 聚焦时淡入；计数 > 0 时常驻。
-  - 空区块显示居中图标 + 文案（已暂存 Inbox / 未暂存 List），过滤无匹配时显示 Search + 文案。
-  - 两个区块都收起时，两条 header 之间只有一条 0.5px 分隔线，没有叠成 1px。
-  - 字号 14 与 20 下区块头 30px、空态 44px 等比缩放，文字不裁切。
+  - 六套主题下 hairline 可见且不脏（重点看 light / catppuccin-latte / win7 / xp），区块头不再像一条灰块。
+  - 两个区块都收起时，两条 header 之间只有一条 0.5px 线，没有叠成 1px。
+  - 10px 计数与 10.5px 空态文案在六套主题下读得清；若嫌浅，再决定是否提高 opacity。
+  - 计数 > 0 时操作键以 35% 常驻，hover / Tab 聚焦到区块头时提到 1；计数为 0 时隐藏但可 Tab 到。
+  - 空区块显示 16px 图标 + 缩短文案（已暂存 Inbox / 未暂存 List），过滤无匹配仍是放大镜 + 文案。
+  - 字号 14 与 20 下 32px 区块头、52px 空态等比缩放，文字不裁切。
   - 系统开启「减少动态效果」后，空态进出场只有透明度变化，没有上下位移。
 
 ## 9. 验收记录

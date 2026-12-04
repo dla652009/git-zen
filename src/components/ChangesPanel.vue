@@ -1058,11 +1058,11 @@ async function genCommitMsg() {
     </div>
 
     <!-- 变更列表：两个区块共用一条滚动区，提交区钉在底部。
-         区块头 30px 可折叠；文件行/目录行 30px，操作按钮 hover 或键盘聚焦时出现。 -->
+         区块头 32px 可折叠；文件行/目录行 30px，操作按钮 hover 或键盘聚焦时出现。 -->
     <div class="min-h-0 flex-1 overflow-y-auto pb-1">
       <!-- 已暂存（整块是拖拽投放区：把未暂存文件拖进来即 stage） -->
       <section ref="stagedZone" class="changes-section relative">
-        <div class="group/head changes-sec-head">
+        <div class="changes-sec-head sec-head--bottom">
           <button
             type="button"
             class="sec-toggle"
@@ -1075,8 +1075,8 @@ async function genCommitMsg() {
             <span class="changes-count" :class="{ 'count-flash': stagedFlash }">{{ staged.length }}</span>
           </button>
           <span
-            class="sec-actions group-hover/head:opacity-100 group-focus-within/head:opacity-100"
-            :class="staged.length ? 'opacity-100' : 'opacity-0'"
+            class="sec-actions"
+            :class="staged.length ? 'has-items' : ''"
           >
             <Tooltip :text="t('changes.action.unstageAll')">
               <button
@@ -1175,11 +1175,11 @@ async function genCommitMsg() {
               </template>
               <!-- TransitionGroup 要求子节点都有 key：空态行也用固定 key，进出场跟着淡入淡出 -->
               <li v-if="!staged.length" key="empty" class="changes-empty">
-                <Inbox class="empty-icon" :stroke-width="1.6" aria-hidden="true" />
+                <Inbox class="empty-icon" :stroke-width="1.4" aria-hidden="true" />
                 <span>{{ t("changes.section.stagedEmpty") }}</span>
               </li>
               <li v-else-if="!stagedRows.length" key="nomatch" class="changes-empty">
-                <Search class="empty-icon" :stroke-width="1.6" aria-hidden="true" />
+                <Search class="empty-icon" :stroke-width="1.4" aria-hidden="true" />
                 <span>{{ t("changes.empty.noMatch") }}</span>
               </li>
             </TransitionGroup>
@@ -1198,7 +1198,7 @@ async function genCommitMsg() {
 
       <!-- 未暂存（整块是拖拽投放区：把已暂存文件拖回来即 unstage） -->
       <section ref="unstagedZone" class="changes-section relative">
-        <div class="group/head changes-sec-head">
+        <div class="changes-sec-head" :class="stagedCollapsed ? '' : 'sec-head--top'">
           <button
             type="button"
             class="sec-toggle"
@@ -1212,8 +1212,8 @@ async function genCommitMsg() {
           </button>
           <!-- 全部暂存随计数/hover 出现；Stash 是常驻入口，不参与自动隐藏 -->
           <span
-            class="sec-actions group-hover/head:opacity-100 group-focus-within/head:opacity-100"
-            :class="unstaged.length ? 'opacity-100' : 'opacity-0'"
+            class="sec-actions"
+            :class="unstaged.length ? 'has-items' : ''"
           >
             <Tooltip :text="t('changes.action.stageAll')">
               <button
@@ -1309,11 +1309,11 @@ async function genCommitMsg() {
                 </li>
               </template>
               <li v-if="!unstaged.length" key="empty" class="changes-empty">
-                <List class="empty-icon" :stroke-width="1.6" aria-hidden="true" />
+                <List class="empty-icon" :stroke-width="1.4" aria-hidden="true" />
                 <span>{{ t("changes.section.unstagedEmpty") }}</span>
               </li>
               <li v-else-if="!unstagedRows.length" key="nomatch" class="changes-empty">
-                <Search class="empty-icon" :stroke-width="1.6" aria-hidden="true" />
+                <Search class="empty-icon" :stroke-width="1.4" aria-hidden="true" />
                 <span>{{ t("changes.empty.noMatch") }}</span>
               </li>
             </TransitionGroup>
@@ -1656,20 +1656,23 @@ async function genCommitMsg() {
 
 <style scoped>
 /* ── 区块头 ───────────────────────────────────────────────────────
-   30px 一行：chevron + 标题 + 胶囊计数；整条压一层 4% 前景浅底，
-   与正文列表分区但不抢眼。操作随计数 / hover / 键盘聚焦出现，
+   32px 编辑式一行：chevron + 11px 小标题 + 10px 裸计数；不铺色块，
+   只用 0.5px hairline 分区。操作键默认 35% 透明，hover / 键盘聚焦提到 1，
    隐藏时只降透明度，按钮仍在 Tab 序列里。
-   分隔线只用「底部一条」：两个区块都可能收起，上下各画一条会在
-   header 相邻时叠成 1px 实线。 */
+   已暂存画底部分隔线、未暂存画顶部分隔线；staged 收起时两条 header 相邻，
+   模板会去掉未暂存的顶线，避免叠成 1px。 */
 .changes-sec-head {
   display: flex;
-  height: 2.1429rem; /* 30px @14 */
+  height: 2.2857rem; /* 32px @14 */
   align-items: center;
-  gap: 0.25rem;
-  padding: 0 0.5714rem; /* 8px */
-  background: var(--section-head-bg);
-  border-bottom: 0.5px solid var(--border-soft);
-  transition: background-color var(--dur-fast) var(--ease-out);
+  gap: 0.5rem; /* 7px */
+  padding: 0 0.7143rem; /* 10px */
+}
+.sec-head--bottom {
+  border-bottom: 0.5px solid var(--border);
+}
+.sec-head--top {
+  border-top: 0.5px solid var(--border);
 }
 .sec-toggle {
   display: flex;
@@ -1677,14 +1680,14 @@ async function genCommitMsg() {
   min-width: 0;
   height: 100%;
   align-items: center;
-  gap: 0.4286rem; /* 6px */
+  gap: 0.5rem; /* 7px */
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--foreground);
-  font-size: 0.8571rem; /* 12px */
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  color: var(--muted-foreground);
+  font-size: 0.7857rem; /* 11px */
+  font-weight: 500;
+  letter-spacing: 0.06em;
   text-align: left;
   cursor: pointer;
 }
@@ -1698,46 +1701,57 @@ async function genCommitMsg() {
   flex: none;
   transition: transform var(--dur-base) var(--ease-out);
 }
-/* 区块头的 chevron 比目录行小一档，并固定为次要文字色（不跟随标题的前景色） */
+/* 区块头的 chevron 比目录行小一档，固定为次要文字色并压一点透明度 */
 .changes-sec-head .section-chevron {
-  width: 0.7857rem; /* 11px */
-  height: 0.7857rem;
+  width: 0.7143rem; /* 10px */
+  height: 0.7143rem;
   color: var(--muted-foreground);
+  opacity: 0.8;
 }
 .section-chevron.is-collapsed {
   transform: rotate(-90deg);
 }
 .changes-count {
-  display: inline-flex;
-  height: 1.0714rem; /* 15px */
   flex: none;
-  align-items: center;
-  padding: 0 0.3571rem; /* 5px */
-  border-radius: 999px;
-  background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 0.75rem; /* 10.5px */
+  font-size: 0.7143rem; /* 10px */
   font-weight: 500;
-  line-height: 1.0714rem; /* 15px */
+  letter-spacing: 0;
+  line-height: 1;
+  opacity: 0.7;
   font-variant-numeric: tabular-nums;
 }
 .count-flash {
-  animation: changes-count-flash 120ms var(--ease-out);
+  animation: changes-count-flash var(--dur-fast) var(--ease-out);
 }
 @keyframes changes-count-flash {
   from {
-    background-color: var(--primary-soft);
+    color: var(--primary);
   }
   to {
-    background-color: var(--muted);
+    color: var(--muted-foreground);
   }
 }
+/* 计数 > 0 时操作键常驻但压低到 35%，hover / focus-within 提到 1；
+   计数为 0 时完全隐藏，仍在 Tab 序列里。 */
 .sec-actions {
   display: flex;
   flex: none;
   align-items: center;
   gap: 0.1429rem;
+  opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-out);
+}
+.sec-actions.has-items {
+  opacity: 0.35;
+}
+.changes-sec-head:focus-within .sec-actions {
+  opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .changes-sec-head:hover .sec-actions {
+    opacity: 1;
+  }
 }
 
 /* 24px 小图标按钮：区块头、文件行、目录行共用 */
@@ -1758,10 +1772,26 @@ async function genCommitMsg() {
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-/* 区块头的操作键比文件行小一档，30px 头里留出上下 4px 呼吸 */
+/* 区块头的操作键 20×20、图标 12px，32px 头里留出上下 6px */
 .changes-sec-head .mini-btn {
-  width: 1.5714rem; /* 22px */
-  height: 1.5714rem;
+  width: 1.4286rem; /* 20px */
+  height: 1.4286rem;
+}
+.changes-sec-head .mini-btn :deep(svg) {
+  width: 0.8571rem; /* 12px */
+  height: 0.8571rem;
+}
+/* Stash 常驻，但和另外三颗键同一档视觉重量 */
+.changes-sec-head .sec-stash {
+  opacity: 0.35;
+}
+.changes-sec-head:focus-within .sec-stash {
+  opacity: 1;
+}
+@media (hover: hover) and (pointer: fine) {
+  .changes-sec-head:hover .sec-stash {
+    opacity: 1;
+  }
 }
 .mini-btn:focus-visible,
 .changes-row-act:focus-visible {
@@ -1775,25 +1805,28 @@ async function genCommitMsg() {
 }
 
 /* ── 空态 ─────────────────────────────────────────────────────────
-   44px 居中「图标 + 文案」：空区块也要像一句话，而不是一块待填的空白。
+   52px 居中「图标 + 文案」：空区块也要像一句话，而不是一块待填的空白。
    离场/进场只留透明度，不跟着文件行动画上下滑。 */
 .changes-empty {
   display: flex;
-  height: 3.1429rem; /* 44px */
+  height: 3.7143rem; /* 52px */
   align-items: center;
   justify-content: center;
-  gap: 0.4286rem; /* 6px */
+  gap: 0.5rem; /* 7px */
   padding: 0;
   color: var(--muted-foreground);
-  font-size: 0.7857rem; /* 11px */
-  transition: opacity var(--dur-fast) var(--ease-out);
+  font-size: 0.75rem; /* 10.5px */
+  letter-spacing: 0.04em;
+}
+.changes-empty > span {
+  opacity: 0.75;
 }
 .empty-icon {
-  width: 1rem; /* 14px */
-  height: 1rem;
+  width: 1.1429rem; /* 16px */
+  height: 1.1429rem;
   flex: none;
   color: var(--muted-foreground);
-  opacity: 0.75;
+  opacity: 0.35;
 }
 .changes-empty.row-enter-active,
 .changes-empty.row-leave-active {

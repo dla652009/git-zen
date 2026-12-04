@@ -79,8 +79,8 @@ export const changesZh = {
   // ---- 暂存区 ----
   "changes.section.staged": "已暂存",
   "changes.section.unstaged": "未暂存",
-  "changes.section.stagedEmpty": "暂无暂存改动",
-  "changes.section.unstagedEmpty": "没有未暂存的改动",
+  "changes.section.stagedEmpty": "暂无改动",
+  "changes.section.unstagedEmpty": "没有改动",
   "changes.section.toggleStaged": "折叠或展开已暂存",
   "changes.section.toggleUnstaged": "折叠或展开未暂存",
   "changes.action.unstageAll": "全部取消暂存",
@@ -246,8 +246,8 @@ export const changesEn: Record<keyof typeof changesZh, Message> = {
   // ---- 暂存区 ----
   "changes.section.staged": "Staged",
   "changes.section.unstaged": "Unstaged",
-  "changes.section.stagedEmpty": "No staged changes yet",
-  "changes.section.unstagedEmpty": "No unstaged changes",
+  "changes.section.stagedEmpty": "Nothing staged",
+  "changes.section.unstagedEmpty": "Nothing unstaged",
   "changes.section.toggleStaged": "Collapse or expand staged changes",
   "changes.section.toggleUnstaged": "Collapse or expand unstaged changes",
   "changes.action.unstageAll": "Unstage all",
