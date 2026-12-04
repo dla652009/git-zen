@@ -2415,3 +2415,19 @@ muted）；图标比色点宽，文件行 gap 收成 6px、行首缩进减 0.303
 **动效只动颜色与透明度**：hover / 按下不缩放；区块折叠与 chevron 旋转共用 `--dur-base` +
 `--ease-out`；行进出场改用 `--dur-fast` 的 ±6px 位移；计数 0→1 闪一次 `--primary-soft`；
 `prefers-reduced-motion` 下去掉所有位移。所有新尺寸按 14px 根字号折算成 rem，字号 20 时等比放大。
+
+### 顶栏改版：同步 chip 的点击语义
+
+0.7.1 把原来并排的 ↑N / ↓N 两个徽标合成一颗 chip（`docs/design/mocks/topbar-redesign.html` 方案 A）。
+取舍是：同一颗 chip 承担两种动作——`ahead > 0` 打开未推送提交菜单，`ahead == 0 && behind > 0`
+直接调用 `doPull`。没有为「待拉取」另造按钮或新菜单组件：待拉取只有拉的语义，多一层菜单只是
+多一次点击；待推送则仍有 Review / 强推 / 放弃三种操作，必须进列表。两者同时存在时 chip 的
+主动作是「看未推送」，待拉取数量作为菜单里一行只读信息露出。
+
+**菜单坐标从按钮量，不读鼠标坐标**：chip 是原生按钮，键盘 Enter 触发的 click 事件
+`clientX/clientY` 为 0，直接拿会弹到窗口左上角；`onSyncChipClick` 用 `currentTarget` 的
+`getBoundingClientRect()` 锚定，鼠标与键盘落在同一位置。
+
+**激活选项卡不再用背景接回内容区**：标签栏本身是卡片色，激活 tab 改为「卡片底 + 1px 边框 +
+顶部 2px 主色线」，靠边框与主色线表达选中，而不是整块提亮或主色填充。底色不使用新变量，
+六套主题各自 token 直接生效；2px 主色线对卡片底的对比由现有 `--primary` 分布保证。

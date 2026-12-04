@@ -4,13 +4,17 @@ import type { Message } from "../types";
 export const appZh = {
   // 顶栏
   "app.header.openRepo": "打开仓库",
+  "app.header.switchRepo": "切换仓库",
+  "app.header.syncChip": "同步状态：待推送 {ahead}，待拉取 {behind}",
+  "app.header.pendingPull": {
+    one: "待拉取 {count} 个提交",
+    other: "待拉取 {count} 个提交",
+  },
   "app.header.mainWorktreeTitle": "主工作树：其他工作树与它共享同一个 .git",
   "app.header.worktreeTitle": "工作树：属于 {path}",
   "app.header.mainWorktree": "主工作树",
   "app.header.worktree": "工作树",
   "app.header.noRepo": "未打开仓库",
-  "app.header.viewUnpushed": "查看未推送的提交",
-  "app.header.unpushedMenu": "未推送提交菜单",
   "app.header.pullTooltip": "拉取并合并远程更新",
   "app.header.pushTooltip": "推送到远程",
   "app.header.runFlow": "运行 {name}",
@@ -423,13 +427,17 @@ export const appZh = {
 export const appEn: Record<keyof typeof appZh, Message> = {
   // 顶栏
   "app.header.openRepo": "Open repository",
+  "app.header.switchRepo": "Switch repository",
+  "app.header.syncChip": "Sync status: {ahead} ahead, {behind} behind",
+  "app.header.pendingPull": {
+    one: "{count} commit to pull",
+    other: "{count} commits to pull",
+  },
   "app.header.mainWorktreeTitle": "Main worktree: other worktrees share its .git",
   "app.header.worktreeTitle": "Worktree: belongs to {path}",
   "app.header.mainWorktree": "Main worktree",
   "app.header.worktree": "Worktree",
   "app.header.noRepo": "No repository open",
-  "app.header.viewUnpushed": "View unpushed commits",
-  "app.header.unpushedMenu": "Unpushed commits menu",
   "app.header.pullTooltip": "Pull and merge remote updates",
   "app.header.pushTooltip": "Push to remote",
   "app.header.runFlow": "Run {name}",

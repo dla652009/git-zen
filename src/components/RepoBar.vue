@@ -89,7 +89,7 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
       :force-fallback="true"
       fallback-class="opacity-70"
       tag="div"
-      class="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto px-2"
+      class="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto px-3"
       @start="emit('bar-start')"
       @move="(evt) => props.onBarMove(evt)"
       @end="(evt) => emit('bar-end', evt)"
@@ -130,23 +130,23 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
           <span class="text-2xs text-muted-foreground tabular-nums">{{ groupCount(item.name) }}</span>
           <ChevronDown class="size-3 opacity-50" />
         </div>
-        <!-- 仓库选项卡：激活页签用「背景接回内容区 + 顶部 2px 主色条」表达，
-             不再靠整体提亮 —— 深色主题里提亮一档会把它读成按钮。 -->
+        <!-- 仓库选项卡：激活页签用「卡片底 + 1px 边框 + 顶部 2px 主色条」表达，
+             不再靠整块主色填充 —— 深色主题里提亮一档会把它读成按钮。 -->
         <div
           v-else
           :data-repo-path="item.path"
-          class="group/tab flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border-x border-t-2 border-b-0 px-3 text-xs whitespace-nowrap transition-colors duration-fast select-none"
+          class="repo-tab group/tab flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border-x border-t-2 border-b-0 px-3 text-xs whitespace-nowrap transition-colors duration-fast select-none"
           :class="[
             item.path === currentRepo
-              ? 'border-border border-t-primary bg-background font-medium text-foreground'
-              : 'border-transparent text-muted-foreground hover:bg-hover hover:text-foreground',
+              ? 'repo-tab-on border-border border-t-primary bg-card font-medium text-foreground'
+              : 'border-transparent text-muted-foreground',
           ]"
           @click="emit('switch-repo', item.path)"
           @contextmenu.prevent="emit('tab-menu', $event, item.path)"
         >
           <span
-            class="size-1.5 shrink-0 rounded-full"
-            :class="item.path === currentRepo ? 'bg-primary' : 'bg-border group-hover/tab:bg-muted-foreground'"
+            class="tab-dot size-1.5 shrink-0 rounded-full"
+            :class="item.path === currentRepo ? 'tab-dot-on' : 'tab-dot-off'"
           />
           <!-- 身份图标：主工作树=实心仓库，从属工作树=分支。图标先于名字，
                扫读时眼睛先落在形状上，比读完名字再分辨快得多 -->
@@ -200,3 +200,23 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
     </Tooltip>
   </div>
 </template>
+
+<style scoped>
+.tab-dot-off {
+  background-color: var(--border);
+}
+.tab-dot-on {
+  background-color: var(--primary);
+}
+
+/* 未激活页签的悬停只在精细指针下生效；激活页签保持卡片底不动 */
+@media (hover: hover) and (pointer: fine) {
+  .repo-tab:not(.repo-tab-on):hover {
+    background-color: var(--hover);
+    color: var(--foreground);
+  }
+  .repo-tab:not(.repo-tab-on):hover .tab-dot-off {
+    background-color: var(--muted-foreground);
+  }
+}
+</style>

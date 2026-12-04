@@ -66,7 +66,32 @@
 - [x] 新文案全部走 i18n（暂无暂存改动 / 这次改了什么？ / 没有暂存改动 / 提交 N 个文件 / 已提交 N 个文件 等），中英字典同步。
 - [x] 新增 `--foreground` on `--muted` 对比度检查（身份胶囊）；`check-contrast.mjs` 通过。
 
-## 7. 验收记录
+## 7. 顶栏改版（0.7.1 第三部分）
+
+设计稿：[docs/design/mocks/topbar-redesign.html](design/mocks/topbar-redesign.html)（方案 A）。
+
+- [x] 顶栏统一 40px（`h-10`），左右内边距 12px；Pull / Push / 置顶工作流按钮统一 28px（`size="sm"`），与标签栏同一左基线。
+- [x] Push 改实心主色（`variant="default"`），Pull 保持描边；加载中的 Spinner 逻辑不变。
+- [x] 「打开」收成 28×28 图标按钮（`FolderOpen`，ghost），保留 tooltip 与 aria-label。
+- [x] 面包屑变成可点区域：点击打开「打开仓库」弹窗（`openModal = "choose"`），原生 `button` 支持键盘聚焦；hover 使用 `--hover`；父级目录优先省略，仓库名保留到 220px。
+- [x] ↑N ↓N 合并成同步 chip：24px 高、全圆角、`--muted` 底、10.5px tabular-nums；↑ 用 `--primary`，↓ 用 `--muted-foreground`；两者都为 0 时不渲染。
+- [x] chip 点击：ahead > 0 打开未推送菜单；ahead == 0 且 behind > 0 走 `doPull`（保留原有确认与错误处理）。未推送菜单里有待拉取时多显示一行「待拉取 N」。
+- [x] chip 是原生按钮，键盘可达，aria-label 走 i18n。
+- [x] 新建分支 / 工作流 / 刷新三颗图标裹进浅底容器（`--foreground` 5% 底、`--radius-sm`、1px padding、1px gap，内部按钮 26×26）；设置独立并用 1px 竖线隔开（两侧 4px）。
+- [x] `pinnedFlows` 渲染的置顶工作流按钮保留，只按 28px 新高度对齐。
+- [x] 标签栏激活 tab 改为卡片底 + 1px 边框 + 顶部 2px `--primary` 边线，未激活保持透明；hover 仍是 `--hover`。
+- [x] 动效只保留颜色 / 背景 / 边框过渡（`--dur-fast` + `--ease-out`），不做位移与缩放；hover 规则包在 `@media (hover: hover) and (pointer: fine)`，遵守 `prefers-reduced-motion`。
+- [x] 新增文案（切换仓库、同步状态、待拉取 N）中英字典同步，`check-i18n.mjs` 通过。
+- [ ] 桌面人工验收：
+  - 顶栏 40px、标签栏高度不变，两者左侧内容对齐；六个主题下顶栏不溢出。
+  - 「打开」按钮与面包屑都能打开「打开仓库」弹窗；面包屑可 Tab 聚焦，长路径先省略父级。
+  - 有未推送时点同步 chip 打开未推送菜单，菜单顶部出现「待拉取 N」；`ahead == 0 && behind > 0` 时点 chip 走 Pull 确认流程。
+  - Push 为实心主色，Pull 为描边；两者加载态都显示 Spinner 且禁用。
+  - 仓库内三颗图标在浅底容器内，设置单独用竖线隔开；置顶工作流按钮仍在且高度与其他按钮一致。
+  - 标签栏激活 tab 为卡片底 + 顶边主色线，未激活透明，hover 为淡色；深色 / Win7 / XP 下边线清楚可见。
+  - 系统开启「减少动态效果」后，顶栏与标签栏没有位移或缩放。
+
+## 8. 验收记录
 
 - [x] `pnpm verify`（契约检查、6 套主题对比度、i18n 扫描、`vue-tsc`、全部前端自检、`vite build`）。
 - [x] `cargo check --locked`。

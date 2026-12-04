@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>git-zen · 顶栏重设计（方案 A）</title>
+<style>
+  :root{
+    --background:#fafafa; --card:#ffffff; --muted:#f0f0f4;
+    --foreground:#1c1c23; --muted-foreground:#6c6c76; --border:#e4e4ea;
+    --primary:#6b5cf0; --primary-foreground:#ffffff;
+    --hover:color-mix(in srgb, var(--foreground) 6%, transparent);
+    --border-soft:color-mix(in srgb, var(--border) 70%, transparent);
+    --primary-soft:color-mix(in srgb, var(--primary) 14%, transparent);
+    --radius-xs:3px; --radius-sm:5px; --radius-md:7px;
+    --ease-out:cubic-bezier(0.22,1,0.36,1); --dur-fast:110ms; --dur-base:170ms;
+  }
+  [data-theme="dark"]{
+    --background:#101014; --card:#17171d; --muted:#1f1f27;
+    --foreground:#e8e8ee; --muted-foreground:#9494a1; --border:#2a2a34;
+    --primary:#8b7ff5; --primary-foreground:#12101c;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px;background:var(--background);color:var(--foreground);
+       font:13px/1.5 "Inter","Microsoft YaHei",system-ui,sans-serif}
+  h1{font-size:14px;font-weight:600;margin:0 0 2px}
+  .sub{color:var(--muted-foreground);font-size:12px;margin:0 0 18px}
+  .cap{font-size:11px;color:var(--muted-foreground);margin:0 0 6px}
+  .shell{border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--card);margin-bottom:16px}
+
+  /* 顶栏：40px 高，左右 12px */
+  header{height:40px;display:flex;align-items:center;gap:6px;padding:0 12px;
+         border-bottom:1px solid var(--border)}
+  .iconbtn{width:28px;height:28px;display:grid;place-items:center;border:0;background:transparent;
+           border-radius:var(--radius-sm);color:var(--muted-foreground);cursor:pointer;
+           transition:background-color var(--dur-fast) var(--ease-out),color var(--dur-fast) var(--ease-out)}
+  .iconbtn:hover{background:var(--hover);color:var(--foreground)}
+  .crumb{display:flex;align-items:baseline;gap:5px;font-size:12px;min-width:0;cursor:pointer;
+         padding:3px 6px;border-radius:var(--radius-sm);transition:background-color var(--dur-fast) var(--ease-out)}
+  .crumb:hover{background:var(--hover)}
+  .crumb .parent{color:var(--muted-foreground);max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .crumb .sep{color:var(--muted-foreground)}
+  .crumb .name{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
+  .spacer{flex:1}
+  .sync{height:24px;display:inline-flex;align-items:center;gap:6px;padding:0 8px;border:0;cursor:pointer;
+        border-radius:999px;background:var(--muted);color:var(--foreground);
+        font-size:10.5px;font-variant-numeric:tabular-nums;
+        transition:background-color var(--dur-fast) var(--ease-out)}
+  .sync:hover{background:var(--hover)}
+  .sync .up{color:var(--primary)}
+  .sync .down{color:var(--muted-foreground)}
+  .btn{height:28px;display:inline-flex;align-items:center;gap:5px;padding:0 10px;border:0;cursor:pointer;
+       border-radius:var(--radius-sm);font-size:12px;font-weight:500;background:transparent;color:var(--foreground);
+       box-shadow:inset 0 0 0 1px var(--border);
+       transition:background-color var(--dur-fast) var(--ease-out),box-shadow var(--dur-fast) var(--ease-out)}
+  .btn:hover{background:var(--hover)}
+  .btn.primary{background:var(--primary);color:var(--primary-foreground);font-weight:600;box-shadow:none}
+  .btn.primary:hover{filter:brightness(1.06)}
+  .group{display:inline-flex;align-items:center;gap:1px;padding:1px;border-radius:var(--radius-sm);
+         background:color-mix(in srgb,var(--foreground) 5%,transparent)}
+  .divider{width:1px;height:16px;background:var(--border);margin:0 4px;flex:0 0 auto}
+
+  /* 标签栏：28px，与顶栏同一 12px 左内边距 */
+  nav{height:32px;display:flex;align-items:flex-end;gap:2px;padding:0 12px;border-bottom:1px solid var(--border)}
+  .tab{height:28px;display:inline-flex;align-items:center;gap:6px;padding:0 10px;font-size:12px;
+       border:1px solid transparent;border-bottom:0;border-radius:6px 6px 0 0;color:var(--muted-foreground);cursor:pointer}
+  .tab.on{background:var(--card);border-color:var(--border);color:var(--foreground);
+          box-shadow:inset 0 2px 0 var(--primary)}
+  .tab .dot{width:5px;height:5px;border-radius:50%;background:var(--primary)}
+  .grp{height:28px;display:inline-flex;align-items:center;gap:5px;padding:0 8px;font-size:12px;color:var(--muted-foreground);cursor:pointer}
+  .grp .n{font-size:10px;background:var(--muted);border-radius:999px;padding:0 5px;line-height:15px}
+
+  /* 同步 chip 展开 */
+  .pop{width:260px;border:1px solid var(--border);border-radius:var(--radius-md);background:var(--card);
+       padding:6px;margin-top:8px}
+  .pop .hd{font-size:10.5px;color:var(--muted-foreground);padding:2px 6px 6px}
+  .pop .item{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:var(--radius-sm);font-size:12px;cursor:pointer}
+  .pop .item:hover{background:var(--hover)}
+  .pop .item .h{font-family:Consolas,monospace;font-size:10.5px;color:var(--muted-foreground)}
+  .pop .item .s{margin-left:auto;font-size:11px;color:var(--muted-foreground)}
+
+  .note{margin:18px 0 0;font-size:12px;line-height:1.75;color:var(--muted-foreground);max-width:760px}
+  .note b{color:var(--foreground)}
+  .note ul{margin:6px 0;padding-left:18px}
+</style>
+</head>
+<body>
+<h1>顶栏重设计 · 方案 A</h1>
+<p class="sub">真实尺寸：顶栏 40px、图标按钮 28px、同步 chip 24px；标签栏 32px。左内边距统一 12px。</p>
+
+<div class="shell">
+  <header>
+    <button class="iconbtn" title="打开仓库">▤</button>
+    <span class="crumb"><span class="parent">ans</span><span class="sep">›</span><span class="name">git-zen</span></span>
+    <span class="spacer"></span>
+    <button class="sync">↑3 <span class="down">↓2</span></button>
+    <button class="btn">↓ Pull</button>
+    <button class="btn primary">↑ Push</button>
+    <div class="group">
+      <button class="iconbtn" title="新建分支">⑂+</button>
+      <button class="iconbtn" title="工作流">⌥</button>
+      <button class="iconbtn" title="刷新">↻</button>
+    </div>
+    <span class="divider"></span>
+    <button class="iconbtn" title="设置">⚙</button>
+  </header>
+  <nav>
+    <span class="grp">📁 后台 <span class="n">6</span> ▾</span>
+    <span class="grp">📁 PWA <span class="n">5</span> ▾</span>
+    <span class="tab">h2o_ssr_webob</span>
+    <span class="tab">h2o_volume_surge</span>
+    <span class="tab">h2o_user_admin</span>
+    <span class="tab on"><span class="dot"></span>git-zen ×</span>
+  </nav>
+</div>
+
+<div class="shell" data-theme="dark" style="background:var(--background)">
+  <header style="background:var(--card)">
+    <button class="iconbtn">▤</button>
+    <span class="crumb"><span class="parent">ans</span><span class="sep">›</span><span class="name">git-zen</span></span>
+    <span class="spacer"></span>
+    <button class="sync">↑3 <span class="down">↓2</span></button>
+    <button class="btn">↓ Pull</button>
+    <button class="btn primary">↑ Push</button>
+    <div class="group">
+      <button class="iconbtn">⑂+</button><button class="iconbtn">⌥</button><button class="iconbtn">↻</button>
+    </div>
+    <span class="divider"></span>
+    <button class="iconbtn">⚙</button>
+  </header>
+  <nav style="background:var(--card)">
+    <span class="grp">📁 后台 <span class="n">6</span> ▾</span>
+    <span class="grp">📁 PWA <span class="n">5</span> ▾</span>
+    <span class="tab">h2o_ssr_webob</span>
+    <span class="tab">h2o_volume_surge</span>
+    <span class="tab on" style="background:var(--background)"><span class="dot"></span>git-zen ×</span>
+  </nav>
+</div>
+
+<p class="cap">同步 chip 展开（点一下就是原来的未推送列表 + 待拉取）</p>
+<div class="pop">
+  <div class="hd">待推送 3 · 待拉取 2</div>
+  <div class="item"><span class="h">a1b2c3d</span>fix: 修正价格联动<span class="s">2 分钟前</span></div>
+  <div class="item"><span class="h">e4f5g6h</span>feat: 新增 SKU 表单<span class="s">1 小时前</span></div>
+  <div class="item"><span class="h">i7j8k9l</span>docs: 补发布说明<span class="s">昨天</span></div>
+</div>
+
+<div class="note">
+  <p><b>改了什么</b></p>
+  <ul>
+    <li>Push 实心主色（唯一把改动送出去的动作用主色），Pull 保留描边；「起新分支」重复的文字按钮删掉，只留 ⑂+。</li>
+    <li>↑3 ↓2 合成一个 chip，两者都能点：点开同一份菜单，上半是待推送提交，下半是待拉取提示；未推送时 chip 的 ↑ 用主色。</li>
+    <li>仓库内三颗图标（新建分支 / 工作流 / 刷新）裹进一个浅底容器，设置单独用竖线隔开——分组靠容器而不是靠裸竖线。</li>
+    <li>顶栏 40px、按钮 28px、左内边距 12px 与标签栏对齐；激活 tab 改为主色 2px 上边线 + 卡片底，去掉整块紫色填充。</li>
+    <li>「打开」收成 28px 图标按钮，面包屑本身可点开仓库切换——省下一颗文字按钮的宽度。</li>
+  </ul>
+</div>
+</body>
+</html>

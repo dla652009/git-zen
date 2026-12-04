@@ -1724,7 +1724,14 @@ const tagHeaderMenu = ref<{ x: number; y: number } | null>(null);
 // ↑N 徽标下拉：徽标回归「指示 + 汇总入口」，破坏动作藏进菜单（仍有确认框兜底）
 const aheadMenu = ref<{ x: number; y: number } | null>(null);
 function aheadMenuItems(): MenuItem[] {
-  return [
+  const behind = status.value?.behind ?? 0;
+  const items: MenuItem[] = [];
+  // 待拉取的提交不在这个菜单里可操作（拉取走 Pull / chip），只作为同步状态的补充信息露出
+  if (behind > 0) {
+    items.push({ label: t("app.header.pendingPull", { count: behind }), disabled: true });
+    items.push({ separator: true, label: "" });
+  }
+  items.push(
     {
       label: t("app.ahead.aiReview", { count: status.value?.ahead ?? 0 }),
       fn: () => startReview(),
@@ -1732,7 +1739,20 @@ function aheadMenuItems(): MenuItem[] {
     // amend / 撤销提交后本地与远程分叉，普通 push 必被拒（non-fast-forward）——安全强推出口
     { label: t("app.ahead.forcePush"), fn: askForcePush },
     { label: t("app.ahead.discard"), danger: true, fn: askDiscardUnpushed },
-  ];
+  );
+  return items;
+}
+
+// 同步 chip：有未推送提交时打开列表，否则直接拉取（保留 doPull 自身的确认与错误处理）。
+// 菜单坐标从按钮本身量，键盘 Enter（clientX/Y 为 0）也能落在正确位置。
+function onSyncChipClick(e: MouseEvent) {
+  const ahead = status.value?.ahead ?? 0;
+  if (ahead > 0) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    aheadMenu.value = { x: r.left, y: r.bottom + 4 };
+    return;
+  }
+  if ((status.value?.behind ?? 0) > 0) doPull();
 }
 
 // 侧栏折叠：双击把手 / Ctrl+Shift+L|R，状态持久化
@@ -3110,19 +3130,31 @@ onUnmounted(() => {
     <!-- 自绘标题栏（decorations:false 之后窗口没有系统镶边）：拖动、双击最大化、三键都在这里 -->
     <TitleBar :title="windowTitle" />
     <!-- 窗口镶边（header / 标签栏 / footer）统一用卡片色，工作区回落画布色：
-         选项卡的「连着下面」才好成立 —— 激活页签跟内容同色，才像真的嵌进去 -->
-    <header class="flex items-center gap-1.5 border-b border-border bg-card px-3 py-2">
+         激活选项卡靠边框与顶部主色线表达选中，不再用底色接回内容区 -->
+    <header class="flex h-10 items-center gap-1.5 border-b border-border bg-card px-3">
+      <!-- 「打开仓库」收成图标按钮；面包屑本身可点，省下一颗文字按钮的宽度 -->
       <Tooltip :text="t('app.header.openRepo')">
-        <Button variant="ghost" :aria-label="t('app.header.openRepo')" @click="openModal = 'choose'">
+        <Button
+          variant="ghost"
+          size="icon"
+          class="h-7 w-7"
+          :aria-label="t('app.header.openRepo')"
+          @click="openModal = 'choose'"
+        >
           <FolderOpen class="size-3.5" />
-          {{ t("common.open") }}
         </Button>
       </Tooltip>
-      <Tooltip v-if="repoCrumb" :text="repo">
-        <span class="flex min-w-0 max-w-[420px] items-baseline gap-1.5 text-xs">
-          <span v-if="repoCrumb.parent" class="shrink-0 truncate text-muted-foreground">{{ repoCrumb.parent }}</span>
+      <Tooltip v-if="repoCrumb" :text="`${t('app.header.switchRepo')}\n${repo}`">
+        <button
+          type="button"
+          class="topbar-crumb flex min-w-0 cursor-pointer items-baseline gap-1.5 rounded-[var(--radius-sm)] border-0 bg-transparent px-1.5 py-0.5 text-xs outline-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+          :aria-label="t('app.header.switchRepo')"
+          @click="openModal = 'choose'"
+        >
+          <span v-if="repoCrumb.parent" class="max-w-[120px] min-w-0 shrink-[3] truncate text-muted-foreground">{{ repoCrumb.parent }}</span>
           <span v-if="repoCrumb.parent" class="shrink-0 text-muted-foreground">›</span>
-          <span class="truncate font-medium text-foreground">{{ repoCrumb.name }}</span>
+          <!-- 父级优先省略，仓库名保留到 220px：扫读时先认清当前仓库 -->
+          <span class="max-w-[220px] min-w-0 truncate font-medium text-foreground">{{ repoCrumb.name }}</span>
           <!-- 工作树身份：切到哪个目录后，顶栏必须能立刻回答「我现在在哪一份里」。
                只有真的有多份（count > 1）时才标 —— 单目录仓库标「主工作树」是噪音 -->
           <template v-if="currentWorktreeInfo && currentWorktreeInfo.count > 1">
@@ -3150,32 +3182,31 @@ onUnmounted(() => {
               "
             >{{ currentWorktreeInfo.isMain ? t("app.header.mainWorktree") : t("app.header.worktree") }}</span>
           </template>
-        </span>
+        </button>
       </Tooltip>
       <span v-else class="text-xs text-muted-foreground">{{ t("app.header.noRepo") }}</span>
       <span class="flex-1" />
-      <Badge v-if="status?.behind" variant="warning">↓{{ status.behind }}</Badge>
-      <Tooltip v-if="status?.ahead" :text="t('app.header.viewUnpushed')">
-        <button
-          class="cursor-pointer border-0 bg-transparent p-0"
-          :aria-label="t('app.header.unpushedMenu')"
-          @click.stop="aheadMenu = { x: $event.clientX, y: $event.clientY }"
-        >
-          <Badge variant="info" class="transition-shadow duration-fast hover:ring-1 hover:ring-[var(--badge-info-fg)]/45">↑{{ status.ahead }}</Badge>
-        </button>
-      </Tooltip>
-      <span class="mx-1 h-4 w-px bg-border" />
-      <!-- 顶部这排统一用默认高度：图标按钮是 h-8，文字按钮若用 sm(h-7) 会在同一行里
-           差 4px，对齐看得很明显；32px 也是更舒服的点击目标 -->
+      <!-- 同步 chip：↑ 与 ↓ 合成一颗，有未推送看列表，否则触发拉取 -->
+      <button
+        v-if="(status?.ahead ?? 0) > 0 || (status?.behind ?? 0) > 0"
+        type="button"
+        class="sync-chip flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-muted px-2 text-2xs tabular-nums text-foreground outline-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+        :aria-label="t('app.header.syncChip', { ahead: status?.ahead ?? 0, behind: status?.behind ?? 0 })"
+        @click.stop="onSyncChipClick"
+      >
+        <span v-if="status?.ahead" class="font-medium text-primary">↑{{ status.ahead }}</span>
+        <span v-if="status?.behind" class="text-muted-foreground">↓{{ status.behind }}</span>
+      </button>
       <Tooltip :text="t('app.header.pullTooltip')">
-        <Button :disabled="!repo || busy" @click="doPull">
+        <Button variant="secondary" size="sm" :disabled="!repo || busy" @click="doPull">
           <Spinner v-if="runningAction === 'pull'" :size="14" />
           <ArrowDownToLine v-else class="size-3.5" />
           Pull
         </Button>
       </Tooltip>
+      <!-- 推送是唯一把改动送出去的动作用主色；其余按钮保持描边 -->
       <Tooltip :text="t('app.header.pushTooltip')">
-        <Button :disabled="!repo || busy" @click="doPush">
+        <Button variant="default" size="sm" :disabled="!repo || busy" @click="doPush">
           <Spinner v-if="runningAction === 'push'" :size="14" />
           <ArrowUpFromLine v-else class="size-3.5" />
           Push
@@ -3183,44 +3214,57 @@ onUnmounted(() => {
       </Tooltip>
       <!-- 钉住的工作流（最多 3 个，在设置页勾）：常用流程不必每次展开下拉再点一次 -->
       <Tooltip v-for="w in pinnedFlows" :key="w.id" :text="t('app.header.runFlow', { name: w.name })">
-        <Button :disabled="!repo || busy" @click="runFlow(w)">
+        <Button size="sm" :disabled="!repo || busy" @click="runFlow(w)">
           <WorkflowIcon class="size-3.5 shrink-0" />
           <span class="max-w-[7rem] truncate">{{ w.name }}</span>
         </Button>
       </Tooltip>
-      <!-- 工具条分三段：状态徽标 / 同步与流程 / 纯图标动作。
-           段间用 1px 分隔线而不是更大的 gap —— 分组读得出来，又不会把按钮推散。
-           所有带文字的按钮统一 3.5 图标，纯图标按钮统一 4，图标与文字间距由 Button 的 gap-1.5 保证。 -->
-      <span class="mx-0.5 h-4 w-px shrink-0 bg-border" />
-      <Tooltip :text="t('app.header.workflow')">
-        <Button
-          variant="quiet"
-          size="icon"
-          :disabled="!repo || busy"
-          :aria-label="t('app.header.workflow')"
-          @click.stop="flowMenu = { x: $event.clientX, y: $event.clientY }"
-        >
-          <WorkflowIcon class="size-4" />
-        </Button>
-      </Tooltip>
-      <Tooltip :text="t('common.refresh')">
-        <Button
-          variant="quiet"
-          size="icon"
-          :disabled="!repo || busy || refreshing"
-          :aria-label="t('common.refresh')"
-          @click="doRefresh"
-        >
-          <RefreshCw class="size-4" :class="refreshing && 'animate-spin'" />
-        </Button>
-      </Tooltip>
-      <Tooltip :text="t('app.header.newBranch')">
-        <Button variant="quiet" size="icon" :disabled="!repo || busy" :aria-label="t('app.header.newBranch')" @click="openCreateBranch">
-          <GitBranchPlus class="size-4" />
-        </Button>
-      </Tooltip>
+      <!-- 仓库内三颗图标裹进浅底容器，分组靠容器而不是裸竖线 -->
+      <div
+        class="flex shrink-0 items-center gap-px rounded-[var(--radius-sm)] p-px"
+        :style="{ backgroundColor: 'color-mix(in srgb, var(--foreground) 5%, transparent)' }"
+      >
+        <Tooltip :text="t('app.header.newBranch')">
+          <Button
+            variant="quiet"
+            size="icon"
+            class="h-[26px] w-[26px]"
+            :disabled="!repo || busy"
+            :aria-label="t('app.header.newBranch')"
+            @click="openCreateBranch"
+          >
+            <GitBranchPlus class="size-4" />
+          </Button>
+        </Tooltip>
+        <Tooltip :text="t('app.header.workflow')">
+          <Button
+            variant="quiet"
+            size="icon"
+            class="h-[26px] w-[26px]"
+            :disabled="!repo || busy"
+            :aria-label="t('app.header.workflow')"
+            @click.stop="flowMenu = { x: $event.clientX, y: $event.clientY }"
+          >
+            <WorkflowIcon class="size-4" />
+          </Button>
+        </Tooltip>
+        <Tooltip :text="t('common.refresh')">
+          <Button
+            variant="quiet"
+            size="icon"
+            class="h-[26px] w-[26px]"
+            :disabled="!repo || busy || refreshing"
+            :aria-label="t('common.refresh')"
+            @click="doRefresh"
+          >
+            <RefreshCw class="size-4" :class="refreshing && 'animate-spin'" />
+          </Button>
+        </Tooltip>
+      </div>
+      <!-- 设置独立：竖线两侧各 4px -->
+      <span class="mx-1 h-4 w-px shrink-0 bg-border" />
       <Tooltip :text="t('app.header.settings')">
-        <Button variant="quiet" size="icon" :aria-label="t('app.header.settings')" @click="showSettings = true">
+        <Button variant="quiet" size="icon" class="h-7 w-7" :aria-label="t('app.header.settings')" @click="showSettings = true">
           <SettingsIcon class="size-4" />
         </Button>
       </Tooltip>
@@ -4272,5 +4316,29 @@ onUnmounted(() => {
 .fade-enter-from,
 .fade-leave-to {
   opacity: 0;
+}
+
+/* 顶栏：只过渡颜色/背景/边框，且悬停只在精细指针下生效 */
+.topbar-crumb,
+.sync-chip {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .topbar-crumb:hover,
+  .sync-chip:hover {
+    background-color: var(--hover);
+  }
+}
+/* 顶栏按钮不做按下缩放；时长与曲线统一走令牌 */
+header :deep(.gz-btn) {
+  transition-property: color, background-color, border-color;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease-out);
+}
+header :deep(.gz-btn:active) {
+  transform: none;
 }
 </style>
