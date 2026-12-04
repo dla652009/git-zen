@@ -1173,6 +1173,11 @@ function openRemoteSettings() {
   showSettingsTab.value = "remote";
   showSettings.value = true;
 }
+// 右栏身份胶囊：身份预设目前只有设置页这一个入口，点胶囊直接落到「用户信息」
+function openIdentitySettings() {
+  showSettingsTab.value = "user";
+  showSettings.value = true;
+}
 // 设置里保存了 origin：立即同步远程来源，再走统一刷新（上游/ahead 状态可能随之变化）。
 // 保存是异步的，期间用户可能切走仓库，旧仓库的地址不能写进当前仓库。
 function onRemoteChanged(savedRepo: string, url: string) {
@@ -3632,6 +3637,7 @@ onUnmounted(() => {
           @op-continue="doOpContinue"
           @action="(fn: () => Promise<unknown>) => run(fn)"
           @open-diff="(t: DiffTarget) => (diffState = { kind: 'file', target: t })"
+          @open-identity="openIdentitySettings"
           @file-history="(p: string) => (fileHistoryModal = p)"
           @file-blame="openBlameWorktree"
           @filter-history="(p: string) => (historyFilePath = p)"

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>git-zen · 右栏（变更 + 提交）重设计</title>
+<style>
+  /* 直取 src/style.css 的 light / dark 令牌 */
+  :root{
+    --background:#fafafa; --card:#ffffff; --muted:#f0f0f4;
+    --foreground:#1c1c23; --muted-foreground:#6c6c76; --border:#e4e4ea;
+    --primary:#6b5cf0; --primary-foreground:#ffffff;
+    --hover:color-mix(in srgb, var(--foreground) 6%, transparent);
+    --border-soft:color-mix(in srgb, var(--border) 70%, transparent);
+    --primary-soft:color-mix(in srgb, var(--primary) 14%, transparent);
+    --row-selected:color-mix(in srgb, var(--primary) 12%, transparent);
+    --radius-xs:3px; --radius-sm:5px; --radius-md:7px;
+    --ease-out:cubic-bezier(0.23,1,0.32,1);
+    --add:#3f9a5a; --del:#c4553f; --mod:#b7852a;
+  }
+  [data-theme="dark"]{
+    --background:#101014; --card:#17171d; --muted:#1f1f27;
+    --foreground:#e8e8ee; --muted-foreground:#9494a1; --border:#2a2a34;
+    --primary:#8b7ff5; --primary-foreground:#12101c;
+    --add:#6abf84; --del:#e08572; --mod:#d8ab53;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px;background:var(--background);color:var(--foreground);
+       font:13px/1.5 "Inter","Microsoft YaHei",system-ui,sans-serif}
+  h1{font-size:14px;font-weight:600;margin:0 0 2px}
+  .sub{color:var(--muted-foreground);font-size:12px;margin:0 0 20px}
+  .row{display:flex;gap:18px;flex-wrap:wrap}
+  .col{width:290px}
+  .cap{font-size:11px;color:var(--muted-foreground);margin:0 0 6px}
+  .panel{background:var(--card);border:1px solid var(--border);border-radius:8px;
+         height:640px;display:flex;flex-direction:column;overflow:hidden}
+
+  /* ---------- 工具条 ---------- */
+  .tools{display:flex;align-items:center;gap:6px;padding:8px 8px 6px}
+  .field{flex:1;height:28px;display:flex;align-items:center;gap:6px;padding:0 8px;
+         border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--muted-foreground);font-size:11.5px}
+  .ico{width:28px;height:28px;display:grid;place-items:center;border-radius:var(--radius-sm);
+       color:var(--muted-foreground);background:transparent;border:0;cursor:pointer;transition:background .12s,color .12s}
+  .ico:hover{background:var(--hover);color:var(--foreground)}
+  .ico.on{background:var(--primary-soft);color:var(--primary)}
+
+  /* ---------- 区块 ---------- */
+  .scroll{flex:1;overflow:auto;padding-bottom:4px}
+  .sec-head{height:26px;display:flex;align-items:center;gap:6px;padding:0 8px;cursor:pointer;
+            font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--muted-foreground)}
+  .sec-head .n{font-size:10.5px;font-weight:500;font-variant-numeric:tabular-nums;
+               background:var(--muted);border-radius:999px;padding:0 5px;line-height:15px;color:var(--muted-foreground)}
+  .sec-head .acts{margin-left:auto;display:flex;gap:2px;opacity:0;transition:opacity .12s}
+  .sec-head:hover .acts,.sec-head.always .acts{opacity:1}
+  .mini{width:24px;height:24px;display:grid;place-items:center;border-radius:var(--radius-sm);
+        border:0;background:transparent;color:var(--muted-foreground);cursor:pointer;transition:background .12s,color .12s}
+  .mini:hover{background:var(--hover);color:var(--foreground)}
+  .empty{height:26px;display:flex;align-items:center;padding:0 8px 0 26px;
+         font-size:11.5px;color:var(--muted-foreground)}
+  .file{height:30px;display:flex;align-items:center;gap:7px;padding:0 6px 0 10px;border-radius:var(--radius-sm);
+        margin:0 4px;cursor:pointer;transition:background .12s}
+  .file:hover{background:var(--hover)}
+  .file .dot{width:6px;height:6px;border-radius:50%;flex:0 0 auto}
+  .file .dir{font-size:11px;color:var(--muted-foreground);max-width:96px;overflow:hidden;
+             text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
+  .file .nm{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .file .act{margin-left:auto;opacity:0;transition:opacity .12s}
+  .file:hover .act{opacity:1}
+
+  /* ---------- 提交区 ---------- */
+  .commit{border-top:1px solid var(--border-soft);padding:8px 10px 10px;background:var(--card);
+          display:flex;flex-direction:column;gap:6px}
+  .c-head{display:flex;align-items:center;gap:6px}
+  .c-title{font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--muted-foreground)}
+  .ai{margin-left:auto;height:22px;padding:0 7px;display:inline-flex;align-items:center;gap:4px;
+      border-radius:999px;border:0;background:transparent;color:var(--muted-foreground);
+      font-size:11px;cursor:pointer;transition:background .12s,color .12s}
+  .ai:hover{background:var(--primary-soft);color:var(--primary)}
+  .id{height:22px;display:inline-flex;align-items:center;flex:0 1 auto;min-width:0;
+      padding:0 5px 0 8px;border-radius:999px;background:var(--muted);font-size:11px;
+      color:var(--foreground);cursor:pointer;transition:background .12s}
+  .id:hover{background:var(--hover)}
+  .id .nm{white-space:nowrap}
+  .id .em{flex:1;min-width:0;margin-left:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+          color:var(--muted-foreground);font-family:var(--mono,"SFMono-Regular",Consolas,monospace);font-size:10.5px}
+  .id svg{width:10px;height:10px;flex:0 0 auto;margin-left:6px;opacity:.55}
+  textarea{width:100%;min-height:62px;max-height:150px;resize:none;padding:8px;
+           border:1px solid transparent;border-radius:var(--radius-sm);background:var(--muted);
+           color:var(--foreground);font:12.5px/1.5 inherit;outline:none;
+           transition:background .12s,border-color .12s,box-shadow .12s}
+  textarea::placeholder{color:var(--muted-foreground)}
+  textarea:focus{background:var(--card);border-color:var(--primary);
+                 box-shadow:0 0 0 3px color-mix(in srgb,var(--primary) 16%,transparent)}
+  .c-foot{display:flex;align-items:center;gap:8px}
+  .sw{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted-foreground);cursor:pointer}
+  .track{width:26px;height:15px;border-radius:999px;background:var(--border);position:relative;transition:background .12s}
+  .track::after{content:"";position:absolute;top:2px;left:2px;width:11px;height:11px;border-radius:50%;
+                background:var(--card);transition:transform .16s var(--ease-out)}
+  .sw.on .track{background:var(--primary)}
+  .sw.on .track::after{transform:translateX(11px)}
+  .more{margin-left:auto}
+  .submit{width:100%;height:34px;border:0;border-radius:var(--radius-sm);
+          background:var(--primary);color:var(--primary-foreground);
+          font-size:12.5px;font-weight:600;cursor:pointer;transition:filter .12s,background .12s}
+  .submit:hover{filter:brightness(1.06)}
+  .submit.off{background:transparent;color:var(--muted-foreground);
+              box-shadow:inset 0 0 0 1px var(--border);cursor:default;font-weight:500}
+
+  /* ---------- 旧版参考 ---------- */
+  .old .field{height:30px}
+  .old .sec{font-size:13px;font-weight:600;padding:10px 10px 6px}
+  .old .empty-lg{height:60px;display:flex;align-items:center;padding:0 10px;font-size:13px;color:var(--foreground)}
+  .old .file{height:34px;padding-left:14px;font-size:13px}
+  .old .commit{border-top:1px solid var(--border);padding:10px;gap:8px}
+  .old .submit{background:color-mix(in srgb,var(--primary) 26%,var(--card));
+               color:color-mix(in srgb,var(--primary) 30%,var(--foreground))}
+  .note{margin:24px 0 0;max-width:760px;font-size:12px;line-height:1.75;color:var(--muted-foreground)}
+  .note b{color:var(--foreground)}
+  .note ol{margin:6px 0;padding-left:18px}
+</style>
+</head>
+<body>
+<h1>右栏重设计：把「变更列表」和「提交」各归其位</h1>
+<p class="sub">左＝现状（截图还原），右＝改后。同宽 290px，light 主题；深色用同一套令牌自动适配。</p>
+
+<div class="row">
+  <div class="col old">
+    <p class="cap">现状</p>
+    <div class="panel">
+      <div class="tools">
+        <div class="field">⌕ 过滤文件路径</div>
+        <button class="ico">≡</button><button class="ico">◑</button>
+      </div>
+      <div class="sec">已暂存</div>
+      <div class="empty-lg">无</div>
+      <div style="height:1px;background:var(--border);margin:4px 0"></div>
+      <div class="sec" style="display:flex;align-items:center;gap:6px">未暂存
+        <span class="n">1</span><span style="margin-left:auto;font-weight:400;font-size:12px">全部暂存</span><span>🗑</span></div>
+      <div class="file">▾ 📁 src/pages/modules/web…<span style="margin-left:auto">+</span></div>
+      <div class="file" style="padding-left:26px">📄 sku_form.vue<span style="margin-left:auto">+</span></div>
+      <div style="flex:1"></div>
+      <div class="commit">
+        <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600">提交信息<span style="font-weight:400;color:#8b7ff5">✦ AI 生成</span></div>
+        <div style="font-size:12px;color:var(--muted-foreground)">👤 提交身份 邓龙安 &lt;denglongan…</div>
+        <textarea placeholder="提交信息..."></textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted-foreground)">☐ 提交后推送到远程<span>…</span></div>
+        <button class="submit">提交</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="col">
+    <p class="cap">改后</p>
+    <div class="panel">
+      <div class="tools">
+        <div class="field">⌕ 过滤文件路径</div>
+        <button class="ico on">≡</button><button class="ico">◑</button>
+      </div>
+      <div class="scroll">
+        <div class="sec-head">▾ 未暂存 <span class="n">1</span>
+          <span class="acts"><button class="mini">⊞</button></span></div>
+        <div class="file"><span class="dot" style="background:var(--mod)"></span>
+          <span class="dir">…/modules/web</span><span class="nm">sku_form.vue</span>
+          <span class="act"><button class="mini">+</button></span></div>
+        <div class="sec-head">▾ 已暂存 <span class="n">0</span></div>
+        <div class="empty">暂无暂存改动</div>
+      </div>
+      <div class="commit">
+        <div class="c-head"><span class="id"><span class="nm">邓龙安</span><span class="em">denglongan@</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg></span><button class="ai">✦ AI 生成</button></div>
+        <textarea placeholder="这次改了什么？"></textarea>
+        <div class="c-foot">
+          <span class="sw"><span class="track"></span>提交后推送</span>
+          <button class="mini more">…</button>
+        </div>
+        <button class="submit off">没有暂存改动</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="col">
+    <p class="cap">改后（有暂存 + 深色）</p>
+    <div class="panel" data-theme="dark" style="background:var(--background)">
+      <div class="tools" style="background:var(--card)">
+        <div class="field">⌕ 过滤文件路径</div>
+        <button class="ico">≡</button><button class="ico">◑</button>
+      </div>
+      <div class="scroll" style="background:var(--card)">
+        <div class="sec-head">▾ 未暂存 <span class="n">2</span>
+          <span class="acts"><button class="mini">⊞</button></span></div>
+        <div class="file"><span class="dot" style="background:var(--mod)"></span>
+          <span class="dir">…/modules/web</span><span class="nm">sku_form.vue</span>
+          <span class="act"><button class="mini">+</button></span></div>
+        <div class="file"><span class="dot" style="background:var(--add)"></span>
+          <span class="dir">src/lib</span><span class="nm">price.ts</span>
+          <span class="act"><button class="mini">+</button></span></div>
+        <div class="sec-head">▾ 已暂存 <span class="n">1</span>
+          <span class="acts"><button class="mini">⊟</button><button class="mini">🗑</button></span></div>
+        <div class="file"><span class="dot" style="background:var(--add)"></span>
+          <span class="dir">src/api</span><span class="nm">sku.ts</span>
+          <span class="act"><button class="mini">−</button></span></div>
+      </div>
+      <div class="commit" style="background:var(--background)">
+        <div class="c-head"><span class="id"><span class="nm">邓龙安</span><span class="em">denglongan@</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg></span><button class="ai">✦ AI 生成</button></div>
+        <textarea placeholder="这次改了什么？">fix: 修正 SKU 表单价格联动</textarea>
+        <div class="c-foot">
+          <span class="sw on"><span class="track"></span>提交后推送</span>
+          <button class="mini more">…</button>
+        </div>
+        <button class="submit">提交 1 个文件</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="note">
+  <p><b>四件事让现在的右栏显得乱</b></p>
+  <ol>
+    <li>层级只有「粗体标题」一档：已暂存、未暂存、提交信息三个标题一样重，计数和操作图标挤在同一行，扫视时找不到入口。</li>
+    <li>空态太贵：已暂存为空也占 70px 写一个「无」，把真正要看的未暂存挤下去。</li>
+    <li>提交按钮是淡紫底 + 深紫字，看起来像禁用；而「全部暂存」「垃圾桶」两个图标又是常驻的，噪声和重点反了。</li>
+    <li>提交区被 flex 推到最底，中间大片空白没有归属；身份那一行用「👤 提交身份 邓龙安 &lt;denglongan…」把标签、名字、邮箱挤在一起，长邮箱只能硬截断。</li>
+  </ol>
+  <p><b>改法</b>：区块头降到 26px、11px 灰色 + 胶囊计数，操作按钮只在 hover 或计数>0 时出现；空态压成一行 26px；文件行加 6px 状态色点、目录段弱化成 11px 且从右向左截断（保留离文件名最近的一段）；提交区固定在底部、用 1px 分隔线与列表分层，身份变成可点胶囊，长邮箱中间省略；提交按钮在有暂存时是实心主色，无暂存时退成描边空态而不是「假按钮」。</p>
+</div>
+</body>
+</html>

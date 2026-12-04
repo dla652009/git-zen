@@ -878,8 +878,8 @@ body,
 }
 .row-enter-active {
   transition:
-    opacity var(--dur-base) var(--ease-out),
-    transform var(--dur-base) var(--ease-out);
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 /* 离场行脱离文档流：不再占位，兄弟行才能立刻上移并参与 FLIP。
    absolute 后宽度不再由流决定，所以用 left/right 钉住（0.375rem = 列表的 px-1.5），
@@ -897,11 +897,11 @@ body,
 }
 .row-enter-from {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translateY(6px);
 }
 .row-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translateY(-6px);
 }
 
 /* 分支树分组的折叠/展开（App.vue 一级分组 + BranchTree.vue 递归文件夹共用 <Transition name="collapse">）。

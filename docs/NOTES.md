@@ -2386,3 +2386,29 @@ Vue 组件走 Vite，仍可用 `@/i18n`。i18n 内部的运行时导入同样补
 **旧 prop 一起删**：`BranchTree` 的 `ordered` / `currentName` 只服务旧置顶行，胶囊带不再复用它，
 两个 prop 及递归透传都已删除；`treeBranches` 的 `dedupePinned` 参数也随「置顶组可收起」一起消失
 （胶囊带没有折叠态，搜索去重始终生效）。
+
+### 右栏改版：一条滚动区 + 胶囊化提交区
+
+0.7.1 第二部分按 `docs/design/mocks/changes-panel-redesign.html`（G2）重排右栏。两个区块不再各自
+滚动（旧实现给已暂存 `max-h-34%`、未暂存 `flex-1`），而是共用一条滚动区：区块头降成 26px，
+空态收成一行 26px，提交区继续钉在底部。这样做的好处是区块折叠可以复用 `.collapse` 的
+`grid-template-rows` 过渡，不必和 `flex-1` 抢高度；代价是已暂存不再有独立滚动条，文件很多时
+两个区块一起滚——这正是稿里「把真正要看的未暂存挤下去」的意图。
+
+**状态色点沿用现有语义令牌，不照抄稿里的琥珀/蓝**：稿中「修改=琥珀、重命名=蓝」与
+`src/style.css` 的 `--c-mod`（蓝）/`--c-ren`（紫）冲突，而约束是不新造 hex。色点因此与状态
+图标使用同一批令牌（新增 `--c-add`、修改 `--c-mod`、删除 `--c-del`、重命名 `--c-ren`、
+冲突 `--c-conf`），`check-contrast.mjs` 原有的「语义色对卡片/画布 ≥3:1」继续覆盖它们。
+删掉图标后状态信息由原生 `title` 与 `.sr-only` 文案保留，不只靠颜色。
+
+**身份胶囊没有单独的「预设弹窗」**：预设入口一直在设置 › 用户信息。点胶囊触发
+`openIdentity`，App 打开设置并落到 `user` 页，不复制一份弹窗；身份缺失 / 读取失败 /
+与预设不一致时，胶囊下方保留 10.5px 的警告行（颜色 `--c-conf`，完整原因进 `title`）。
+
+**提交按钮保留「可点」语义**：没有暂存时不再 `disabled`，而是描边空态；点击后由
+`onSubmitClick` 给出 `changes.commit.noStaged` / `needMessage` 的 toast，空输入不会被送到 git。
+键盘 `Ctrl+Enter` 仍走原校验，且不触发成功动效（只有鼠标点主按钮才闪 600ms 文案与 300ms 分隔线）。
+
+**动效只动颜色与透明度**：hover / 按下不缩放；区块折叠与 chevron 旋转共用 `--dur-base` +
+`--ease-out`；行进出场改用 `--dur-fast` 的 ±6px 位移；计数 0→1 闪一次 `--primary-soft`；
+`prefers-reduced-motion` 下去掉所有位移。所有新尺寸按 14px 根字号折算成 rem，字号 20 时等比放大。

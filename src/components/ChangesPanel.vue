@@ -1,13 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount, type Component } from "vue";
+import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
 import {
   Plus,
-  Undo2,
-  FilePlus,
-  FilePen,
-  FileMinus,
-  FileQuestion,
-  FileSymlink,
+  Minus,
   GitMerge,
   MoreHorizontal,
   RotateCcw,
@@ -22,7 +17,6 @@ import {
   List,
   Search,
   X,
-  User,
 } from "@lucide/vue";
 import * as api from "../gitApi";
 import { pushWithDefaultRemote } from "../remoteOps";
@@ -51,7 +45,6 @@ import {
 } from "../lib/fileDrag";
 import {
   Button,
-  Badge,
   Textarea,
   Tooltip,
   Spinner,
@@ -78,6 +71,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   action: [fn: () => Promise<unknown>];
   openDiff: [target: DiffTarget];
+  /** 点身份胶囊：App 侧打开设置里的身份预设（现有唯一入口） */
+  openIdentity: [];
   discard: [target: DiffTarget]; // 右键丢弃更改（App 侧二次确认）
   fileHistory: [path: string]; // 右键查看该文件历史
   fileBlame: [path: string]; // 右键查看该文件 blame
@@ -179,6 +174,26 @@ const identityTitle = computed(() => {
     lines.push(t("changes.identity.tipPresetMismatch", { preset: c.presetLabel ?? "" }));
   }
   return lines.join("\n");
+});
+
+// 胶囊里只放名字与邮箱；长邮箱靠 ellipsis 收尾，完整说明仍走 identityTitle
+const identityDisplay = computed(() => {
+  if (!props.repo) return { name: t("changes.identity.noRepo"), email: "" };
+  if (identityErr.value) return { name: t("changes.identity.loadFailed"), email: "" };
+  if (identity.value === null) return { name: t("changes.identity.loading"), email: "" };
+  const c = identityCmp.value;
+  return {
+    name: c.name || t("changes.identity.missingName"),
+    email: c.email || t("changes.identity.missingEmail"),
+  };
+});
+// 警告行：缺身份 / 读取失败 / 与关联预设不一致都要看得见（不能只藏在 title 里）
+const identityNotice = computed(() => {
+  if (!props.repo || identity.value === null) return "";
+  const c = identityCmp.value;
+  if (identityErr.value || identityWarning.value) return identityText.value;
+  if (c.source === "manual" && c.presetLabel) return identityText.value;
+  return "";
 });
 
 // ---- amend / 撤销上次提交：改写历史，确认框在 App 侧 ----
@@ -442,7 +457,13 @@ function onDragEnd() {
   }
 }
 
-onBeforeUnmount(stopDragListeners);
+onBeforeUnmount(() => {
+  stopDragListeners();
+  window.clearTimeout(stagedFlashTimer);
+  window.clearTimeout(unstagedFlashTimer);
+  window.clearTimeout(commitTextTimer);
+  window.clearTimeout(commitLineTimer);
+});
 
 // 未暂存文件右键菜单
 const fileCtx = ref<{
@@ -478,6 +499,45 @@ function toggleDir(key: string) {
   collapsedDirs.value = next;
 }
 
+// 两个区块各自折叠（只活在内存里，与目录折叠一致）。折叠后区块只剩 26px 区块头，
+// 列表不再占高；提交区仍然钉在底部。
+const stagedCollapsed = ref(false);
+const unstagedCollapsed = ref(false);
+
+// 计数 0→1 时让胶囊底色闪一次：数字本身不滚动，背景是唯一的变化信号
+const stagedFlash = ref(false);
+const unstagedFlash = ref(false);
+let stagedFlashTimer = 0;
+let unstagedFlashTimer = 0;
+function flashStaged() {
+  stagedFlash.value = false;
+  nextTick(() => {
+    stagedFlash.value = true;
+    window.clearTimeout(stagedFlashTimer);
+    stagedFlashTimer = window.setTimeout(() => (stagedFlash.value = false), 160);
+  });
+}
+function flashUnstaged() {
+  unstagedFlash.value = false;
+  nextTick(() => {
+    unstagedFlash.value = true;
+    window.clearTimeout(unstagedFlashTimer);
+    unstagedFlashTimer = window.setTimeout(() => (unstagedFlash.value = false), 160);
+  });
+}
+watch(
+  () => staged.value.length,
+  (n, prev) => {
+    if (prev === 0 && n > 0) flashStaged();
+  },
+);
+watch(
+  () => unstaged.value.length,
+  (n, prev) => {
+    if (prev === 0 && n > 0) flashUnstaged();
+  },
+);
+
 // 过滤框：树解决了「文件去哪了」，剩下的问题是「文件在哪」。
 // 过滤在建树之前做，所以不会留下空目录；命中时目录一律展开，否则命中的文件会被藏起来。
 const fileFilter = ref("");
@@ -487,6 +547,20 @@ const fileFilter = ref("");
 const flatView = computed(() => settings.changeView === "flat");
 function toggleChangeView() {
   settings.changeView = flatView.value ? "tree" : "flat";
+}
+
+// 文件行拆成「目录段 + 文件名」：目录段从右向左截断，保住离文件名最近的一段。
+// 目录树视图里层级已经由缩进和目录行表达，不再重复显示目录段。
+function pathParts(p: string): { dir: string; name: string } {
+  const i = p.lastIndexOf("/");
+  return i === -1 ? { dir: "", name: p } : { dir: p.slice(0, i), name: p.slice(i + 1) };
+}
+function rowDir(row: FileRow): string {
+  return row.kind === "file" && flatView.value ? pathParts(displayPath(row.item)).dir : "";
+}
+function rowName(row: FileRow): string {
+  if (row.kind !== "file") return row.label;
+  return flatView.value ? pathParts(displayPath(row.item)).name : row.label;
 }
 
 // pathOf 给的是 git 认的新路径；matchOf 额外把 porcelain 的原始串（重命名是 "old -> new"）
@@ -514,12 +588,12 @@ const unstagedRows = computed(() =>
 // 一次全传时 git 遇到任何一个读不了的文件（Windows 保留名 CON/AUX/NUL……、
 // 刚被别的程序删掉的、权限不足的）就会整批失败——其余正常的文件一个都没暂存上，
 // 用户还得自己找出是哪个坏。逐个跑则坏文件只影响它自己。
-async function stageAll(files: string[]) {
+async function stageAll(repo: string, files: string[]) {
   const failed: { path: string; msg: string }[] = [];
   let ok = 0;
   for (const path of files) {
     try {
-      await api.stage(props.repo, [path]);
+      await api.stage(repo, [path]);
       ok += 1;
     } catch (e) {
       failed.push({ path, msg: humanizeMsg(e) });
@@ -542,6 +616,28 @@ async function stageAll(files: string[]) {
       : `${tailName(worst.path)} — ${worst.msg}`,
     "warn",
   );
+}
+
+// 区块头批量操作：无内容时不发空命令（按钮始终在 DOM 里，只是默认透明）
+function unstageAll() {
+  if (!staged.value.length) return;
+  const repo = props.repo;
+  const paths = staged.value.map((f) => filePath(f));
+  const count = paths.length;
+  emit("action", async () => {
+    await api.unstage(repo, paths);
+    toast(t("changes.action.unstageCount", { count }));
+  });
+}
+function stageAllUnstaged() {
+  if (!unstaged.value.length) return;
+  const repo = props.repo;
+  const paths = unstaged.value.map((f) => filePath(f));
+  emit("action", () => stageAll(repo, paths));
+}
+function discardStagedAll() {
+  if (!staged.value.length) return;
+  askDiscardStaged();
 }
 
 // 目录行的暂存/取消暂存：git 的 pathspec 本来就认目录，把目录当路径传进去就会展开整棵子树
@@ -636,21 +732,21 @@ const opInfo = computed(() => {
   return m ? { ...m, left: props.op?.conflicts.length ?? 0 } : null;
 });
 
-// 状态 → 图标 + 颜色 + 文案键（descKey 在渲染时再取当前语言，模块级常量只建一次）
-const STATUS_META: Record<string, { icon: Component; cls: string; descKey: MessageKey }> = {
-  A: { icon: FilePlus, cls: "text-[var(--c-add)]", descKey: "changes.status.added" },
-  M: { icon: FilePen, cls: "text-[var(--c-mod)]", descKey: "changes.status.modified" },
-  D: { icon: FileMinus, cls: "text-[var(--c-del)]", descKey: "changes.status.deleted" },
-  R: { icon: FileSymlink, cls: "text-[var(--c-ren)]", descKey: "changes.status.renamed" },
-  "?": { icon: FileQuestion, cls: "text-[var(--c-conf)]", descKey: "changes.status.untracked" },
-  U: { icon: GitMerge, cls: "text-[var(--c-conf)]", descKey: "changes.status.conflict" },
+// 状态 → 色点 + 文案键（descKey 在渲染时再取当前语言，模块级常量只建一次）。
+// 色点与状态图标使用同一批语义令牌：新增绿、修改蓝、删除红、重命名紫、冲突琥珀。
+const STATUS_META: Record<string, { dot: string; descKey: MessageKey }> = {
+  A: { dot: "var(--c-add)", descKey: "changes.status.added" },
+  M: { dot: "var(--c-mod)", descKey: "changes.status.modified" },
+  D: { dot: "var(--c-del)", descKey: "changes.status.deleted" },
+  R: { dot: "var(--c-ren)", descKey: "changes.status.renamed" },
+  "?": { dot: "var(--c-add)", descKey: "changes.status.untracked" },
+  U: { dot: "var(--c-conf)", descKey: "changes.status.conflict" },
 };
 function statusMeta(f: StatusFile) {
   return (
     STATUS_META[label(f)] ?? {
-      icon: FilePen,
-      cls: "text-muted-foreground",
-      descKey: "changes.status.changed",
+      dot: "var(--muted-foreground)",
+      descKey: "changes.status.changed" as MessageKey,
     }
   );
 }
@@ -694,23 +790,64 @@ const canCommit = computed(
   () => !props.busy && staged.value.length > 0 && message.value.trim().length > 0
 );
 
-// 勾选「提交后推送到远程」时，提交完自动 push（无上游自动 -u）
+// 勾选「提交后推送」时，提交完自动 push（无上游自动 -u）
 const pushAfterCommit = ref(false);
+
+// 提交成功反馈：按钮文案交叉淡出成「已提交 N 个文件」，600ms 后回原；
+// 顶部 1px 分隔线同时闪一次。键盘 Ctrl+Enter 不触发这组动效。
+const committedCount = ref(0);
+const commitLineFlash = ref(false);
+let commitTextTimer = 0;
+let commitLineTimer = 0;
+const submitText = computed(() =>
+  committedCount.value
+    ? t("changes.commit.doneCount", { count: committedCount.value })
+    : staged.value.length
+      ? t("changes.commit.submitCountFiles", { count: staged.value.length })
+      : t("changes.commit.noStaged"),
+);
+const submitKey = computed(() =>
+  committedCount.value ? "done" : staged.value.length ? "count" : "empty",
+);
+function flashCommit(count: number) {
+  committedCount.value = count;
+  window.clearTimeout(commitTextTimer);
+  commitTextTimer = window.setTimeout(() => (committedCount.value = 0), 600);
+  commitLineFlash.value = false;
+  nextTick(() => (commitLineFlash.value = true));
+  window.clearTimeout(commitLineTimer);
+  commitLineTimer = window.setTimeout(() => (commitLineFlash.value = false), 300);
+}
 
 // 输入法组词中的 Ctrl+Enter 不该提交——此时 message 里还没有候选词
 function onCommitKeydown(e: KeyboardEvent) {
   if (e.isComposing) return;
   if (canCommit.value) doCommit();
 }
-function doCommit() {
+// 主按钮不再 disabled：无暂存 / 无信息时点它得到明确提示，而不是一个点不动的假按钮
+function onSubmitClick() {
+  if (props.busy) return;
+  if (!staged.value.length) {
+    toast(t("changes.commit.noStaged"), "warn");
+    return;
+  }
+  if (!message.value.trim()) {
+    toast(t("changes.commit.needMessage"), "warn");
+    return;
+  }
+  doCommit(true);
+}
+function doCommit(animate = false) {
   // 绑定仓库与分支：提交与推送之间用户可能切走选项卡（切仓库不拦 busy），
   // 而 props.repo 是响应式的 —— 第二次读取会拿到新仓库，改动就被推到别的仓库去了
   const repo = props.repo;
   const branch = props.status?.branch ?? "";
+  const count = staged.value.length;
   emit("action", async () => {
     await api.commit(repo, message.value);
     drafts.set(repo, ""); // 清的是这个仓库的草稿，不是「当前」仓库的
     if (pushAfterCommit.value) await pushWithDefaultRemote(repo, branch);
+    if (animate) flashCommit(count);
     toast(pushAfterCommit.value ? t("changes.commit.pushed") : t("changes.commit.committed"));
   });
 }
@@ -913,244 +1050,260 @@ async function genCommitMsg() {
       </Tooltip>
     </div>
 
-    <!-- 已暂存（整块是拖拽投放区：把未暂存文件拖进来即 stage） -->
-    <div ref="stagedZone" class="relative flex max-h-[34%] min-h-0 shrink-0 flex-col">
-    <div class="flex shrink-0 items-center gap-2 px-3 pt-3 pb-1.5">
-      <span class="text-xs font-semibold tracking-wide text-muted-foreground">{{ t("changes.section.staged") }}</span>
-      <!-- 计数只是数量，不是状态强调：暂存/未暂存都用中性徽标，
-           颜色留给冲突、删除等真正需要注意的行 -->
-      <Badge v-if="staged.length" variant="muted">{{ staged.length }}</Badge>
-      <!-- 全部取消暂存 -->
-      <Button
-        v-if="staged.length"
-        variant="ghost"
-        size="sm"
-        class="ml-auto h-6 px-1.5 text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground"
-        @click="
-          emit('action', async () => {
-            await api.unstage(repo, staged.map((f) => filePath(f)));
-            toast(t('changes.action.unstageCount', { count: staged.length }));
-          })
-        "
-      >
-        {{ t("changes.action.unstageAll") }}
-      </Button>
-      <Tooltip :text="t('changes.discardStaged.tooltip')">
-        <Button
-          v-if="staged.length"
-          variant="ghost"
-          size="icon"
-          class="h-6 w-6 text-muted-foreground hover:text-destructive"
-          :aria-label="t('changes.discardStaged.aria')"
-          @click="askDiscardStaged"
-        >
-          <Trash2 class="size-3.5" />
-        </Button>
-      </Tooltip>
-    </div>
-    <!-- TransitionGroup 负责列表内重排的 FLIP 与行的进出场；relative 给离场行的
-         position:absolute 提供包含块（行宽在 .row-leave-active 里钉住） -->
-    <TransitionGroup name="row" tag="ul" class="relative min-h-0 flex-1 overflow-y-auto px-1.5">
-      <template v-for="row in stagedRows" :key="row.key">
-        <!-- 目录行：点整行展开/收起，右侧按钮对整棵子树生效；拖拽按整目录处理 -->
-        <li
-          v-if="row.kind === 'dir'"
-          class="group/li flex w-full cursor-pointer items-center gap-1 rounded-sm py-1.5 pr-2 text-xs whitespace-nowrap transition-colors duration-fast hover:bg-hover focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
-          :class="drag?.active && drag.row === row && 'opacity-50'"
-          :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
-          tabindex="0"
-          role="button"
-          :aria-expanded="!row.collapsed"
-          @mousedown="onRowMouseDown($event, row, 'staged')"
-          @click="onDirClick(row.key)"
-          @keydown.enter.prevent="toggleDir(row.key)"
-          @keydown.space.prevent="toggleDir(row.key)"
-        >
-          <ChevronDown
-            class="size-3 shrink-0 text-muted-foreground transition-transform duration-fast"
-            :class="row.collapsed && '-rotate-90'"
-          />
-          <Folder class="size-3.5 shrink-0 text-muted-foreground" />
-          <Tooltip :text="t('changes.dir.pathCount', { path: row.path, count: row.count })">
-            <span class="truncate text-muted-foreground">{{ row.label }}</span>
-          </Tooltip>
-          <!-- 收起时才报数量：展开着就能看见里面有几个，再报一遍是噪音 -->
-          <span v-if="row.collapsed" class="shrink-0 text-2xs text-muted-foreground tabular-nums">{{ row.count }}</span>
-          <Tooltip :text="t('changes.dir.unstageAll')">
-            <Button
-              variant="ghost"
-              size="icon"
-              class="ml-auto size-6 shrink-0 opacity-60 transition-opacity duration-fast group-hover/li:opacity-100 hover:!opacity-100 focus-visible:opacity-100"
-              :aria-label="t('changes.file.unstageAria', { path: row.path })"
-              @click.stop="unstageDir(row)"
-            >
-              <Undo2 class="size-3.5" />
-            </Button>
-          </Tooltip>
-        </li>
-        <!-- 文件行：位置已经表达了目录，名字只显示文件名（完整路径在 tooltip 里） -->
-        <li
-          v-if="row.kind === 'file'"
-          class="group/li flex w-full cursor-pointer items-center gap-2 overflow-hidden rounded-sm py-1.5 pr-2 whitespace-nowrap transition-colors duration-fast"
-          :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
-          :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
-          @mousedown="onRowMouseDown($event, row, 'staged')"
-          @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: !isUnmerged(row.item), untracked: false, conflict: isUnmerged(row.item) }))"
-          @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: true, repo: props.repo }"
-        >
-          <component :is="statusMeta(row.item).icon" :class="statusMeta(row.item).cls" class="size-4 shrink-0" />
-          <Tooltip :text="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`">
-            <span class="truncate text-sm">
-              <template v-if="renameNames(row.item)">
-                <span class="line-through" :class="selKey === row.key ? 'text-foreground' : 'text-muted-foreground'">{{ renameNames(row.item)![0] }}</span>
-                → {{ renameNames(row.item)![1] }}
+    <!-- 变更列表：两个区块共用一条滚动区，提交区钉在底部。
+         区块头 26px 可折叠；文件行/目录行 30px，操作按钮 hover 或键盘聚焦时出现。 -->
+    <div class="min-h-0 flex-1 overflow-y-auto pb-1">
+      <!-- 已暂存（整块是拖拽投放区：把未暂存文件拖进来即 stage） -->
+      <section ref="stagedZone" class="changes-section relative">
+        <div class="group/head changes-sec-head">
+          <button
+            type="button"
+            class="sec-toggle"
+            :aria-expanded="!stagedCollapsed"
+            :aria-label="t('changes.section.toggleStaged')"
+            @click="stagedCollapsed = !stagedCollapsed"
+          >
+            <ChevronDown class="section-chevron" :class="stagedCollapsed && 'is-collapsed'" />
+            <span>{{ t("changes.section.staged") }}</span>
+            <span class="changes-count" :class="{ 'count-flash': stagedFlash }">{{ staged.length }}</span>
+          </button>
+          <span
+            class="sec-actions group-hover/head:opacity-100 group-focus-within/head:opacity-100"
+            :class="staged.length ? 'opacity-100' : 'opacity-0'"
+          >
+            <Tooltip :text="t('changes.action.unstageAll')">
+              <button
+                type="button"
+                class="mini-btn"
+                :aria-label="t('changes.action.unstageAll')"
+                @click="unstageAll"
+              >
+                <Minus class="size-3.5" />
+              </button>
+            </Tooltip>
+            <Tooltip :text="t('changes.discardStaged.tooltip')">
+              <button
+                type="button"
+                class="mini-btn hover:text-destructive"
+                :aria-label="t('changes.discardStaged.aria')"
+                @click="discardStagedAll"
+              >
+                <Trash2 class="size-3.5" />
+              </button>
+            </Tooltip>
+          </span>
+        </div>
+        <Transition name="collapse">
+          <div v-if="!stagedCollapsed" class="min-h-0">
+            <!-- TransitionGroup 负责列表内重排的 FLIP 与行的进出场；relative 给离场行的
+                 position:absolute 提供包含块（行宽在 .row-leave-active 里钉住） -->
+            <TransitionGroup name="row" tag="ul" class="relative">
+              <template v-for="row in stagedRows" :key="row.key">
+                <!-- 目录行：点整行展开/收起，右侧按钮对整棵子树生效；拖拽按整目录处理 -->
+                <li
+                  v-if="row.kind === 'dir'"
+                  class="changes-file group/li cursor-pointer"
+                  :class="drag?.active && drag.row === row && 'opacity-50'"
+                  :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
+                  :title="t('changes.dir.pathCount', { path: row.path, count: row.count })"
+                  tabindex="0"
+                  role="button"
+                  :aria-expanded="!row.collapsed"
+                  @mousedown="onRowMouseDown($event, row, 'staged')"
+                  @click="onDirClick(row.key)"
+                  @keydown.enter.prevent="toggleDir(row.key)"
+                  @keydown.space.prevent="toggleDir(row.key)"
+                >
+                  <ChevronDown class="section-chevron" :class="row.collapsed && 'is-collapsed'" />
+                  <Folder class="size-3.5 shrink-0 text-muted-foreground" />
+                  <span class="truncate text-xs text-muted-foreground">{{ row.label }}</span>
+                  <!-- 收起时才报数量：展开着就能看见里面有几个，再报一遍是噪音 -->
+                  <span v-if="row.collapsed" class="shrink-0 text-2xs text-muted-foreground tabular-nums">{{ row.count }}</span>
+                  <button
+                    type="button"
+                    class="changes-row-act group-hover/li:opacity-100 group-focus-within/li:opacity-100 focus-visible:opacity-100"
+                    :title="t('changes.dir.unstageAll')"
+                    :aria-label="t('changes.file.unstageAria', { path: row.path })"
+                    @click.stop="unstageDir(row)"
+                  >
+                    <Minus class="size-3.5" />
+                  </button>
+                </li>
+                <!-- 文件行：目录树里层级已由缩进表达；平铺视图补一段目录路径 -->
+                <li
+                  v-if="row.kind === 'file'"
+                  class="changes-file group/li"
+                  :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
+                  :style="{ paddingLeft: 10 + row.depth * 12 + 'px' }"
+                  :title="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`"
+                  @mousedown="onRowMouseDown($event, row, 'staged')"
+                  @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: !isUnmerged(row.item), untracked: false, conflict: isUnmerged(row.item) }))"
+                  @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: true, repo: props.repo }"
+                >
+                  <span class="changes-dot" :style="{ backgroundColor: statusMeta(row.item).dot }" aria-hidden="true" />
+                  <span class="sr-only">{{ t(statusMeta(row.item).descKey) }}</span>
+                  <span v-if="rowDir(row)" class="changes-dir">{{ rowDir(row) }}</span>
+                  <span class="changes-name">
+                    <template v-if="renameNames(row.item)">
+                      <span class="line-through text-muted-foreground">{{ renameNames(row.item)![0] }}</span>
+                      <span class="mx-0.5 text-muted-foreground">→</span>{{ renameNames(row.item)![1] }}
+                    </template>
+                    <template v-else>{{ rowName(row) }}</template>
+                  </span>
+                  <button
+                    type="button"
+                    class="changes-row-act group-hover/li:opacity-100 group-focus-within/li:opacity-100 focus-visible:opacity-100"
+                    :title="t('changes.file.unstage')"
+                    :aria-label="t('changes.file.unstageAria', { path: row.path })"
+                    @click.stop="emit('action', () => api.unstage(repo, [row.path]))"
+                  >
+                    <Minus class="size-3.5" />
+                  </button>
+                </li>
               </template>
-              <template v-else>{{ row.label }}</template>
-            </span>
-          </Tooltip>
-          <Tooltip :text="t('changes.file.unstage')">
-            <Button
-              variant="ghost"
-              size="icon"
-              class="ml-auto size-6 shrink-0 opacity-60 transition-opacity duration-fast group-hover/li:opacity-100 hover:!opacity-100 focus-visible:opacity-100"
-              :aria-label="t('changes.file.unstageAria', { path: row.path })"
-              @click.stop="emit('action', () => api.unstage(repo, [row.path]))"
-            >
-              <Undo2 class="size-3.5" />
-            </Button>
-          </Tooltip>
-        </li>
-      </template>
-      <!-- TransitionGroup 要求子节点都有 key：空态行也用固定 key，进出场跟着淡入淡出 -->
-      <li v-if="!staged.length" key="empty" class="px-3 py-1.5 text-xs text-muted-foreground">{{ t("common.none") }}</li>
-      <li v-else-if="!stagedRows.length" key="nomatch" class="px-3 py-1.5 text-xs text-muted-foreground">
-        {{ t("changes.empty.noMatch") }}
-      </li>
-    </TransitionGroup>
-    <div
-      v-if="drag?.active && drag.target === 'staged'"
-      class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/5 ring-2 ring-primary/60 ring-inset"
-      aria-hidden="true"
-    >
-      <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
-        {{ t("changes.drag.releaseToStage") }}
-      </span>
-    </div>
-    </div>
+              <!-- TransitionGroup 要求子节点都有 key：空态行也用固定 key，进出场跟着淡入淡出 -->
+              <li v-if="!staged.length" key="empty" class="changes-empty">{{ t("changes.section.stagedEmpty") }}</li>
+              <li v-else-if="!stagedRows.length" key="nomatch" class="changes-empty">
+                {{ t("changes.empty.noMatch") }}
+              </li>
+            </TransitionGroup>
+          </div>
+        </Transition>
+        <div
+          v-if="drag?.active && drag.target === 'staged'"
+          class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/5 ring-2 ring-primary/60 ring-inset"
+          aria-hidden="true"
+        >
+          <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
+            {{ t("changes.drag.releaseToStage") }}
+          </span>
+        </div>
+      </section>
 
-    <!-- 未暂存（整块是拖拽投放区：把已暂存文件拖回来即 unstage） -->
-    <div ref="unstagedZone" class="relative mt-2 flex min-h-0 flex-1 flex-col border-t border-border">
-    <div class="flex shrink-0 items-center gap-2 px-3 pt-3 pb-1.5">
-      <span class="text-xs font-semibold tracking-wide text-muted-foreground">{{ t("changes.section.unstaged") }}</span>
-      <!-- 普通变更不是危险状态：数量用中性徽标，红色只留给冲突与删除 -->
-      <Badge v-if="unstaged.length" variant="muted">{{ unstaged.length }}</Badge>
-      <Button
-        v-if="unstaged.length"
-        variant="ghost"
-        size="sm"
-        class="ml-auto h-6 px-1.5 text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground"
-        @click="emit('action', () => stageAll(unstaged.map((f) => filePath(f))))"
-      >
-        {{ t("changes.action.stageAll") }}
-      </Button>
-      <Tooltip :text="t('changes.stash.menuTooltip')">
-        <Button
-          variant="ghost"
-          size="icon"
-          class="h-6 w-6"
-          :class="!unstaged.length && 'ml-auto'"
-          :aria-label="t('changes.stash.menuAria')"
-          @click="toggleStashMenu"
-        >
-          <Archive class="size-3.5" />
-        </Button>
-      </Tooltip>
-    </div>
-    <TransitionGroup name="row" tag="ul" class="relative min-h-[80px] flex-1 overflow-y-auto px-1.5">
-      <template v-for="row in unstagedRows" :key="row.key">
-        <!-- 目录行：点整行展开/收起，右侧按钮对整棵子树生效；拖拽按整目录处理 -->
-        <li
-          v-if="row.kind === 'dir'"
-          class="group/li flex w-full cursor-pointer items-center gap-1 rounded-sm py-1.5 pr-2 text-xs whitespace-nowrap transition-colors duration-fast hover:bg-hover focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
-          :class="drag?.active && drag.row === row && 'opacity-50'"
-          :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
-          tabindex="0"
-          role="button"
-          :aria-expanded="!row.collapsed"
-          @mousedown="onRowMouseDown($event, row, 'unstaged')"
-          @click="onDirClick(row.key)"
-          @keydown.enter.prevent="toggleDir(row.key)"
-          @keydown.space.prevent="toggleDir(row.key)"
-        >
-          <ChevronDown
-            class="size-3 shrink-0 text-muted-foreground transition-transform duration-fast"
-            :class="row.collapsed && '-rotate-90'"
-          />
-          <Folder class="size-3.5 shrink-0 text-muted-foreground" />
-          <Tooltip :text="t('changes.dir.pathCount', { path: row.path, count: row.count })">
-            <span class="truncate text-muted-foreground">{{ row.label }}</span>
-          </Tooltip>
-          <!-- 收起时才报数量：展开着就能看见里面有几个，再报一遍是噪音 -->
-          <span v-if="row.collapsed" class="shrink-0 text-2xs text-muted-foreground tabular-nums">{{ row.count }}</span>
-          <Tooltip :text="t('changes.dir.stageAll')">
-            <Button
-              variant="ghost"
-              size="icon"
-              class="ml-auto size-6 shrink-0 opacity-60 transition-opacity duration-fast group-hover/li:opacity-100 hover:!opacity-100 focus-visible:opacity-100"
-              :aria-label="t('changes.file.stageAria', { path: row.path })"
-              @click.stop="stageDir(row)"
+      <!-- 未暂存（整块是拖拽投放区：把已暂存文件拖回来即 unstage） -->
+      <section ref="unstagedZone" class="changes-section relative">
+        <div class="group/head changes-sec-head">
+          <button
+            type="button"
+            class="sec-toggle"
+            :aria-expanded="!unstagedCollapsed"
+            :aria-label="t('changes.section.toggleUnstaged')"
+            @click="unstagedCollapsed = !unstagedCollapsed"
+          >
+            <ChevronDown class="section-chevron" :class="unstagedCollapsed && 'is-collapsed'" />
+            <span>{{ t("changes.section.unstaged") }}</span>
+            <span class="changes-count" :class="{ 'count-flash': unstagedFlash }">{{ unstaged.length }}</span>
+          </button>
+          <!-- 全部暂存随计数/hover 出现；Stash 是常驻入口，不参与自动隐藏 -->
+          <span
+            class="sec-actions group-hover/head:opacity-100 group-focus-within/head:opacity-100"
+            :class="unstaged.length ? 'opacity-100' : 'opacity-0'"
+          >
+            <Tooltip :text="t('changes.action.stageAll')">
+              <button
+                type="button"
+                class="mini-btn"
+                :aria-label="t('changes.action.stageAll')"
+                @click="stageAllUnstaged"
+              >
+                <Plus class="size-3.5" />
+              </button>
+            </Tooltip>
+          </span>
+          <Tooltip :text="t('changes.stash.menuTooltip')">
+            <button
+              type="button"
+              class="mini-btn sec-stash"
+              :aria-label="t('changes.stash.menuAria')"
+              @click="toggleStashMenu"
             >
-              <Plus class="size-3.5" />
-            </Button>
+              <Archive class="size-3.5" />
+            </button>
           </Tooltip>
-        </li>
-        <!-- 文件行：位置已经表达了目录，名字只显示文件名（完整路径在 tooltip 里） -->
-        <li
-          v-if="row.kind === 'file'"
-          class="group/li flex w-full cursor-pointer items-center gap-2 overflow-hidden rounded-sm py-1.5 pr-2 whitespace-nowrap transition-colors duration-fast"
-          :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
-          :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
-          @mousedown="onRowMouseDown($event, row, 'unstaged')"
-          @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: false, untracked: row.item.x === '?', conflict: isUnmerged(row.item) }))"
-          @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: false, repo: props.repo }"
-        >
-          <component :is="statusMeta(row.item).icon" :class="statusMeta(row.item).cls" class="size-4 shrink-0" />
-          <Tooltip :text="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`">
-            <span class="truncate text-sm">
-              <template v-if="renameNames(row.item)">
-                <span class="line-through" :class="selKey === row.key ? 'text-foreground' : 'text-muted-foreground'">{{ renameNames(row.item)![0] }}</span>
-                → {{ renameNames(row.item)![1] }}
+        </div>
+        <Transition name="collapse">
+          <div v-if="!unstagedCollapsed" class="min-h-0">
+            <TransitionGroup name="row" tag="ul" class="relative">
+              <template v-for="row in unstagedRows" :key="row.key">
+                <!-- 目录行：点整行展开/收起，右侧按钮对整棵子树生效；拖拽按整目录处理 -->
+                <li
+                  v-if="row.kind === 'dir'"
+                  class="changes-file group/li cursor-pointer"
+                  :class="drag?.active && drag.row === row && 'opacity-50'"
+                  :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
+                  :title="t('changes.dir.pathCount', { path: row.path, count: row.count })"
+                  tabindex="0"
+                  role="button"
+                  :aria-expanded="!row.collapsed"
+                  @mousedown="onRowMouseDown($event, row, 'unstaged')"
+                  @click="onDirClick(row.key)"
+                  @keydown.enter.prevent="toggleDir(row.key)"
+                  @keydown.space.prevent="toggleDir(row.key)"
+                >
+                  <ChevronDown class="section-chevron" :class="row.collapsed && 'is-collapsed'" />
+                  <Folder class="size-3.5 shrink-0 text-muted-foreground" />
+                  <span class="truncate text-xs text-muted-foreground">{{ row.label }}</span>
+                  <!-- 收起时才报数量：展开着就能看见里面有几个，再报一遍是噪音 -->
+                  <span v-if="row.collapsed" class="shrink-0 text-2xs text-muted-foreground tabular-nums">{{ row.count }}</span>
+                  <button
+                    type="button"
+                    class="changes-row-act group-hover/li:opacity-100 group-focus-within/li:opacity-100 focus-visible:opacity-100"
+                    :title="t('changes.dir.stageAll')"
+                    :aria-label="t('changes.file.stageAria', { path: row.path })"
+                    @click.stop="stageDir(row)"
+                  >
+                    <Plus class="size-3.5" />
+                  </button>
+                </li>
+                <!-- 文件行：目录树里层级已由缩进表达；平铺视图补一段目录路径 -->
+                <li
+                  v-if="row.kind === 'file'"
+                  class="changes-file group/li"
+                  :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
+                  :style="{ paddingLeft: 10 + row.depth * 12 + 'px' }"
+                  :title="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`"
+                  @mousedown="onRowMouseDown($event, row, 'unstaged')"
+                  @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: false, untracked: row.item.x === '?', conflict: isUnmerged(row.item) }))"
+                  @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: false, repo: props.repo }"
+                >
+                  <span class="changes-dot" :style="{ backgroundColor: statusMeta(row.item).dot }" aria-hidden="true" />
+                  <span class="sr-only">{{ t(statusMeta(row.item).descKey) }}</span>
+                  <span v-if="rowDir(row)" class="changes-dir">{{ rowDir(row) }}</span>
+                  <span class="changes-name">
+                    <template v-if="renameNames(row.item)">
+                      <span class="line-through text-muted-foreground">{{ renameNames(row.item)![0] }}</span>
+                      <span class="mx-0.5 text-muted-foreground">→</span>{{ renameNames(row.item)![1] }}
+                    </template>
+                    <template v-else>{{ rowName(row) }}</template>
+                  </span>
+                  <button
+                    type="button"
+                    class="changes-row-act group-hover/li:opacity-100 group-focus-within/li:opacity-100 focus-visible:opacity-100"
+                    :title="t('changes.file.stage')"
+                    :aria-label="t('changes.file.stageAria', { path: row.path })"
+                    @click.stop="emit('action', () => api.stage(repo, [row.path]))"
+                  >
+                    <Plus class="size-3.5" />
+                  </button>
+                </li>
               </template>
-              <template v-else>{{ row.label }}</template>
-            </span>
-          </Tooltip>
-          <Tooltip :text="t('changes.file.stage')">
-            <Button
-              variant="ghost"
-              size="icon"
-              class="ml-auto size-6 shrink-0 opacity-60 transition-opacity duration-fast group-hover/li:opacity-100 hover:!opacity-100 focus-visible:opacity-100"
-              :aria-label="t('changes.file.stageAria', { path: row.path })"
-              @click.stop="emit('action', () => api.stage(repo, [row.path]))"
-            >
-              <Plus class="size-3.5" />
-            </Button>
-          </Tooltip>
-        </li>
-      </template>
-      <li v-if="!unstaged.length" key="empty" class="px-3 py-1.5 text-xs text-muted-foreground">{{ t("common.none") }}</li>
-      <li v-else-if="!unstagedRows.length" key="nomatch" class="px-3 py-1.5 text-xs text-muted-foreground">
-        {{ t("changes.empty.noMatch") }}
-      </li>
-    </TransitionGroup>
-    <div
-      v-if="drag?.active && drag.target === 'unstaged'"
-      class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/5 ring-2 ring-primary/60 ring-inset"
-      aria-hidden="true"
-    >
-      <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
-        {{ t("changes.drag.releaseToUnstage") }}
-      </span>
-    </div>
+              <li v-if="!unstaged.length" key="empty" class="changes-empty">{{ t("common.none") }}</li>
+              <li v-else-if="!unstagedRows.length" key="nomatch" class="changes-empty">
+                {{ t("changes.empty.noMatch") }}
+              </li>
+            </TransitionGroup>
+          </div>
+        </Transition>
+        <div
+          v-if="drag?.active && drag.target === 'unstaged'"
+          class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/5 ring-2 ring-primary/60 ring-inset"
+          aria-hidden="true"
+        >
+          <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
+            {{ t("changes.drag.releaseToUnstage") }}
+          </span>
+        </div>
+      </section>
     </div>
 
     <!-- 文件右键菜单（ui/ContextMenu 统一渲染） -->
@@ -1198,99 +1351,121 @@ async function genCommitMsg() {
     />
     </Transition>
 
-    <!-- 提交区：固定底部卡片 -->
-    <div class="shrink-0 space-y-2 border-t border-border bg-card p-3">
-      <!-- 标题行把「提交信息」和 AI 入口放在同一层：AI 按钮原先浮在输入框右上角，
-           容易和正文抢注意力，也让输入区看起来没有标题。 -->
-      <div class="flex items-center gap-1.5">
-        <span class="text-xs font-semibold tracking-wide text-muted-foreground">{{ t("changes.commit.title") }}</span>
-        <span class="flex-1" />
+    <!-- 提交区：钉在底部，不随列表滚动。
+         第一行是身份胶囊 + AI；其余按 输入框 / 推送开关 + 更多 / 主按钮 四行排列。 -->
+    <div
+      class="changes-commit shrink-0 border-t bg-card"
+      :class="{ 'commit-line-flash': commitLineFlash }"
+    >
+      <div class="flex min-w-0 items-center gap-1.5">
+        <button
+          type="button"
+          class="identity-pill"
+          :title="identityTitle"
+          :aria-label="t('changes.commit.openIdentity', { name: identityDisplay.name })"
+          @click="emit('openIdentity')"
+        >
+          <span class="identity-name">{{ identityDisplay.name }}</span>
+          <span v-if="identityDisplay.email" class="identity-email">{{ identityDisplay.email }}</span>
+          <ChevronDown class="identity-chev" />
+        </button>
         <Tooltip :text="t('changes.commit.aiTooltip')">
-          <Button
-            variant="quiet"
-            size="sm"
-            class="h-6 gap-1 px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          <button
+            type="button"
+            class="ai-chip"
             :disabled="aiBusy || !staged.length || busy"
             :aria-label="t('changes.commit.aiTooltip')"
             @click="genCommitMsg"
           >
-            <Spinner v-if="aiBusy" :size="12" />
+            <Spinner v-if="aiBusy" :size="11" />
             <Sparkles v-else class="size-3 text-primary" />
             {{ t("changes.commit.aiButton") }}
-          </Button>
+          </button>
         </Tooltip>
       </div>
-      <!-- 实际生效的提交身份：不静默用空串；与预设不一致时如实标注来源 -->
-      <div
-        class="flex min-w-0 items-center gap-1.5 text-xs"
-        :class="identityWarning ? 'text-[var(--c-conf)]' : 'text-muted-foreground'"
-        :title="identityTitle"
-        aria-live="polite"
-      >
-        <User class="size-3 shrink-0" aria-hidden="true" />
-        <span class="shrink-0">{{ t("changes.commit.identity") }}</span>
-        <span class="truncate" :class="identityWarning ? '' : 'text-foreground'">{{ identityText }}</span>
-      </div>
+      <!-- 身份警告：缺失 / 读取失败 / 与预设不一致时始终可见，完整原因进 title -->
+      <Transition name="notice">
+        <p v-if="identityNotice" class="identity-notice" :title="identityTitle" aria-live="polite">
+          {{ identityNotice }}
+        </p>
+      </Transition>
       <!-- 字号钉在 text-fixed（固定 px，不跟随「设置 → 字号」）：这里是右栏最大的文字，
            跟着字号放大到 16-17px 会挤掉可见行数 -->
       <Textarea
         v-model="message"
-        rows="4"
-        class="text-fixed"
+        rows="3"
+        class="commit-textarea text-fixed"
         :placeholder="t('changes.commit.placeholder')"
         @keydown.ctrl.enter="onCommitKeydown"
       />
-      <div v-if="aiErr" class="flex items-start gap-1.5 text-xs leading-relaxed text-destructive">
-        <span class="flex-1 break-words">{{ aiErr }}</span>
-        <!-- 前置条件提示不给关闭按钮：它随条件达成自己消失，关掉反而把「没做的事」说成做了 -->
-        <button
-          v-if="!aiHint"
-          class="shrink-0 rounded-xs p-1 text-destructive transition-opacity duration-fast hover:opacity-60"
-          :aria-label="t('changes.commit.dismiss')"
-          @click="aiErr = ''"
-        >
-          <X class="size-3.5" />
-        </button>
-      </div>
+      <Transition name="notice">
+        <div v-if="aiErr" class="flex items-start gap-1.5 text-xs leading-relaxed text-destructive">
+          <span class="flex-1 break-words">{{ aiErr }}</span>
+          <!-- 前置条件提示不给关闭按钮：它随条件达成自己消失，关掉反而把「没做的事」说成做了 -->
+          <button
+            v-if="!aiHint"
+            class="shrink-0 rounded-xs p-1 text-destructive transition-opacity duration-fast hover:opacity-60"
+            :aria-label="t('changes.commit.dismiss')"
+            @click="aiErr = ''"
+          >
+            <X class="size-3.5" />
+          </button>
+        </div>
+      </Transition>
       <!-- 已有草稿时不静默覆盖：覆盖 / 保留，二选一 -->
-      <div
-        v-if="pendingMsg"
-        class="flex items-center gap-2 rounded-md border border-[var(--c-conf)]/40 bg-[var(--c-conf)]/10 px-2 py-1 text-xs"
-      >
-        <span class="flex-1">{{ t("changes.commit.overwritePrompt") }}</span>
-        <Button variant="secondary" size="sm" class="h-5 px-1.5 text-xs" @click="applyPending">{{ t("changes.commit.overwrite") }}</Button>
-        <Button variant="ghost" size="sm" class="h-5 px-1.5 text-xs" @click="pendingMsg = ''">{{ t("changes.commit.keep") }}</Button>
-      </div>
-      <!-- amend / 撤销上次提交都在改写历史，收进「⋯」菜单：图标常驻时认不出是干什么的，
-           而菜单项能带说明；两者确认框仍在 App 侧 -->
+      <Transition name="notice">
+        <div
+          v-if="pendingMsg"
+          class="flex items-center gap-2 rounded-md border border-[var(--c-conf)]/40 bg-[var(--c-conf)]/10 px-2 py-1 text-xs"
+        >
+          <span class="flex-1">{{ t("changes.commit.overwritePrompt") }}</span>
+          <Button variant="secondary" size="sm" class="h-5 px-1.5 text-xs" @click="applyPending">{{ t("changes.commit.overwrite") }}</Button>
+          <Button variant="ghost" size="sm" class="h-5 px-1.5 text-xs" @click="pendingMsg = ''">{{ t("changes.commit.keep") }}</Button>
+        </div>
+      </Transition>
+      <!-- 推送开关与「⋯」菜单：amend / 撤销上次提交收在菜单里，确认框仍在 App 侧 -->
       <div class="flex items-center gap-1.5">
-        <label class="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-          <input v-model="pushAfterCommit" type="checkbox" class="accent-[var(--primary)]" />
-          {{ t("changes.commit.pushAfter") }}
-        </label>
+        <button
+          type="button"
+          role="switch"
+          :aria-checked="pushAfterCommit"
+          class="push-switch"
+          @click="pushAfterCommit = !pushAfterCommit"
+        >
+          <span class="push-track" :class="pushAfterCommit && 'is-on'">
+            <span class="push-thumb" />
+          </span>
+          <span>{{ t("changes.commit.pushAfter") }}</span>
+        </button>
         <Tooltip :text="t('changes.commit.more')">
-          <Button
-            variant="ghost"
-            size="icon"
-            class="ml-auto size-8 shrink-0"
+          <button
+            type="button"
+            class="mini-btn ml-auto shrink-0"
             :aria-label="t('changes.commit.more')"
             @click="openCommitMenu"
           >
             <MoreHorizontal class="size-4" />
-          </Button>
+          </button>
         </Tooltip>
       </div>
-      <!-- 主按钮铺满整行：提交是这块区域唯一的终点动作，独占一行更好点；
-           快捷键不再写成按钮旁的小字（设置 › 快捷键里仍能查到）。 -->
-      <Button
-        variant="default"
-        class="w-full min-w-[7rem] px-5 tabular-nums"
-        :disabled="!canCommit"
-        @click="doCommit"
+      <!-- 主按钮铺满整行：有暂存时实心主色；没有暂存时退成描边空态，但仍可点击并给出提示 -->
+      <button
+        type="button"
+        class="submit-btn"
+        :class="staged.length || committedCount ? 'submit-on' : 'submit-off'"
+        :aria-busy="busy"
+        @click="onSubmitClick"
       >
-        <Spinner v-if="busy" :size="14" />
-        {{ busy ? t("changes.commit.busy") : staged.length ? t("changes.commit.submitCount", { count: staged.length }) : t("changes.commit.submit") }}
-      </Button>
+        <span v-if="busy" class="inline-flex items-center gap-1.5">
+          <Spinner :size="14" />
+          {{ t("changes.commit.busy") }}
+        </span>
+        <span v-else class="submit-label">
+          <Transition name="commit-fade">
+            <span :key="submitKey">{{ submitText }}</span>
+          </Transition>
+        </span>
+      </button>
       <Transition name="dlg">
       <ContextMenu
         v-if="commitMenuPos"
@@ -1453,3 +1628,408 @@ async function genCommitMsg() {
     </Transition>
   </div>
 </template>
+
+<style scoped>
+/* ── 区块头 ───────────────────────────────────────────────────────
+   26px 一行：chevron + 标题 + 胶囊计数；操作随计数 / hover / 键盘聚焦出现，
+   隐藏时只降透明度，按钮仍在 Tab 序列里。 */
+.changes-sec-head {
+  display: flex;
+  height: 1.8571rem; /* 26px @14 */
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0 0.5714rem; /* 8px */
+}
+.sec-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  align-items: center;
+  gap: 0.4286rem; /* 6px */
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.7857rem; /* 11px */
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: left;
+  cursor: pointer;
+}
+.sec-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.section-chevron {
+  width: 0.8571rem; /* 12px */
+  height: 0.8571rem;
+  flex: none;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.section-chevron.is-collapsed {
+  transform: rotate(-90deg);
+}
+.changes-count {
+  display: inline-flex;
+  height: 1.0714rem; /* 15px */
+  flex: none;
+  align-items: center;
+  padding: 0 0.3571rem; /* 5px */
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.75rem; /* 10.5px */
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.count-flash {
+  animation: changes-count-flash 120ms var(--ease-out);
+}
+@keyframes changes-count-flash {
+  from {
+    background-color: var(--primary-soft);
+  }
+  to {
+    background-color: var(--muted);
+  }
+}
+.sec-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.1429rem;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+/* 24px 小图标按钮：区块头、文件行、目录行共用 */
+.mini-btn,
+.changes-row-act {
+  display: grid;
+  width: 1.7143rem; /* 24px */
+  height: 1.7143rem;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.mini-btn:focus-visible,
+.changes-row-act:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+/* 行尾操作：默认透明，hover / 聚焦时才出现，但始终占位、始终可聚焦 */
+.changes-row-act {
+  margin-left: auto;
+  opacity: 0;
+}
+
+/* ── 空态 ───────────────────────────────────────────────────────── */
+.changes-empty {
+  display: flex;
+  height: 1.8571rem; /* 26px */
+  align-items: center;
+  padding: 0 0.5714rem 0 1.5714rem; /* 左缩进 22px */
+  color: var(--muted-foreground);
+  font-size: 0.8214rem; /* 11.5px */
+}
+
+/* ── 文件 / 目录行 ───────────────────────────────────────────────── */
+.changes-file {
+  display: flex;
+  height: 2.1429rem; /* 30px */
+  align-items: center;
+  gap: 0.5rem; /* 7px */
+  margin: 0 0.2857rem; /* 4px */
+  padding: 0 0.4286rem 0 0.7143rem; /* 6px / 10px，行首另有 depth 缩进 */
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.changes-dot {
+  width: 0.4286rem; /* 6px */
+  height: 0.4286rem;
+  flex: none;
+  border-radius: 999px;
+}
+.changes-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 6.8571rem; /* 96px */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* 从右向左截断：保住离文件名最近的一段（…/modules/web） */
+  direction: rtl;
+  text-align: left;
+  color: var(--muted-foreground);
+  font-size: 0.7857rem; /* 11px */
+}
+.changes-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+  font-size: 0.8929rem; /* 12.5px */
+}
+
+/* ── 提交区 ──────────────────────────────────────────────────────── */
+.changes-commit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4286rem; /* 6px */
+  padding: 0.5714rem 0.7143rem 0.7143rem; /* 8px 10px 10px */
+  border-top: 1px solid var(--border-soft);
+}
+.commit-line-flash {
+  animation: changes-commit-line 300ms var(--ease-out);
+}
+@keyframes changes-commit-line {
+  from {
+    border-top-color: color-mix(in srgb, var(--primary) 25%, transparent);
+  }
+}
+
+/* 身份胶囊：名字 → 邮箱（等宽、可省略）→ chevron */
+.identity-pill {
+  display: inline-flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 1.5714rem; /* 22px */
+  align-items: center;
+  padding: 0 0.3571rem 0 0.5714rem; /* 5px / 8px */
+  border: 0;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.identity-pill:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.identity-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.7857rem; /* 11px */
+}
+.identity-email {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: 0.4286rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 0.75rem; /* 10.5px */
+}
+.identity-chev {
+  width: 0.7143rem; /* 10px */
+  height: 0.7143rem;
+  flex: none;
+  margin-left: 0.4286rem;
+  opacity: 0.55;
+}
+.ai-chip {
+  display: inline-flex;
+  height: 1.5714rem; /* 22px */
+  flex: none;
+  align-items: center;
+  gap: 0.2857rem; /* 4px */
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.7857rem; /* 11px */
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.ai-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ai-chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.identity-notice {
+  margin: 0;
+  overflow: hidden;
+  color: var(--c-conf);
+  font-size: 0.75rem; /* 10.5px */
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 提交信息框：安静的内嵌底色，聚焦才抬起成卡片 */
+.commit-textarea {
+  min-height: 4.4286rem; /* 62px */
+  max-height: 10.7143rem; /* 150px */
+  padding: 0.5714rem; /* 8px */
+  resize: none;
+  border-color: transparent;
+  background: var(--muted);
+}
+.commit-textarea:focus-visible {
+  border-color: var(--primary);
+  background: var(--card);
+}
+
+/* 自绘开关：原生 button + role="switch"，Space / Enter 都能切 */
+.push-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4286rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 0.8214rem; /* 11.5px */
+  cursor: pointer;
+}
+.push-switch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+.push-track {
+  position: relative;
+  width: 1.8571rem; /* 26px */
+  height: 1.0714rem; /* 15px */
+  flex: none;
+  border-radius: 999px;
+  background: var(--switch-off-bg);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.push-track.is-on {
+  background: var(--primary);
+}
+.push-thumb {
+  position: absolute;
+  top: 0.1429rem; /* 2px */
+  left: 0.1429rem;
+  width: 0.7857rem; /* 11px */
+  height: 0.7857rem;
+  border-radius: 999px;
+  background: var(--card);
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.push-track.is-on .push-thumb {
+  transform: translateX(0.7857rem); /* 11px */
+}
+
+/* 提交按钮：有暂存实心主色；无暂存描边空态但仍可点击 */
+.submit-btn {
+  display: flex;
+  width: 100%;
+  height: 2.4286rem; /* 34px */
+  align-items: center;
+  justify-content: center;
+  gap: 0.4286rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-size: 0.8929rem; /* 12.5px */
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    filter var(--dur-fast) var(--ease-out);
+}
+.submit-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.submit-on {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.submit-off {
+  background: transparent;
+  color: var(--muted-foreground);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-weight: 500;
+}
+.submit-label {
+  display: grid;
+  place-items: center;
+}
+.submit-label > * {
+  grid-area: 1 / 1;
+}
+.commit-fade-enter-active,
+.commit-fade-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.commit-fade-enter-from,
+.commit-fade-leave-to {
+  opacity: 0;
+}
+
+/* 错误 / 警告行：淡入 + 轻微下移，退出反向 */
+.notice-enter-active,
+.notice-leave-active {
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out);
+}
+.notice-enter-from,
+.notice-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* hover 只在真有指针的设备上生效 */
+@media (hover: hover) and (pointer: fine) {
+  .mini-btn:hover,
+  .changes-row-act:hover {
+    background: var(--hover);
+    color: var(--foreground);
+  }
+  .identity-pill:hover {
+    background: var(--hover);
+  }
+  .ai-chip:not(:disabled):hover {
+    background: var(--primary-soft);
+    color: var(--primary);
+  }
+  .submit-on:hover {
+    filter: brightness(1.06);
+  }
+  .submit-off:hover {
+    background: var(--hover);
+  }
+}
+
+/* 减少动效：只保留颜色与透明度，不保留位移 */
+@media (prefers-reduced-motion: reduce) {
+  .notice-enter-from,
+  .notice-leave-to {
+    transform: none;
+  }
+}
+</style>
