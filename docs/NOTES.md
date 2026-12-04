@@ -2399,9 +2399,10 @@ Vue 组件走 Vite，仍可用 `@/i18n`。i18n 内部的运行时导入同样补
 `src/style.css` 的 `--c-mod`（蓝）/`--c-ren`（紫）冲突，而约束是不新造 hex。色点因此与状态
 图标使用同一批令牌（新增 `--c-add`、修改 `--c-mod`、删除 `--c-del`、重命名 `--c-ren`、
 冲突 `--c-conf`），`check-contrast.mjs` 原有的「语义色对卡片/画布 ≥3:1」继续覆盖它们。
-0.7.1 收尾时 6px 色点又换回按状态染色的 `FileText`（同一批令牌直接做 `color`）；图标比色点宽，
-文件行 gap 收成 6px、行首缩进减 0.3036rem，文件名起始 x 与改版前逐像素一致。状态文字仍由原生
-`title` 与 `.sr-only` 保留，不只靠颜色。
+0.7.1 收尾时 6px 色点换回按状态换的文件图标（A→`FilePlus`、M→`FilePen`、D→`FileMinus`、
+R→`FileSymlink`、?→`FileQuestion`、U→`GitMerge`，颜色走原 `--c-*` 令牌，未知回退 `FilePen` +
+muted）；图标比色点宽，文件行 gap 收成 6px、行首缩进减 0.3036rem，文件名起始 x 与改版前逐像素一致。
+状态文字仍由原生 `title` 与 `.sr-only` 保留，不只靠颜色。
 
 **身份胶囊没有单独的「预设弹窗」**：预设入口一直在设置 › 用户信息。点胶囊触发
 `openIdentity`，App 打开设置并落到 `user` 页，不复制一份弹窗；身份缺失 / 读取失败 /

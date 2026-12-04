@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
+import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount, type Component } from "vue";
 import {
   Plus,
   Minus,
@@ -13,7 +13,11 @@ import {
   Trash2,
   ChevronDown,
   Folder,
-  FileText,
+  FilePlus,
+  FilePen,
+  FileMinus,
+  FileQuestion,
+  FileSymlink,
   ListTree,
   List,
   Search,
@@ -733,20 +737,21 @@ const opInfo = computed(() => {
   return m ? { ...m, left: props.op?.conflicts.length ?? 0 } : null;
 });
 
-// 状态 → 色点 + 文案键（descKey 在渲染时再取当前语言，模块级常量只建一次）。
-// 色点与状态图标使用同一批语义令牌：新增绿、修改蓝、删除红、重命名紫、冲突琥珀。
-const STATUS_META: Record<string, { dot: string; descKey: MessageKey }> = {
-  A: { dot: "var(--c-add)", descKey: "changes.status.added" },
-  M: { dot: "var(--c-mod)", descKey: "changes.status.modified" },
-  D: { dot: "var(--c-del)", descKey: "changes.status.deleted" },
-  R: { dot: "var(--c-ren)", descKey: "changes.status.renamed" },
-  "?": { dot: "var(--c-add)", descKey: "changes.status.untracked" },
-  U: { dot: "var(--c-conf)", descKey: "changes.status.conflict" },
+// 状态 → 图标 + 颜色 + 文案键（descKey 在渲染时再取当前语言，模块级常量只建一次）。
+// 图标与状态色使用同一批语义令牌：新增绿、修改蓝、删除红、重命名紫、冲突琥珀。
+const STATUS_META: Record<string, { icon: Component; cls: string; descKey: MessageKey }> = {
+  A: { icon: FilePlus, cls: "text-[var(--c-add)]", descKey: "changes.status.added" },
+  M: { icon: FilePen, cls: "text-[var(--c-mod)]", descKey: "changes.status.modified" },
+  D: { icon: FileMinus, cls: "text-[var(--c-del)]", descKey: "changes.status.deleted" },
+  R: { icon: FileSymlink, cls: "text-[var(--c-ren)]", descKey: "changes.status.renamed" },
+  "?": { icon: FileQuestion, cls: "text-[var(--c-conf)]", descKey: "changes.status.untracked" },
+  U: { icon: GitMerge, cls: "text-[var(--c-conf)]", descKey: "changes.status.conflict" },
 };
 function statusMeta(f: StatusFile) {
   return (
     STATUS_META[label(f)] ?? {
-      dot: "var(--muted-foreground)",
+      icon: FilePen,
+      cls: "text-muted-foreground",
       descKey: "changes.status.changed" as MessageKey,
     }
   );
@@ -1141,9 +1146,10 @@ async function genCommitMsg() {
                   @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: !isUnmerged(row.item), untracked: false, conflict: isUnmerged(row.item) }))"
                   @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: true, repo: props.repo }"
                 >
-                  <FileText
+                  <component
+                    :is="statusMeta(row.item).icon"
+                    :class="statusMeta(row.item).cls"
                     class="size-3.5 shrink-0"
-                    :style="{ color: statusMeta(row.item).dot }"
                     aria-hidden="true"
                   />
                   <span class="sr-only">{{ t(statusMeta(row.item).descKey) }}</span>
@@ -1271,9 +1277,10 @@ async function genCommitMsg() {
                   @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: false, untracked: row.item.x === '?', conflict: isUnmerged(row.item) }))"
                   @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: false, repo: props.repo }"
                 >
-                  <FileText
+                  <component
+                    :is="statusMeta(row.item).icon"
+                    :class="statusMeta(row.item).cls"
                     class="size-3.5 shrink-0"
-                    :style="{ color: statusMeta(row.item).dot }"
                     aria-hidden="true"
                   />
                   <span class="sr-only">{{ t(statusMeta(row.item).descKey) }}</span>
@@ -1766,7 +1773,7 @@ async function genCommitMsg() {
   transition: background-color var(--dur-fast) var(--ease-out);
 }
 .changes-file--typed {
-  /* 状态点换成文件图标后：图标 0.875rem 比原 6px 色点宽 6.25px，
+  /* 状态点换成按状态的文件图标后：图标 0.875rem 比原 6px 色点宽 6.25px，
      gap 从 7px 收到 6px，行首缩进再减 0.3036rem（模板里 calc 补偿），
      文件名 / 目录段的起始 x 与改版前一致。目录行不带这个类，间距不变。 */
   gap: 0.4286rem; /* 6px */
