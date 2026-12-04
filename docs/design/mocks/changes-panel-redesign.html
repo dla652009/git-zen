@@ -59,7 +59,7 @@
   .file{height:30px;display:flex;align-items:center;gap:7px;padding:0 6px 0 10px;border-radius:var(--radius-sm);
         margin:0 4px;cursor:pointer;transition:background .12s}
   .file:hover{background:var(--hover)}
-  .file .dot{width:6px;height:6px;border-radius:50%;flex:0 0 auto}
+  .file .doc{width:12.25px;height:12.25px;flex:0 0 auto}
   .file .dir{font-size:11px;color:var(--muted-foreground);max-width:96px;overflow:hidden;
              text-overflow:ellipsis;white-space:nowrap;direction:rtl;text-align:left}
   .file .nm{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -158,7 +158,7 @@
       <div class="scroll">
         <div class="sec-head">▾ 未暂存 <span class="n">1</span>
           <span class="acts"><button class="mini">⊞</button></span></div>
-        <div class="file"><span class="dot" style="background:var(--mod)"></span>
+        <div class="file"><svg class="doc" style="color:var(--mod)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>
           <span class="dir">…/modules/web</span><span class="nm">sku_form.vue</span>
           <span class="act"><button class="mini">+</button></span></div>
         <div class="sec-head">▾ 已暂存 <span class="n">0</span></div>
@@ -186,15 +186,15 @@
       <div class="scroll" style="background:var(--card)">
         <div class="sec-head">▾ 未暂存 <span class="n">2</span>
           <span class="acts"><button class="mini">⊞</button></span></div>
-        <div class="file"><span class="dot" style="background:var(--mod)"></span>
+        <div class="file"><svg class="doc" style="color:var(--mod)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>
           <span class="dir">…/modules/web</span><span class="nm">sku_form.vue</span>
           <span class="act"><button class="mini">+</button></span></div>
-        <div class="file"><span class="dot" style="background:var(--add)"></span>
+        <div class="file"><svg class="doc" style="color:var(--add)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>
           <span class="dir">src/lib</span><span class="nm">price.ts</span>
           <span class="act"><button class="mini">+</button></span></div>
         <div class="sec-head">▾ 已暂存 <span class="n">1</span>
           <span class="acts"><button class="mini">⊟</button><button class="mini">🗑</button></span></div>
-        <div class="file"><span class="dot" style="background:var(--add)"></span>
+        <div class="file"><svg class="doc" style="color:var(--add)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>
           <span class="dir">src/api</span><span class="nm">sku.ts</span>
           <span class="act"><button class="mini">−</button></span></div>
       </div>
@@ -219,7 +219,7 @@
     <li>提交按钮是淡紫底 + 深紫字，看起来像禁用；而「全部暂存」「垃圾桶」两个图标又是常驻的，噪声和重点反了。</li>
     <li>提交区被 flex 推到最底，中间大片空白没有归属；身份那一行用「👤 提交身份 邓龙安 &lt;denglongan…」把标签、名字、邮箱挤在一起，长邮箱只能硬截断。</li>
   </ol>
-  <p><b>改法</b>：区块头降到 26px、11px 灰色 + 胶囊计数，操作按钮只在 hover 或计数>0 时出现；空态压成一行 26px；文件行加 6px 状态色点、目录段弱化成 11px 且从右向左截断（保留离文件名最近的一段）；提交区固定在底部、用 1px 分隔线与列表分层，身份变成可点胶囊，长邮箱中间省略；提交按钮在有暂存时是实心主色，无暂存时退成描边空态而不是「假按钮」。</p>
+  <p><b>改法</b>：区块头降到 26px、11px 灰色 + 胶囊计数，操作按钮只在 hover 或计数>0 时出现；空态压成一行 26px；文件行用按状态染色的文件类型图标、目录段弱化成 11px 且从右向左截断（保留离文件名最近的一段）；提交区固定在底部、用 1px 分隔线与列表分层，身份变成可点胶囊，长邮箱中间省略；提交按钮在有暂存时是实心主色，无暂存时退成描边空态而不是「假按钮」。</p>
 </div>
 </body>
 </html>

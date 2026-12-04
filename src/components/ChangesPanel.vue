@@ -13,6 +13,7 @@ import {
   Trash2,
   ChevronDown,
   Folder,
+  FileText,
   ListTree,
   List,
   Search,
@@ -1132,15 +1133,19 @@ async function genCommitMsg() {
                 <!-- 文件行：目录树里层级已由缩进表达；平铺视图补一段目录路径 -->
                 <li
                   v-if="row.kind === 'file'"
-                  class="changes-file group/li"
+                  class="changes-file changes-file--typed group/li"
                   :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
-                  :style="{ paddingLeft: 10 + row.depth * 12 + 'px' }"
+                  :style="{ paddingLeft: `calc(10px - 0.3036rem + ${row.depth * 12}px)` }"
                   :title="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`"
                   @mousedown="onRowMouseDown($event, row, 'staged')"
                   @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: !isUnmerged(row.item), untracked: false, conflict: isUnmerged(row.item) }))"
                   @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: true, repo: props.repo }"
                 >
-                  <span class="changes-dot" :style="{ backgroundColor: statusMeta(row.item).dot }" aria-hidden="true" />
+                  <FileText
+                    class="size-3.5 shrink-0"
+                    :style="{ color: statusMeta(row.item).dot }"
+                    aria-hidden="true"
+                  />
                   <span class="sr-only">{{ t(statusMeta(row.item).descKey) }}</span>
                   <span v-if="rowDir(row)" class="changes-dir">{{ rowDir(row) }}</span>
                   <span class="changes-name">
@@ -1258,15 +1263,19 @@ async function genCommitMsg() {
                 <!-- 文件行：目录树里层级已由缩进表达；平铺视图补一段目录路径 -->
                 <li
                   v-if="row.kind === 'file'"
-                  class="changes-file group/li"
+                  class="changes-file changes-file--typed group/li"
                   :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
-                  :style="{ paddingLeft: 10 + row.depth * 12 + 'px' }"
+                  :style="{ paddingLeft: `calc(10px - 0.3036rem + ${row.depth * 12}px)` }"
                   :title="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`"
                   @mousedown="onRowMouseDown($event, row, 'unstaged')"
                   @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: false, untracked: row.item.x === '?', conflict: isUnmerged(row.item) }))"
                   @contextmenu.prevent="fileCtx = { x: $event.clientX, y: $event.clientY, f: row.item, cached: false, repo: props.repo }"
                 >
-                  <span class="changes-dot" :style="{ backgroundColor: statusMeta(row.item).dot }" aria-hidden="true" />
+                  <FileText
+                    class="size-3.5 shrink-0"
+                    :style="{ color: statusMeta(row.item).dot }"
+                    aria-hidden="true"
+                  />
                   <span class="sr-only">{{ t(statusMeta(row.item).descKey) }}</span>
                   <span v-if="rowDir(row)" class="changes-dir">{{ rowDir(row) }}</span>
                   <span class="changes-name">
@@ -1756,11 +1765,11 @@ async function genCommitMsg() {
   cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-out);
 }
-.changes-dot {
-  width: 0.4286rem; /* 6px */
-  height: 0.4286rem;
-  flex: none;
-  border-radius: 999px;
+.changes-file--typed {
+  /* 状态点换成文件图标后：图标 0.875rem 比原 6px 色点宽 6.25px，
+     gap 从 7px 收到 6px，行首缩进再减 0.3036rem（模板里 calc 补偿），
+     文件名 / 目录段的起始 x 与改版前一致。目录行不带这个类，间距不变。 */
+  gap: 0.4286rem; /* 6px */
 }
 .changes-dir {
   flex: 0 1 auto;
