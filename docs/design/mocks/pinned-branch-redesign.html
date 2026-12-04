@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>git-zen · 本地分支置顶 重设计</title>
+<style>
+  /* 取 src/style.css 的 dark 主题令牌，保证与真实界面同色 */
+  :root{
+    --background:#101014; --card:#17171d; --muted:#1f1f27;
+    --foreground:#e8e8ee; --muted-foreground:#9494a1; --border:#2a2a34;
+    --primary:#8b7ff5; --primary-foreground:#12101c;
+    --hover:color-mix(in srgb, var(--foreground) 7%, transparent);
+    --border-soft:color-mix(in srgb, var(--border) 55%, transparent);
+    --primary-soft:color-mix(in srgb, var(--primary) 16%, transparent);
+    --row-selected-strong:color-mix(in srgb, var(--primary) 24%, transparent);
+    --row-h-branch:2.0714rem; --row-h-group:2.1429rem;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:28px;background:var(--background);color:var(--foreground);
+       font:14px/1.5 "Inter","Microsoft YaHei",system-ui,sans-serif}
+  h1{font-size:15px;font-weight:600;margin:0 0 4px}
+  .sub{color:var(--muted-foreground);font-size:12px;margin:0 0 24px}
+  .grid{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+  .col{width:250px}
+  .label{font-size:12px;color:var(--muted-foreground);margin:0 0 8px}
+  .label b{color:var(--foreground);font-weight:600}
+  .panel{background:var(--card);border:1px solid var(--border);border-radius:8px;overflow:hidden;
+         display:flex;flex-direction:column;height:420px}
+  .search{margin:8px;padding:0 8px;height:28px;display:flex;align-items:center;gap:6px;
+          border:1px solid var(--border);border-radius:6px;color:var(--muted-foreground);font-size:12px}
+  .group{height:var(--row-h-group);display:flex;align-items:center;gap:6px;padding:0 8px;
+         font-size:13px;font-weight:600;color:var(--foreground)}
+  .group .count{margin-left:auto;font-size:11px;font-weight:400;color:var(--muted-foreground)}
+  .row{height:var(--row-h-branch);display:flex;align-items:center;gap:6px;padding:0 8px 0 22px;
+       font-size:13px;color:var(--foreground);position:relative;white-space:nowrap}
+  .row.dim{color:var(--muted-foreground)}
+  .row.current{background:var(--row-selected-strong);border-radius:4px;margin:0 6px;padding-left:16px}
+  .tree{padding-left:22px}
+  .dot{margin-left:auto;display:flex;align-items:center;gap:2px;font-size:10px;color:var(--muted-foreground)}
+  .dot i{width:4px;height:4px;border-radius:50%;background:currentColor;display:block}
+  .sep{height:1px;background:var(--border-soft);margin:4px 8px}
+
+  /* ---------- A 胶囊带 ---------- */
+  .band{display:flex;flex-wrap:wrap;gap:5px;padding:6px 8px 8px}
+  .band .pin{width:12px;height:12px;color:var(--muted-foreground);flex:0 0 auto;margin-top:5px}
+  .chip{height:22px;max-width:170px;display:inline-flex;align-items:center;gap:5px;
+        padding:0 8px;border-radius:999px;background:var(--muted);border:1px solid transparent;
+        font-size:12px;color:var(--foreground);cursor:pointer;
+        transition:background .12s,border-color .12s,transform .12s}
+  .chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chip:hover{background:var(--hover);border-color:var(--border-soft)}
+  .chip:active{transform:scale(.97)}
+  .chip.on{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary) 34%,transparent);
+           color:color-mix(in srgb,var(--primary) 82%,var(--foreground))}
+  .chip.on::before{content:"";width:3px;height:11px;border-radius:2px;background:var(--primary)}
+
+  /* ---------- B 精简单行列表 ---------- */
+  .mini-group{height:24px;display:flex;align-items:center;gap:6px;padding:0 8px;
+              font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--muted-foreground)}
+  .pinrow{height:24px;display:flex;align-items:center;gap:6px;padding:0 8px;margin:0 6px;
+          border-radius:4px;font-size:12px;color:var(--foreground);position:relative;cursor:pointer}
+  .pinrow::before{content:"";position:absolute;left:0;top:6px;bottom:6px;width:2px;border-radius:1px;
+                  background:var(--border)}
+  .pinrow.on::before{background:var(--primary)}
+  .pinrow.on{background:var(--primary-soft)}
+  .pinrow:hover{background:var(--hover)}
+  .pinrow .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  /* ---------- C 当前 + 置顶 ---------- */
+  .now{display:flex;align-items:center;gap:6px;margin:8px;padding:0 8px;height:28px;
+       background:var(--primary-soft);border-radius:6px;font-size:12px;
+       color:color-mix(in srgb,var(--primary) 80%,var(--foreground))}
+  .now small{margin-left:auto;color:var(--muted-foreground);font-size:10px}
+
+  .note{margin:26px 0 0;max-width:820px;color:var(--muted-foreground);font-size:12px;line-height:1.7}
+  .note b{color:var(--foreground)}
+  .note li{margin:2px 0}
+</style>
+</head>
+<body>
+<h1>本地分支置顶 · 重设计（三选一）</h1>
+<p class="sub">深色主题真实令牌；行高 29px / 组头 30px 不变。每列都是 250px 侧栏的真实比例。</p>
+
+<div class="grid">
+
+  <!-- A -->
+  <div class="col">
+    <p class="label"><b>A · 置顶胶囊带</b>（推荐）</p>
+    <div class="panel">
+      <div class="search">⌕ 搜索分支</div>
+      <div class="band">
+        <svg class="pin" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 17v5"/><path d="M9 10.8V4h6v6.8l2.6 2.6a1 1 0 0 1-.7 1.7H7.1a1 1 0 0 1-.7-1.7L9 10.8Z"/></svg>
+        <button class="chip on"><span>main</span></button>
+        <button class="chip"><span>release/dev</span></button>
+        <button class="chip"><span>dla-feature/userhub-migration-base</span></button>
+        <button class="chip"><span>fix/login</span></button>
+      </div>
+      <div class="sep"></div>
+      <div class="group">▾ 本地<span class="count">4</span></div>
+      <div class="row current">main<span class="dot"><i></i>↑2</span></div>
+      <div class="row tree dim">release<span class="dot"><i></i>↓3</span></div>
+      <div class="row tree">dev</div>
+      <div class="row">fix/login</div>
+      <div class="row">feature/pay</div>
+      <div class="group">▸ 远程<span class="count">12</span></div>
+      <div class="group">▸ 标签</div>
+    </div>
+  </div>
+
+  <!-- B -->
+  <div class="col">
+    <p class="label"><b>B · 精简单行列表</b>（改动最小）</p>
+    <div class="panel">
+      <div class="search">⌕ 搜索分支</div>
+      <div class="mini-group"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 17v5"/><path d="M9 10.8V4h6v6.8l2.6 2.6a1 1 0 0 1-.7 1.7H7.1a1 1 0 0 1-.7-1.7L9 10.8Z"/></svg>4</div>
+      <div class="pinrow on"><span class="nm">main</span><span class="dot"><i></i>↑2</span></div>
+      <div class="pinrow"><span class="nm">release/dev</span><span class="dot"><i></i>↓3</span></div>
+      <div class="pinrow"><span class="nm">dla-feature/userhub-migration-base</span></div>
+      <div class="pinrow"><span class="nm">fix/login</span></div>
+      <div class="sep"></div>
+      <div class="group">▾ 本地<span class="count">4</span></div>
+      <div class="row current">main<span class="dot"><i></i>↑2</span></div>
+      <div class="row tree dim">release<span class="dot"><i></i>↓3</span></div>
+      <div class="row tree">dev</div>
+      <div class="row">fix/login</div>
+      <div class="row">feature/pay</div>
+      <div class="group">▸ 远程<span class="count">12</span></div>
+    </div>
+  </div>
+
+  <!-- C -->
+  <div class="col">
+    <p class="label"><b>C · 当前分支条 + 置顶</b></p>
+    <div class="panel">
+      <div class="search">⌕ 搜索分支</div>
+      <div class="now"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 3v12a3 3 0 0 0 3 3h6"/><circle cx="6" cy="3" r="1.6"/><circle cx="18" cy="18" r="2.2"/></svg>main<small>↑2 待推送</small></div>
+      <div class="band">
+        <button class="chip"><span>release/dev</span></button>
+        <button class="chip"><span>dla-feature/userhub-migration-base</span></button>
+        <button class="chip"><span>fix/login</span></button>
+      </div>
+      <div class="sep"></div>
+      <div class="group">▾ 本地<span class="count">4</span></div>
+      <div class="row current">main<span class="dot"><i></i>↑2</span></div>
+      <div class="row tree dim">release<span class="dot"><i></i>↓3</span></div>
+      <div class="row tree">dev</div>
+      <div class="row">fix/login</div>
+      <div class="group">▸ 远程<span class="count">12</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="note">
+  <p><b>为什么现在丑</b>：置顶区直接复用了分支树的行与组头，等于把同一份东西画了两遍；置顶行还显示完整路径，最长会顶到右边缘；没有置顶时整组消失，出现/消失都会推一下下面的组。</p>
+  <ul>
+    <li><b>A（推荐）</b>：胶囊带只用 22px 高、无「已置顶」标题，视觉权重明显低于树；当前分支的胶囊带主色左条 + 主色文字；长名 170px 截断 + title。数量多时换成两行但仍比列表省高。动效沿用 0.5.5：点击后高亮从旧胶囊滑到新胶囊（单一高亮层 transform 平移，120ms），切换失败回滚；取消置顶 120ms 淡出并收起高度。</li>
+    <li><b>B</b>：只在现有实现上收紧——组头缩成 Pin 图标 + 数字、行高 24px、左侧 2px 状态条、字号 12px、组间加 4px 分隔。改动最小，但「和树重复」的观感还在。</li>
+    <li><b>C</b>：多一条常驻「当前分支」条，置顶区排除当前分支。好处是不用找自己在哪，代价是占掉一行高度且与状态栏信息重复。</li>
+  </ul>
+  <p><b>三案共通</b>：置顶动作不触发 git 只会改偏好；右键菜单仍是「置顶 / 取消置顶」；搜索时同一分支只出现一次；置顶区在拖动侧栏宽度、字号 14/20、六套主题下都不换行错位。</p>
+</div>
+</body>
+</html>

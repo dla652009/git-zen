@@ -97,6 +97,16 @@
   --row-selected-strong: color-mix(in srgb, var(--primary) 24%, transparent);
   --focus-ring: color-mix(in srgb, var(--primary) 26%, transparent);
 
+  /* 置顶胶囊（App.vue）：普通项用极淡的前景叠加；当前项复用 --primary-soft。
+     当前项的底色也可能由 .branch-indicator 画（同色），这样从树行/旧胶囊滑过来时
+     是一块连续的色块，而不是两团色块交叉淡入。
+     文字没有照设计稿写 82% 主色：catppuccin-latte 的当前项底色上只有 3.97:1，
+     压到 45% 是六套主题 × 背景/卡片两种底都 ≥4.5:1 且仍保留主色倾向的上限。 */
+  --pin-chip-bg: color-mix(in srgb, var(--foreground) 6%, transparent);
+  --pin-chip-on-bg: var(--primary-soft);
+  --pin-chip-on-fg: color-mix(in srgb, var(--primary) 45%, var(--foreground));
+  --pin-chip-on-border: color-mix(in srgb, var(--primary) 34%, transparent);
+
   /* ── 遮罩 ───────────────────────────────────────────────────── */
   /* 深色主题用纯黑压暗；浅色主题在各自块里换成「不那么黑」的版本，否则像关机 */
   --scrim: color-mix(in srgb, #05050a 62%, transparent);
@@ -921,17 +931,93 @@ body,
   pointer-events: none; /* 退场期间不再响应悬停/点击 */
 }
 
-/* 分支侧栏「当前分支」高亮层（App.vue 的 .branch-indicator，位置由
-   composables/useBranchHighlight.ts 量出来后写进 transform）。
-   高亮从旧行滑到新行，行里的文字与徽章原地不动 —— 这也是行自己不再画选中底色的原因。
+/* 分支侧栏「当前分支」高亮层（App.vue 的 .branch-indicator，位置与尺寸由
+   composables/useBranchHighlight.ts 量出来后写进 style）。
+   高亮从旧锚点滑到新锚点，行/胶囊里的文字与徽章原地不动 —— 这也是它们自己不再画
+   选中底色的原因。锚点可能是整行（树）或胶囊（置顶区），宽高因此也参与过渡。
    过渡只在 [data-slide] 时挂上：搜索、折叠、换仓库这些「程序改状态」的落位必须瞬时，
-   有过渡的话会看见一块底色慢悠悠地爬过去。160ms / 稿里的 cubic-bezier(.77,0,.175,1)。
+   有过渡的话会看见一块底色慢悠悠地爬过去。120ms / 稿里的 cubic-bezier(0.2,0,0,1)。
    prefers-reduced-motion 由文件末尾的全局规则压到 0.01ms，不另写一遍。 */
-.branch-indicator {
-  height: var(--row-h-branch);
-}
 .branch-indicator[data-slide] {
-  transition: transform 160ms cubic-bezier(0.77, 0, 0.175, 1);
+  transition:
+    transform 120ms cubic-bezier(0.2, 0, 0, 1),
+    width 120ms cubic-bezier(0.2, 0, 0, 1),
+    height 120ms cubic-bezier(0.2, 0, 0, 1),
+    border-radius 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* 置顶胶囊带（App.vue）：22px 高、无组头，视觉权重明显低于分支树。
+   Pin 只做语义锚点；胶囊按点选顺序排列，长名截断、完整名进 title。
+   尺寸用 rem：字号 14/20 时整体等比放大，不会出现文字撑破固定高度。 */
+.pinned-band {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.3571rem; /* 5px @14 */
+  padding: 0.4286rem 0.5714rem 0.5714rem; /* 6px 8px 8px @14 */
+}
+.pinned-band > svg {
+  width: 0.8571rem; /* 12px @14 */
+  height: 0.8571rem;
+  margin-top: 0.3571rem; /* 与胶囊首行文字垂直居中对齐 */
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+.pinned-chip {
+  /* 高亮层是列表里的绝对定位元素；胶囊自己必须在它之上，文字才不会被盖住 */
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3571rem; /* 5px @14 */
+  min-width: 0;
+  max-width: 12.1429rem; /* 170px @14 */
+  height: 1.5714rem; /* 22px @14 */
+  padding: 0 0.5714rem; /* 8px @14 */
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--pin-chip-bg);
+  color: var(--foreground);
+  font-size: 0.8571rem; /* 12px @14 */
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 120ms var(--ease-out),
+    border-color 120ms var(--ease-out),
+    color 120ms var(--ease-out),
+    transform 12ms var(--ease-out);
+}
+.pinned-chip:hover {
+  background: var(--hover);
+  border-color: var(--border-soft);
+}
+.pinned-chip:active {
+  transform: scale(0.97);
+}
+.pinned-chip:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.pinned-chip.on {
+  background: var(--pin-chip-on-bg);
+  border-color: var(--pin-chip-on-border);
+  color: var(--pin-chip-on-fg);
+}
+/* 当前胶囊是高亮层的锚点时，底色交给高亮层画 —— 两层同色叠加会比设计稿更深，
+   也会让「从旧胶囊滑过来」的动效变成一次突兀的加色。 */
+.pinned-chip.on[data-branch-current] {
+  background: transparent;
+}
+.pinned-chip.on[data-branch-current]:hover {
+  background: var(--hover);
+}
+.pinned-chip.on::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 0.2143rem; /* 3px @14 */
+  height: 0.7143rem; /* 10px @14 */
+  border-radius: 2px;
+  background: var(--primary);
 }
 
 /* 切换仓库选项卡：左栏 / 历史 / 右栏三块 stagger 入场。
@@ -1036,6 +1122,14 @@ body,
     animation-duration: var(--dur-fast) !important;
   }
   .gz-btn:active {
+    transform: none !important;
+  }
+  /* 置顶胶囊：去掉按下缩放，只保留颜色过渡（切换当前项时仍能看出状态变化） */
+  .pinned-chip {
+    transition-property: background-color, border-color, color !important;
+    transition-duration: var(--dur-fast) !important;
+  }
+  .pinned-chip:active {
     transform: none !important;
   }
   .row-enter-from,

@@ -35,21 +35,11 @@ const props = withDefaults(
     /** 分支名 → 在**别的目录**检出它的工作树路径。
      *  这类分支点一下就切不过去，先标出来比等用户撞上 fatal 强。 */
     ownedElsewhere?: ReadonlyMap<string, string>;
-    /** 平铺模式下按传入顺序渲染（置顶区用），默认按完整分支名排序（原树用） */
-    ordered?: boolean;
-    /** 只给这个分支名的当前行打高亮锚点；不传 = 正常的当前分支行。
-     *  置顶区与原树可能同时渲染同一个当前分支，高亮必须跟随用户实际点击的那一处。 */
-    currentName?: string;
     /** 最近一次成功 Fetch 的相对时间文案（含空态「尚未获取」），进同步提示的 title */
     freshness?: string;
   }>(),
-  { depth: 0, flat: false, ordered: false, freshness: "" },
+  { depth: 0, flat: false, freshness: "" },
 );
-
-/** 这一行是否是高亮层要量的当前行（重复渲染时由 currentName 指定归属） */
-function marksCurrent(b: Branch): boolean {
-  return b.current && (props.currentName === undefined || b.name === props.currentName);
-}
 
 /** 这个分支是否已被别的目录占用；返回占用路径或空串 */
 function ownedBy(b: Branch): string {
@@ -68,8 +58,6 @@ function flatten(list: BNode[], out: BNode[] = []): BNode[] {
 }
 const flatLeaves = computed(() => {
   const leaves = flatten(props.nodes).filter((n) => !!n.branch);
-  // 置顶区按用户点选的顺序；原树平铺按完整分支名排序
-  if (props.ordered) return leaves;
   return leaves.sort((a, b) =>
     a.branch!.name.localeCompare(b.branch!.name, undefined, {
       numeric: true,
@@ -126,7 +114,7 @@ function toggle(path: string) {
         n.branch!.current ? 'font-semibold text-foreground' : 'hover:bg-hover'
       "
       :style="{ paddingLeft: rowPad + 'px' }"
-      :data-branch-current="marksCurrent(n.branch!) || undefined"
+      :data-branch-current="n.branch!.current || undefined"
       :title="branchTitle(n.branch!)"
       @click="onBranchClick(n.branch!)"
       @dblclick="onBranchDblClick(n.branch!)"
@@ -172,7 +160,6 @@ function toggle(path: string) {
               :nodes="n.children"
               :depth="depth + 1"
               :owned-elsewhere="props.ownedElsewhere"
-              :current-name="props.currentName"
               :freshness="props.freshness"
               @switch="emit('switch', $event)"
               @menu="(b, x, y) => emit('menu', b, x, y)"
@@ -191,7 +178,7 @@ function toggle(path: string) {
         n.branch?.current ? 'font-semibold text-foreground' : 'hover:bg-hover'
       "
       :style="{ paddingLeft: rowPad + 'px' }"
-      :data-branch-current="marksCurrent(n.branch!) || undefined"
+      :data-branch-current="n.branch?.current || undefined"
       :title="branchTitle(n.branch!)"
       @click="onBranchClick(n.branch!)"
       @dblclick="onBranchDblClick(n.branch!)"

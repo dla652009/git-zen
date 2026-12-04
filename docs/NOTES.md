@@ -2158,15 +2158,13 @@ OpenCode Go 的生成接口要求 `x-opencode-session` 与自有 `User-Agent`，
 会把刚在别处创建、尚未刷到本目录的置顶分支误删。
 
 **同一分支会同时出现在置顶区和原树里**（普通浏览有意保留原树位置），
-于是有两个 `[data-branch-current]` DOM 行。高亮层靠 `querySelector` 找第一行，
-不能让置顶区永远抢走 —— `BranchTree` 增加 `currentName` prop：传入时只有该名字的当前行打标记，
-不传时维持原行为。App 用 `pinCurrentName` 记录「这一下是从置顶行点的」；点击名只有在仍是
-当前分支时才当锚点 —— 切换失败回滚后 current 已变回旧分支，继续指向没切成的目标行会让高亮
-停在不存在的位置，最终落到当前分支实际渲染的那一行（原树优先，原树不渲染时用置顶行）。
-搜索时置顶结果从原树剔除（`treeBranches`），保证一次搜索只出现一次；置顶组收起时不剔除，
-否则匹配项会在两处都不显示。
+于是有两个 `[data-branch-current]` 锚点。0.7.1 起置顶区是胶囊带：锚点由 chip 自己打，
+`pinMarkerName` 决定这一下归谁 —— 点 chip 时 chip 抢到（`pinCurrentName`），切换失败回滚后
+点击名不再等于 current，锚点自动落回当前分支实际渲染的位置（原树优先，原树不渲染时用 chip）。
+`BranchTree` 不再有 `currentName` prop（旧实现为重复行加的），本地/远程树只按 `b.current` 打标记。
+搜索时置顶结果从原树剔除（`treeBranches`），保证一次搜索只出现一次。
 **补一条回落**：原树因为搜索去重、组收起或目录折叠不渲染当前分支时，锚点要交给仍在显示的
-置顶行（`branchVisibleInTree` + `pinHighlightName`），否则用户会看到选中底色整块消失。
+置顶 chip（`branchVisibleInTree` + `pinHighlightName`），否则用户会看到选中底色整块消失。
 
 ### 远程状态新鲜度：只记成功时刻，失败留就地重试
 
@@ -2363,3 +2361,28 @@ Vue 组件走 Vite，仍可用 `@/i18n`。i18n 内部的运行时导入同样补
 不直接展示。它放在 `src/i18n/messages/diff.ts` 并导出为 `STALE_PREVIEW_MARKER`：
 参数文案本身由 `diff.lines.stale` 提供，匹配标记留在字典文件里可以避免扫描器误报，
 也提醒后来者不要把它当 UI 文案改语言。
+
+### 置顶胶囊带：高亮要量几何，不只是 y
+
+0.7.1 把置顶区从「组头 + 复用分支树的行」换成胶囊带（设计稿方案 A）。旧实现里高亮层只量
+纵向偏移、横向固定 `inset-x-2`，因为锚点永远是整行；胶囊比行矮、也比行窄，只量 y 会让底色
+拖着一条整行色块压在 22px 的 chip 上。所以 `useBranchHighlight` 现在同时量
+`left / top / width / height`，树行量到整行、chip 量到胶囊本身，过渡也覆盖宽高与圆角
+（120ms，`cubic-bezier(0.2, 0, 0, 1)`）。滑动许可、pending 锁与折叠跟量的状态机不变。
+
+**当前 chip 的底色归高亮层画**：chip 自己是 `--primary-soft`，但作为锚点时会设成透明，
+让同一位置的 `.branch-indicator` 提供底色。否则两层半透明主色叠加会比设计稿深，切换时也
+看不到「一块色块滑过去」。当锚点落在原树行上时，chip 仍保留自己的 `--primary-soft` 底色，
+所以两处都能表示「当前分支」。
+
+**chip 文字没有照抄设计稿的 82% 主色**：在 catppuccin-latte 的当前项淡底上只有 3.97:1，
+低于 4.5:1。`--pin-chip-on-fg` 收到 45% 主色 + 55% 前景，是六套主题 × 背景/卡片两种底都
+达标的最高主色比例；`check-contrast.mjs` 因此新增了 24 项胶囊检查，防止以后调色只看了深色。
+
+**尺寸用 rem**：chip 高 22px、圆角、间距在 14px 字号下按设计稿折算成 rem；设置把根字号调到
+20px 时整体等比放大，不会出现固定 px 高度装不下变大的文字。窄侧栏靠 `min-width:0` 与
+`truncate` 截断，长名不横向溢出。
+
+**旧 prop 一起删**：`BranchTree` 的 `ordered` / `currentName` 只服务旧置顶行，胶囊带不再复用它，
+两个 prop 及递归透传都已删除；`treeBranches` 的 `dedupePinned` 参数也随「置顶组可收起」一起消失
+（胶囊带没有折叠态，搜索去重始终生效）。

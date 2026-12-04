@@ -142,11 +142,6 @@ assert.deepEqual(
   [],
   "不区分大小写的命中同样去重",
 );
-assert.deepEqual(
-  treeBranches(searchPins, all, "release", false).map((x) => x.name),
-  ["release/dev", "release/dev-old"],
-  "置顶组收起时不剔除，否则匹配项两处都不显示",
-);
 
 // ---- 坏存储里的原型成员名：不能让启动抛错或污染原型 ----
 const protoBad = parsePinStore(
@@ -172,7 +167,7 @@ assert.deepEqual(pinsOf(protoAdded, "__proto__"), ["p", "q"], "向原型名键�
 assert.equal(Object.getPrototypeOf(protoAdded), null, "追加后仍保持无原型");
 assert.deepEqual(pinsOf(parsePinStore(null), "constructor"), [], "空存储读取原型成员名不崩");
 
-// ---- 当前分支在原树不渲染时，高亮锚点交给置顶行 ----
+// ---- 当前分支在原树不渲染时，高亮锚点交给置顶胶囊 ----
 const cur = b("release/dev", { current: true });
 assert.equal(branchVisibleInTree(cur, [cur], new Set(), "tree"), true, "正常树视图可见");
 assert.equal(
@@ -191,9 +186,9 @@ assert.equal(
   "平铺模式没有目录层",
 );
 assert.equal(branchVisibleInTree(cur, [], new Set(), "tree"), false, "搜索去重后原树没有它");
-assert.equal(pinHighlightName("", cur, false), "release/dev", "原树不渲染时交给置顶行");
+assert.equal(pinHighlightName("", cur, false), "release/dev", "原树不渲染时交给置顶胶囊");
 assert.equal(pinHighlightName("", cur, true), "", "原树渲染时仍由原树行打锚点");
-assert.equal(pinHighlightName("release/dev", cur, true), "release/dev", "点击入口仍是当前分支时优先置顶行");
+assert.equal(pinHighlightName("release/dev", cur, true), "release/dev", "点击入口仍是当前分支时优先置顶胶囊");
 assert.equal(
   pinHighlightName("main", cur, false),
   "release/dev",

@@ -334,9 +334,34 @@ function selectionBackground(tokens, tokenName, base) {
   return tint.map((v, i) => Math.round(v * pct + base[i] * (1 - pct)));
 }
 
+/**
+ * 把一条颜色令牌解析成不透明颜色。支持：
+ * - 显式色值（Win7 / XP 的皮肤色）；
+ * - color-mix(in srgb, A p%, transparent) —— 需要提供 base 作为合成底；
+ * - color-mix(in srgb, A p%, B) —— A / B 可以是 var() 或色值。
+ */
+function mixToken(tokens, name, base) {
+  const raw = resolveToken(tokens, name);
+  if (!raw) return null;
+  const solid = parseColor(raw);
+  if (solid) return solid;
+  const m = raw.match(
+    /color-mix\(\s*in srgb\s*,\s*(var\(\s*--[\w-]+\s*\)|#[0-9a-fA-F]{3,6})\s+([\d.]+)%\s*,\s*(transparent|var\(\s*--[\w-]+\s*\)|#[0-9a-fA-F]{3,6})\s*\)/,
+  );
+  if (!m) return null;
+  const colorOf = (v) => {
+    const ref = v.match(/^var\(\s*(--[\w-]+)\s*\)$/);
+    return parseColor(ref ? resolveToken(tokens, ref[1]) : v);
+  };
+  const a = colorOf(m[1]);
+  const b = m[3] === "transparent" ? base : colorOf(m[3]);
+  if (!a || !b) return null;
+  const pct = Number(m[2]) / 100;
+  return a.map((v, i) => Math.round(v * pct + b[i] * (1 - pct)));
+}
+
 const rootTokens = themes.get("dark") ?? new Map();
-let selectionChecks = 0;
-for (const [themeName, tokens] of themes) {
+let selectionChecks = 0;for (const [themeName, tokens] of themes) {
   // 新令牌只在 :root 定义一次；其余主题靠 CSS 继承。检查时也要按同样规则合并。
   const merged = new Map([...rootTokens, ...tokens]);
   const fg = parseColor(resolveToken(merged, "--foreground"));
@@ -365,10 +390,64 @@ for (const [themeName, tokens] of themes) {
   }
 }
 
+// ---------- 置顶胶囊：普通项与当前项的底都是半透明叠加，必须按合成后的颜色算 ----------
+// 普通项 = --pin-chip-bg（前景 6%）压在侧栏底上；当前项 = --pin-chip-on-bg（--primary-soft）
+// 压在同一底上，文字用 --pin-chip-on-fg（主色 82% + 前景）。胶囊直接叠在 --background / --card
+// 之上（分支侧栏不另设底色），两种底都要够 4.5:1。
+const PIN_CHIP_TEXT_MIN = 4.5;
+let pinChipChecks = 0;
+for (const [themeName, tokens] of themes) {
+  const merged = new Map([...rootTokens, ...tokens]);
+  const fg = parseColor(resolveToken(merged, "--foreground"));
+  const onFg = mixToken(merged, "--pin-chip-on-fg");
+  if (!fg || !onFg) {
+    failures.push({
+      theme: themeName,
+      fgLabel: !fg ? "--foreground" : "--pin-chip-on-fg",
+      bgLabel: "（token 缺失）",
+      value: "—",
+      min: "存在",
+    });
+    continue;
+  }
+  for (const baseName of ["--background", "--card"]) {
+    const base = parseColor(resolveToken(merged, baseName));
+    if (!base) continue;
+    const bg = mixToken(merged, "--pin-chip-bg", base);
+    const onBg = mixToken(merged, "--pin-chip-on-bg", base);
+    if (!bg || !onBg) {
+      failures.push({
+        theme: themeName,
+        fgLabel: !bg ? "--pin-chip-bg" : "--pin-chip-on-bg",
+        bgLabel: baseName,
+        value: "—",
+        min: "可解析",
+      });
+      continue;
+    }
+    pinChipChecks += 2;
+    check(themeName, "--foreground", `--pin-chip-bg over ${baseName}`, fg, bg, PIN_CHIP_TEXT_MIN);
+    check(
+      themeName,
+      "--pin-chip-on-fg",
+      `--pin-chip-on-bg over ${baseName}`,
+      onFg,
+      onBg,
+      PIN_CHIP_TEXT_MIN,
+    );
+  }
+}
+
 // ---------- 输出 ----------
 
 const total =
-  textChecks + badgeChecks + dangerChecks + semanticChecks + graphChecks + selectionChecks;
+  textChecks +
+  badgeChecks +
+  dangerChecks +
+  semanticChecks +
+  graphChecks +
+  selectionChecks +
+  pinChipChecks;
 const themeNames = [...themes.keys()].join(" / ");
 
 if (failures.length === 0 && fatal.length === 0) {
@@ -378,7 +457,8 @@ if (failures.length === 0 && fatal.length === 0) {
       `危险按钮 ${dangerChecks}（≥${TEXT_MIN}）、` +
       `语义色 ${semanticChecks}（图标 ≥${GRAPH_MIN}，${SEMANTIC_TEXT} ≥${TEXT_MIN}）、` +
       `图形 ${graphChecks}（≥${GRAPH_MIN}）、` +
-      `选中行 ${selectionChecks}（正文与元信息 ≥${SELECTION_TEXT_MIN}）。`,
+      `选中行 ${selectionChecks}（正文与元信息 ≥${SELECTION_TEXT_MIN}）、` +
+      `置顶胶囊 ${pinChipChecks}（≥${PIN_CHIP_TEXT_MIN}）。`,
   );
   if (notes.length) for (const n of notes) console.log(`  ! ${n}`);
   process.exit(0);

@@ -14,7 +14,7 @@
 // 4. 行根本不渲染（被搜索滤掉 / 所属组收起 / 侧栏折叠）：藏，并把旧坐标忘掉。
 import { onBeforeUnmount, ref } from "vue";
 
-/** 当前分支行：BranchTree 的叶子在 current 时打这个属性 */
+/** 当前分支锚点：BranchTree 的叶子或置顶胶囊在 current 时打这个属性 */
 const CURRENT_ROW = "[data-branch-current]";
 /** 折叠过渡期间的外层（Vue 的 <Transition name="collapse">）：它的 overflow:hidden 会裁掉行 */
 const COLLAPSING = ".collapse-enter-active, .collapse-leave-active";
@@ -26,12 +26,22 @@ export function useBranchHighlight() {
   const root = ref<HTMLElement | null>(null);
   /** 高亮层的纵向偏移（相对列表容器顶边） */
   const y = ref(0);
+  /** 高亮层的横向偏移与尺寸：树行是整行，置顶胶囊是胶囊本身（形状要跟着走） */
+  const x = ref(0);
+  const w = ref(0);
+  const h = ref(0);
+  /** 当前锚点是不是置顶胶囊（决定圆角：胶囊用全圆角） */
+  const chipAnchor = ref(false);
   /** 当前是否有一行值得高亮 */
   const shown = ref(false);
   /** 这一帧是否允许滑动（只有「上一帧有位置」时才有起点可滑） */
   const sliding = ref(false);
 
   let lastY: number | undefined;
+  let lastX = 0;
+  let lastW = 0;
+  let lastH = 0;
+  let lastChip = false;
   /** 下一次落位允许滑动：beginSlide 发出，place 消费一次 */
   let motion = false;
   /** 指针切换从「乐观落位」到「结算」之间：这期间的刷新不许改位置（见 place） */
@@ -46,6 +56,10 @@ export function useBranchHighlight() {
     shown.value = false;
     sliding.value = false;
     lastY = undefined;
+    lastX = 0;
+    lastW = 0;
+    lastH = 0;
+    lastChip = false;
     // 许可与在飞状态跟着坐标一起作废：换仓库 / 行不渲染之后不该留下一次「等着滑」的许可
     motion = false;
     pending = false;
@@ -73,18 +87,41 @@ export function useBranchHighlight() {
     // 乐观落位之后、checkout 结算之前：陈旧刷新（git 里还是旧分支）会把这层拉回旧行。
     // 那一下既不该落地，也会让已经开始的滑动抖一下。只剩「行消失时藏」走上面那条。
     if (pending && !withMotion) return;
-    const top = Math.round(row.getBoundingClientRect().top - box.getBoundingClientRect().top);
+    // 树行与置顶胶囊都是锚点：树行量到整行，胶囊量到胶囊本身。
+    // 高亮层因此要同时跟横向偏移与尺寸，否则从树行滑到胶囊时会顶着一条整行的色块。
+    const boxRect = box.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    const top = Math.round(rect.top - boxRect.top);
+    const left = Math.round(rect.left - boxRect.left);
+    const width = Math.round(rect.width);
+    const height = Math.round(rect.height);
+    const chip = row.hasAttribute("data-branch-chip");
     // 位置没变就别动：否则每次刷新都会白改一次 transform，滑动中途还会被重置。
     // 但「许可」要在这里清掉 —— 失败的那次切换走到这里就是「位置没变」，
     // 不清的话它会留给后面某次无关的落位。非许可的调用不动它：那可能是滑动进行中。
-    if (shown.value && top === lastY) {
+    if (
+      shown.value &&
+      top === lastY &&
+      left === lastX &&
+      width === lastW &&
+      height === lastH &&
+      chip === lastChip
+    ) {
       if (withMotion) sliding.value = false;
       return;
     }
     sliding.value = withMotion && lastY !== undefined;
+    x.value = left;
     y.value = top;
+    w.value = width;
+    h.value = height;
+    chipAnchor.value = chip;
     shown.value = true;
     lastY = top;
+    lastX = left;
+    lastW = width;
+    lastH = height;
+    lastChip = chip;
   }
 
   /** 数据刷新后的落位：消费一次「鼠标切换」的滑动许可 */
@@ -141,7 +178,11 @@ export function useBranchHighlight() {
 
   return {
     root,
+    x,
     y,
+    w,
+    h,
+    chipAnchor,
     shown,
     sliding,
     place,

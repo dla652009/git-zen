@@ -62,6 +62,7 @@ import SettingsModal from "./components/SettingsModal.vue";
 import FileHistoryModal from "./components/FileHistoryModal.vue";
 import BlameViewer from "./components/BlameViewer.vue";
 import BranchTree from "./components/BranchTree.vue";
+import BranchSyncBadge from "./components/BranchSyncBadge.vue";
 import CreateBranchDialog from "./components/CreateBranchDialog.vue";
 import CreateTagDialog from "./components/CreateTagDialog.vue";
 import TabRenameDialog from "./components/TabRenameDialog.vue";
@@ -115,7 +116,6 @@ import {
   searchPinned,
   treeBranches,
   unpinBranch,
-  visiblePinned,
 } from "./lib/pinnedBranches";
 import { imeGuard } from "./lib/imeGuard";
 import { t, type MessageKey } from "@/i18n";
@@ -1357,29 +1357,17 @@ const pinStore = ref(parsePinStore(readJsonObject<Record<string, unknown>>(PIN_S
 watch(pinStore, (v) => localStorage.setItem(PIN_STORE_KEY, JSON.stringify(v)), { deep: true });
 const pinKey = computed(() => repoPinKey(worktrees.value, repo.value));
 const pins = computed(() => pinsOf(pinStore.value, pinKey.value));
-const pinnedBranches = computed(() => visiblePinned(pins.value, branchList.value));
+// 置顶胶囊：按点选顺序显示仍存在的本地分支；搜索时只显示命中的
 const pinnedFiltered = computed(() =>
   searchPinned(pins.value, branchList.value, branchFilter.value),
 );
-// 置顶行没有层级，必须显示完整分支名才能区分 feature/login 与 hotfix/login
-const pinnedNodes = computed<BNode[]>(() =>
-  pinnedFiltered.value.map((b) => ({
-    seg: b.name,
-    path: `pin:${b.name}`,
-    children: [],
-    count: 1,
-    branch: b,
-  })),
-);
-// 搜索时同一分支只出现一次：已显示在置顶结果里的分支从原树剔除。
-// 普通浏览保留原树中的完整位置（置顶只是顶部的快捷入口）；置顶组收起时不能剔除，
-// 否则匹配项会在两处都不显示。
-const pinnedGroupOpen = computed(() => !collapsedGroups.value.has("gz:pinned"));
+// 搜索时同一分支只出现一次：已显示在置顶胶囊里的分支从原树剔除。
+// 普通浏览保留原树中的完整位置（置顶只是顶部的快捷入口）。
 const localBranches = computed(() =>
-  treeBranches(pins.value, branchList.value, branchFilter.value, pinnedGroupOpen.value),
+  treeBranches(pins.value, branchList.value, branchFilter.value),
 );
-// 高亮锚点归属：点置顶行走置顶行，树/远程/键盘/程序入口走原树。
-// 两个区域会同时渲染当前分支的 DOM 行，不能让 querySelector 永远选中置顶那一行。
+// 高亮锚点归属：点置顶胶囊走胶囊，树/远程/键盘/程序入口走原树。
+// 两个区域会同时渲染当前分支的锚点，不能让 querySelector 永远选中置顶那一个。
 const pinCurrentName = ref("");
 
 function togglePinned(b: Branch) {
@@ -1391,7 +1379,7 @@ function togglePinned(b: Branch) {
 }
 
 // 当前分支在原树里是否真的渲染：搜索去重、组收起、目录折叠都会让它消失。
-// 这时如果它仍在置顶区，高亮要交给置顶行，不能整块隐藏。
+// 这时如果它仍在置顶胶囊里，高亮要交给胶囊，不能整块隐藏。
 const currentLocalBranch = computed(() => branchList.value.find((b) => b.current && !b.remote));
 const currentInTree = computed(() =>
   branchVisibleInTree(
@@ -1404,8 +1392,8 @@ const currentInTree = computed(() =>
 const pinMarkerName = computed(() =>
   pinHighlightName(pinCurrentName.value, currentLocalBranch.value, currentInTree.value),
 );
-// 置顶区在 DOM 中排在本地组之前：点置顶行时两处都会渲染当前分支，高亮层靠
-// querySelector 取第一个锚点，因此命中置顶行。调整这些分组的渲染顺序时要同步复核。
+// 置顶胶囊带在 DOM 中排在本地组之前：点胶囊时两处都会渲染当前分支，高亮层靠
+// querySelector 取第一个锚点，因此命中胶囊。调整这些分组的渲染顺序时要同步复核。
 // 当前分支在远程不存在（无上游）→ 状态栏提示，Push 时也会自动 -u 建立跟踪
 const currentBranchNoUpstream = computed(() => {
   const b = branchList.value.find((x) => x.current && !x.remote);
@@ -2237,6 +2225,10 @@ const branchOwnedElsewhere = computed(() => {
   }
   return map;
 });
+/** 置顶胶囊里标出「已在别的目录检出」的分支；返回空串表示不标 */
+function ownedElsewhere(b: Branch): string {
+  return branchOwnedElsewhere.value.get(b.name) ?? "";
+}
 
 // 当前仓库的工作树身份（顶栏用）：null = 这个仓库没有工作树信息（单目录仓库）
 const currentWorktreeInfo = computed(() => {
@@ -3009,7 +3001,11 @@ function onGlobalKeydown(e: KeyboardEvent) {
 // 量位置、滑动许可、折叠期间跟量都在 composables/useBranchHighlight.ts，这里只负责「什么时候量」。
 const {
   root: branchListEl,
+  x: branchHighlightX,
   y: branchHighlightY,
+  w: branchHighlightW,
+  h: branchHighlightH,
+  chipAnchor: branchHighlightChip,
   shown: branchHighlightShown,
   sliding: branchHighlightSliding,
   placeAfterChange: placeBranchHighlight,
@@ -3030,7 +3026,7 @@ watch(
   () => [
     branchList.value,
     localBranches.value,
-    pinnedBranches.value,
+    pinnedFiltered.value,
     pinCurrentName.value,
     pinMarkerName.value,
     branchFilter.value,
@@ -3302,51 +3298,66 @@ onUnmounted(() => {
         <!-- 分支列表：一层高亮 + 三组（本地 / 各远程 / 标签）。
              外层的 px-2 就是选中底色「两侧的留白」：底色层左右各让出 8px，行的圆角不贴侧栏边框。 -->
         <div ref="branchListEl" class="relative px-2 pb-2">
-          <!-- 当前分支的高亮层：位置由 composables/useBranchHighlight.ts 量出来后写进 transform。
-               行自己不画选中底色 —— 只有这一层移动，文字与徽章原地不动。
-               inset-x-2 而不是 inset-x-0：绝对定位的包含块是**内边距框**，inset-x-0 会让底色
-               铺满 px-2 的两侧留白（比行宽 16px，圆角探到侧栏边框上）；inset-x-2 才是行的实际边缘。 -->
+          <!-- 当前分支的高亮层：位置与尺寸由 composables/useBranchHighlight.ts 量出来后写进 style。
+               行/胶囊自己不画选中底色 —— 只有这一层移动，文字与徽章原地不动。
+               锚点可能是整行（本地/远程树）或置顶胶囊，所以横向偏移、宽高也一起量：
+               从树行滑到胶囊时，底色要收成胶囊大小，而不是拖着一条整行色块。 -->
           <div
-            class="branch-indicator pointer-events-none absolute inset-x-2 top-0 rounded-sm bg-row-selected"
-            :class="branchHighlightShown ? 'opacity-100' : 'opacity-0'"
+            class="branch-indicator pointer-events-none absolute top-0 left-0 bg-row-selected"
+            :class="[
+              branchHighlightShown ? 'opacity-100' : 'opacity-0',
+              branchHighlightChip ? 'rounded-full' : 'rounded-sm',
+            ]"
             :data-slide="branchHighlightSliding ? '' : undefined"
-            :style="{ transform: `translateY(${branchHighlightY}px)` }"
+            :style="{
+              transform: `translate(${branchHighlightX}px, ${branchHighlightY}px)`,
+              width: `${branchHighlightW}px`,
+              height: `${branchHighlightH}px`,
+            }"
             aria-hidden="true"
           />
 
-          <!-- 已置顶：只在有可见项时出现。行复用 BranchTree，按点选顺序排列、显示完整分支名；
-               搜索时已出现在这里的同名分支会从下方原树中剔除，避免一次搜索出现两行。 -->
-          <template v-if="pinnedFiltered.length">
-            <div
-              class="flex h-[var(--row-h-group)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
-              @click="toggleGroup('gz:pinned')"
-            >
-              <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('gz:pinned') && '-rotate-90'" />
-              <Pin class="size-3.5 shrink-0 text-muted-foreground" />
-              {{ t("app.branch.pinned") }}
-              <span
-                class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
-                :class="!collapsedGroups.has('gz:pinned') && 'invisible'"
-              >{{ pinnedFiltered.length }}</span>
-            </div>
-            <Transition name="collapse">
-              <div v-if="!collapsedGroups.has('gz:pinned')">
-                <div class="pt-0.5">
-                  <BranchTree
-                    v-model="collapsedGroups"
-                    :nodes="pinnedNodes"
-                    flat
-                    ordered
-                    :current-name="pinMarkerName"
-                    :owned-elsewhere="branchOwnedElsewhere"
+          <!-- 置顶胶囊带：没有组头，只用 12px Pin 做语义锚点；按点选顺序排列、显示完整分支名。
+               搜索时已出现在这里的同名分支会从下方原树中剔除，避免一次搜索出现两行。
+               没有可见项时整条不渲染，并用 collapse 过渡避免下方分组跳动。 -->
+          <Transition name="collapse">
+            <div v-if="pinnedFiltered.length">
+              <div class="pinned-band" role="group" :aria-label="t('app.branch.pinned')">
+                <Pin aria-hidden="true" />
+                <button
+                  v-for="b in pinnedFiltered"
+                  :key="b.name"
+                  type="button"
+                  class="pinned-chip"
+                  :class="{ on: b.current }"
+                  :data-branch-current="(b.current && b.name === pinMarkerName) || undefined"
+                  :data-branch-chip="(b.current && b.name === pinMarkerName) || undefined"
+                  :title="t('app.branch.pinnedChipTitle', { name: b.name })"
+                  :aria-label="
+                    b.current
+                      ? t('app.branch.currentChipLabel', { name: b.name })
+                      : t('app.branch.switchChipLabel', { name: b.name })
+                  "
+                  @click="switchBranch(b, true, true)"
+                  @contextmenu.prevent="branchMenu = { x: $event.clientX, y: $event.clientY, b }"
+                >
+                  <span class="min-w-0 truncate">{{ b.name }}</span>
+                  <span
+                    v-if="ownedElsewhere(b)"
+                    class="shrink-0 text-muted-foreground"
+                    :title="t('branches.tree.checkedOutAt', { path: ownedElsewhere(b) })"
+                  >
+                    <FolderGit2 class="size-3" aria-hidden="true" />
+                  </span>
+                  <BranchSyncBadge
+                    :ahead="b.ahead"
+                    :behind="b.behind"
                     :freshness="fetchFreshnessText"
-                    @switch="(b) => switchBranch(b, true, true)"
-                    @menu="(b, x, y) => (branchMenu = { x, y, b })"
                   />
-                </div>
+                </button>
               </div>
-            </Transition>
-          </template>
+            </div>
+          </Transition>
 
           <!-- 本地分支组：一级栏。与分支行同一档字号（稿 v4 的 13px），靠字重 + 图标立住层级；
                数量右对齐 —— 三个分组、标签都用同一列，扫读时不用在名字后面找数字。 -->

@@ -157,18 +157,16 @@ export function searchPinned(
 
 /**
  * 原树里要渲染的本地分支。
- * 普通浏览保留全部（置顶项在树里原样出现）；搜索时把已经显示在置顶区里的分支剔掉，
- * 保证同一分支在搜索结果中只出现一次。置顶组被收起时行不在屏幕上，不能剔除，
- * 否则匹配项会在两处都不显示。
+ * 普通浏览保留全部（置顶项在树里原样出现）；搜索时把已经显示在置顶胶囊里的分支剔掉，
+ * 保证同一分支在搜索结果中只出现一次。
  */
 export function treeBranches(
   pins: readonly string[],
   branches: readonly Branch[],
   query: string,
-  dedupePinned = true,
 ): Branch[] {
   const list = matchBranches(branches.filter((b) => !b.remote), query);
-  if (!query.trim() || !dedupePinned) return list;
+  if (!query.trim()) return list;
   const shown = new Set(searchPinned(pins, branches, query).map((b) => b.name));
   return list.filter((b) => !shown.has(b.name));
 }
@@ -192,10 +190,10 @@ export function branchVisibleInTree(
 }
 
 /**
- * 置顶行的高亮锚点。点击入口只在它仍然是当前分支时才有效：切换失败会回滚
- * `current`，此时不能继续指向没切成的目标行，否则原树又不渲染当前分支（搜索去重 /
+ * 置顶胶囊的高亮锚点。点击入口只在它仍然是当前分支时才有效：切换失败会回滚
+ * `current`，此时不能继续指向没切成的目标胶囊，否则原树又不渲染当前分支（搜索去重 /
  * 折叠）就会让高亮整块消失。
- * 其余情况若原树不渲染当前分支、而置顶区仍在显示它，就把锚点交给置顶行。
+ * 其余情况若原树不渲染当前分支、而置顶胶囊仍在显示它，就把锚点交给胶囊。
  */
 export function pinHighlightName(
   clickedPinnedName: string,

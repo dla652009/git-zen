@@ -11,18 +11,20 @@
 import assert from "node:assert";
 import { useBranchHighlight } from "./useBranchHighlight.ts";
 
-/** 一个「分支行」桩：top 就是它在列表容器里的纵向位置 */
-function rowOf(top: number, rects = 1, collapsing = false) {
+/** 一个「分支行 / 置顶胶囊」桩：top 是它在列表容器里的纵向位置，其余几何固定 */
+function rowOf(top: number, rects = 1, collapsing = false, chip = false) {
   return {
     getClientRects: () => ({ length: rects }) as unknown as DOMRectList,
-    getBoundingClientRect: () => ({ top }) as DOMRect,
+    getBoundingClientRect: () =>
+      ({ top, left: chip ? 40 : 8, width: chip ? 72 : 300, height: chip ? 22 : 29 }) as DOMRect,
     closest: () => (collapsing ? {} : null),
+    hasAttribute: (name: string) => chip && name === "data-branch-chip",
   };
 }
 
 let row = rowOf(100);
 const box = {
-  getBoundingClientRect: () => ({ top: 0 }) as DOMRect,
+  getBoundingClientRect: () => ({ top: 0, left: 0, width: 316, height: 600 }) as DOMRect,
   querySelector: () => row,
 };
 
@@ -127,5 +129,16 @@ assert.equal(hl.y.value, 700, "失败后高亮留在原处");
 row = rowOf(710);
 hl.placeAfterChange();
 assert.equal(hl.sliding.value, false, "延迟滑动的失败不留许可");
+
+// 11. 锚点换成置顶胶囊：横向偏移与尺寸一起跟过去（高亮层不是整行）
+hl.beginSlide();
+row = rowOf(740, 1, false, true);
+hl.placeAfterChange();
+assert.equal(hl.x.value, 40, "胶囊的横向位置");
+assert.equal(hl.y.value, 740);
+assert.equal(hl.w.value, 72, "宽度量胶囊本身");
+assert.equal(hl.h.value, 22, "高度量胶囊本身");
+assert.equal(hl.chipAnchor.value, true, "胶囊锚点要用全圆角");
+assert.equal(hl.sliding.value, true, "从树行滑到胶囊也是一次滑动");
 
 console.log("useBranchHighlight: 全部断言通过");
