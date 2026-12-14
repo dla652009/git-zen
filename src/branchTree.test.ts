@@ -7,7 +7,13 @@
 //    这里写错过一次：在已剥名的 name 上再剥一次，双击 release/dev 变成
 //    checkout 'dev'，报 pathspec 不存在（docs/BUGS.md 远程分支切换）。
 import assert from "node:assert";
-import { fullName, groupRemotes, matchBranches, remoteNodesOf } from "./branchTree.ts";
+import {
+  fullName,
+  groupRemotes,
+  matchBranches,
+  matchBranchesWithNotes,
+  remoteNodesOf,
+} from "./branchTree.ts";
 import type { Branch } from "./gitApi";
 
 const b = (name: string, extra: Partial<Branch> = {}): Branch =>
@@ -28,6 +34,29 @@ assert.deepEqual(
   "不区分大小写，且匹配完整名",
 );
 assert.equal(matchBranches(list, "nope").length, 0, "无命中返回空");
+
+// ---- 搜索同时匹配备注 ----
+const notes = { "dla-feature/free-text": "价格页改版", master: "主线" };
+assert.deepEqual(
+  matchBranchesWithNotes(list, notes, "价格").map((x) => x.name),
+  ["dla-feature/free-text"],
+  "备注命中同样返回分支",
+);
+assert.deepEqual(
+  matchBranchesWithNotes(list, notes, "RELEASE").map((x) => x.name),
+  ["release/dev", "origin/release/dev"],
+  "分支名匹配不变",
+);
+assert.equal(
+  matchBranchesWithNotes(list, notes, "价格").length,
+  1,
+  "远程分支不参与备注匹配",
+);
+assert.equal(
+  matchBranchesWithNotes(list, { "origin/release/dev": "价格" }, "价格").length,
+  0,
+  "即便备注表里有远程名也不匹配远程分支",
+);
 
 // ---- 远程分组 ----
 const remotes = [

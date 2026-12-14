@@ -143,6 +143,29 @@ assert.deepEqual(
   "不区分大小写的命中同样去重",
 );
 
+// ---- 备注参与搜索：置顶与主树用同一套匹配 ----
+const notes = { "release/dev": "发布前检查", "feature/login": "登录价格页" };
+assert.deepEqual(
+  searchPinned(searchPins, all, "价格", notes).map((x) => x.name),
+  [],
+  "置顶分支没有备注命中时不显示",
+);
+assert.deepEqual(
+  treeBranches(searchPins, all, "价格", notes).map((x) => x.name),
+  ["feature/login"],
+  "主树按备注命中",
+);
+assert.deepEqual(
+  treeBranches(searchPins, all, "发布", { "main": "发布主线", "release/dev": "发布前检查" }).map((x) => x.name),
+  [],
+  "置顶分支按备注命中后从主树剔除，同一分支只出现一次",
+);
+assert.deepEqual(
+  searchPinned(searchPins, all, "发布", { "main": "发布主线", "release/dev": "发布前检查" }).map((x) => x.name),
+  ["main", "release/dev"],
+  "置顶区同样命中备注，保持置顶顺序",
+);
+
 // ---- 坏存储里的原型成员名：不能让启动抛错或污染原型 ----
 const protoBad = parsePinStore(
   JSON.parse('{"constructor":["main"],"toString":["x"],"__proto__":["p"]}'),

@@ -18,6 +18,25 @@ export function matchBranches(list: Branch[], query: string): Branch[] {
   return list.filter((b) => b.name.toLowerCase().includes(q));
 }
 
+/** 本地分支备注：分支名 → 备注（远程分支没有备注） */
+export type BranchNotes = Readonly<Record<string, string>>;
+
+/** 分支搜索同时匹配分支名与备注；远程分支只按名字匹配。空查询原样返回。 */
+export function matchBranchesWithNotes(
+  list: Branch[],
+  notes: BranchNotes,
+  query: string,
+): Branch[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((b) => {
+    if (b.name.toLowerCase().includes(q)) return true;
+    if (b.remote) return false;
+    const note = Object.hasOwn(notes, b.name) ? (notes[b.name] ?? "") : "";
+    return note.toLowerCase().includes(q);
+  });
+}
+
 /** 完整引用名：远程树里的副本 `name` 已剥前缀只用于展示，
  *  真正要操作（合并/删除/检出）的是 originName。 */
 export function fullName(b: Branch): string {

@@ -97,6 +97,16 @@ import type { BNode } from "./branchTree";
 import { closeTop, type OverlayLayer, type OverlayName } from "./lib/overlays";
 import { readJsonObject } from "./lib/safeJson";
 import {
+  NOTE_STORE_KEY,
+  noteOf,
+  notesOf,
+  parseNoteStore,
+  removeNote,
+  renameNote,
+  repoNoteKey,
+  setNote,
+} from "./lib/branchNotes";
+import {
   buildMrUrl,
   mrPrefillToClipboard,
   parseMrDraft,
@@ -1004,6 +1014,44 @@ function askDeleteGroup(g: string) {
   });
 }
 
+// ---- 本地分支备注：按主工作树身份保存，同一仓库的 worktree 共用一份 ----
+// 备注只是本机界面偏好，不进 git notes / config；身份为空（切库加载中）时只读不写。
+const noteStore = ref(parseNoteStore(readJsonObject<Record<string, unknown>>(NOTE_STORE_KEY, {})));
+watch(noteStore, (v) => localStorage.setItem(NOTE_STORE_KEY, JSON.stringify(v)), { deep: true });
+const noteKey = computed(() => repoNoteKey(worktrees.value, repo.value));
+const notes = computed(() => notesOf(noteStore.value, noteKey.value));
+// 正在行内编辑备注的分支名（空串表示没有编辑）；切库时清掉，避免输入框落到新仓库
+const branchNoteEdit = ref("");
+watch(noteKey, () => (branchNoteEdit.value = ""));
+
+function startBranchNote(b: Branch) {
+  if (!noteKey.value || b.remote) return;
+  // 右键菜单不会移走焦点：先让当前输入框走一遍失焦保存，再切到新目标，
+  // 否则键盘选菜单项时会静默丢掉上一条草稿。
+  if (branchNoteEdit.value && branchNoteEdit.value !== b.name) {
+    document.querySelector<HTMLInputElement>("[data-branch-note-input]")?.blur();
+  }
+  branchNoteEdit.value = b.name;
+}
+function saveBranchNote(b: Branch, note: string) {
+  const key = noteKey.value;
+  if (!key || b.remote) {
+    branchNoteEdit.value = "";
+    return;
+  }
+  const before = noteOf(noteStore.value, key, b.name);
+  noteStore.value = setNote(noteStore.value, key, b.name, note);
+  const after = noteOf(noteStore.value, key, b.name);
+  branchNoteEdit.value = "";
+  if (after === before) return;
+  toast(after ? t("branches.tree.noteSaved") : t("branches.tree.noteRemoved"), after ? "success" : "info");
+}
+function pinnedChipTitle(b: Branch): string {
+  const base = t("app.branch.pinnedChipTitle", { name: b.name });
+  const note = noteOf(noteStore.value, noteKey.value, b.name);
+  return note ? `${base}\n${t("branches.tree.noteLine", { note })}` : base;
+}
+
 // ---- 快速切换器（Ctrl+P 切仓库 / Ctrl+B 切分支）----
 // 实现见 src/composables/useSwitcher.ts；mruPaths 的写入点仍在下面（切仓库、关选项卡、启动播种）
 const {
@@ -1025,6 +1073,7 @@ const {
 } = useSwitcher({
   repos,
   branchList,
+  branchNotes: notes,
   hasRepo: () => !!repo.value,
   onPickRepo: (path) => switchRepo(path),
   onPickBranch: (b) => switchBranch(b),
@@ -1364,12 +1413,12 @@ const pinKey = computed(() => repoPinKey(worktrees.value, repo.value));
 const pins = computed(() => pinsOf(pinStore.value, pinKey.value));
 // 置顶胶囊：按点选顺序显示仍存在的本地分支；搜索时只显示命中的
 const pinnedFiltered = computed(() =>
-  searchPinned(pins.value, branchList.value, branchFilter.value),
+  searchPinned(pins.value, branchList.value, branchFilter.value, notes.value),
 );
 // 搜索时同一分支只出现一次：已显示在置顶胶囊里的分支从原树剔除。
 // 普通浏览保留原树中的完整位置（置顶只是顶部的快捷入口）。
 const localBranches = computed(() =>
-  treeBranches(pins.value, branchList.value, branchFilter.value),
+  treeBranches(pins.value, branchList.value, branchFilter.value, notes.value),
 );
 // 高亮锚点归属：点置顶胶囊走胶囊，树/远程/键盘/程序入口走原树。
 // 两个区域会同时渲染当前分支的锚点，不能让 querySelector 永远选中置顶那一个。
@@ -1635,6 +1684,13 @@ function branchMenuItems(b: Branch): MenuItem[] {
       disabled: !pinKey.value,
       fn: () => togglePinned(b),
     },
+    {
+      label: noteOf(noteStore.value, noteKey.value, b.name)
+        ? t("app.branchMenu.editNote")
+        : t("app.branchMenu.addNote"),
+      disabled: !noteKey.value,
+      fn: () => startBranchNote(b),
+    },
     { label: t("app.branchMenu.copyName"), fn: () => copyText(b.name) },
     {
       label: t("app.branchMenu.rename"),
@@ -1691,7 +1747,11 @@ function confirmBranchRename() {
   const oldName = r.b.name;
   run(async () => {
     await api.branchRename(path, oldName, name);
-    if (key) pinStore.value = renamePinned(pinStore.value, key, oldName, name);
+    if (key) {
+      pinStore.value = renamePinned(pinStore.value, key, oldName, name);
+      noteStore.value = renameNote(noteStore.value, key, oldName, name);
+    }
+    if (branchNoteEdit.value === oldName) branchNoteEdit.value = "";
   });
 }
 
@@ -2111,10 +2171,14 @@ function confirmOk() {
   run(() => ok(confirmChecked.value), s.action, onError);
 }
 
-/** 删除本地分支成功后同步清理置顶；失败会由 run() 抛出，不会走到清理这一步。 */
+/** 删除本地分支成功后同步清理置顶与备注；失败会由 run() 抛出，不会走到清理这一步。 */
 async function deleteLocalBranch(path: string, name: string, force: boolean, key: string) {
   await api.branchDelete(path, name, force);
-  if (key) pinStore.value = removePinned(pinStore.value, key, name);
+  if (key) {
+    pinStore.value = removePinned(pinStore.value, key, name);
+    noteStore.value = removeNote(noteStore.value, key, name);
+  }
+  if (branchNoteEdit.value === name) branchNoteEdit.value = "";
 }
 
 function askDelete(b: Branch) {
@@ -3381,7 +3445,7 @@ onUnmounted(() => {
                   :class="{ on: b.current }"
                   :data-branch-current="(b.current && b.name === pinMarkerName) || undefined"
                   :data-branch-chip="(b.current && b.name === pinMarkerName) || undefined"
-                  :title="t('app.branch.pinnedChipTitle', { name: b.name })"
+                  :title="pinnedChipTitle(b)"
                   :aria-label="
                     b.current
                       ? t('app.branch.currentChipLabel', { name: b.name })
@@ -3435,8 +3499,13 @@ onUnmounted(() => {
                   :flat="settings.branchView === 'flat'"
                   :owned-elsewhere="branchOwnedElsewhere"
                   :freshness="fetchFreshnessText"
+                  :notes="notes"
+                  :editing="branchNoteEdit"
                   @switch="(b) => switchBranch(b, true)"
                   @menu="(b, x, y) => (branchMenu = { x, y, b })"
+                  @edit-note="startBranchNote"
+                  @save-note="saveBranchNote"
+                  @cancel-note="branchNoteEdit = ''"
                 />
               </div>
             </div>

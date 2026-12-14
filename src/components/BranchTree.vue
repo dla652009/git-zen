@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { ChevronDown, FolderGit2 } from "@lucide/vue";
 import { Tooltip } from "@/components/ui";
 import BranchSyncBadge from "./BranchSyncBadge.vue";
 import { t } from "@/i18n";
+import { NOTE_MAX } from "../lib/branchNotes";
 import type { Branch } from "../gitApi";
 import type { BNode } from "../branchTree";
 
@@ -37,8 +38,12 @@ const props = withDefaults(
     ownedElsewhere?: ReadonlyMap<string, string>;
     /** 最近一次成功 Fetch 的相对时间文案（含空态「尚未获取」），进同步提示的 title */
     freshness?: string;
+    /** 本地分支备注：分支名 → 备注（远程分支不显示） */
+    notes?: Readonly<Record<string, string>>;
+    /** 正在行内编辑备注的分支名；由 App / 右键菜单驱动 */
+    editing?: string;
   }>(),
-  { depth: 0, flat: false, freshness: "" },
+  { depth: 0, flat: false, freshness: "", notes: () => ({}), editing: "" },
 );
 
 /** 这个分支是否已被别的目录占用；返回占用路径或空串 */
@@ -68,14 +73,29 @@ const flatLeaves = computed(() => {
 const emit = defineEmits<{
   switch: [b: Branch];
   menu: [b: Branch, x: number, y: number];
+  editNote: [b: Branch];
+  saveNote: [b: Branch, note: string];
+  cancelNote: [];
 }>();
+
+/** 备注只属于本地分支；远程分支永远没有 */
+function noteOf(b: Branch): string {
+  if (b.remote) return "";
+  return Object.hasOwn(props.notes, b.name) ? (props.notes[b.name] ?? "") : "";
+}
+function isEditing(b: Branch): boolean {
+  return !b.remote && props.editing === b.name;
+}
 
 // 本地分支：单击切换（原有手感）。远程分支：单击不动作，双击才 checkout 到本地 ——
 // 远程分支是「别人那边的」参照物，误点一下就切走代价太大；双击是有意的动作。
-function branchTitle(b: Branch): string {
-  if (b.current) return t("branches.tree.currentTitle", { name: b.name });
-  if (b.remote) return t("branches.tree.remoteTitle", { name: b.name });
-  return t("branches.tree.localTitle", { name: b.name });
+function branchTitle(b: Branch, note = ""): string {
+  const base = b.current
+    ? t("branches.tree.currentTitle", { name: b.name })
+    : b.remote
+      ? t("branches.tree.remoteTitle", { name: b.name })
+      : t("branches.tree.localTitle", { name: b.name });
+  return note ? `${base}\n${t("branches.tree.noteLine", { note })}` : base;
 }
 function onBranchClick(b: Branch) {
   if (b.current || b.remote) return;
@@ -86,6 +106,55 @@ function onBranchDblClick(b: Branch) {
   if (b.current || !b.remote) return;
   emit("switch", b);
 }
+
+// ---- 行内编辑备注 ----
+// 编辑入口有两个：右键菜单（App 把 editing 传下来）和双击备注文字。
+// 备注文字自己 stop click —— 否则第一次点击会先把分支切走。
+const noteDraft = ref("");
+const noteInput = ref<HTMLInputElement | null>(null);
+let noteFinished = false;
+
+/** v-for 里的字符串 ref 会收集成数组，这里用函数 ref 只拿当前渲染的输入框 */
+function setNoteInput(el: unknown) {
+  noteInput.value = el instanceof HTMLInputElement ? el : null;
+}
+
+watch(
+  () => props.editing,
+  async (name) => {
+    noteFinished = false;
+    if (!name) return;
+    noteDraft.value = Object.hasOwn(props.notes, name) ? (props.notes[name] ?? "") : "";
+    await nextTick();
+    noteInput.value?.focus();
+    noteInput.value?.select();
+  },
+  { flush: "post", immediate: true },
+);
+
+function finishNoteEdit(b: Branch, save: boolean) {
+  if (noteFinished || !isEditing(b)) return;
+  noteFinished = true;
+  if (save) emit("saveNote", b, noteDraft.value);
+  emit("cancelNote");
+}
+function onNoteKeydown(e: KeyboardEvent, b: Branch) {
+  if (e.isComposing) return; // 输入法组词中 Enter / Esc 是候选词操作
+  if (e.key === "Enter") {
+    e.preventDefault();
+    finishNoteEdit(b, true);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    finishNoteEdit(b, false);
+  }
+}
+function forwardSave(b: Branch, note: string) {
+  emit("saveNote", b, note);
+}
+function forwardEdit(b: Branch) {
+  emit("editNote", b);
+}
+
 // 折叠集合由根共享（v-model），跨层级一致
 const collapsed = defineModel<Set<string>>({ required: true });
 
@@ -115,12 +184,36 @@ function toggle(path: string) {
       "
       :style="{ paddingLeft: rowPad + 'px' }"
       :data-branch-current="n.branch!.current || undefined"
-      :title="branchTitle(n.branch!)"
+      :title="branchTitle(n.branch!, noteOf(n.branch!))"
       @click="onBranchClick(n.branch!)"
       @dblclick="onBranchDblClick(n.branch!)"
       @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
     >
-      <span class="min-w-0 flex-1 truncate">{{ n.branch!.name }}</span>
+      <div class="flex min-w-0 flex-1 items-center">
+        <span class="min-w-0 shrink truncate">{{ n.branch!.name }}</span>
+        <input
+          v-if="isEditing(n.branch!)"
+          :ref="setNoteInput"
+          v-model="noteDraft"
+          data-branch-note-input
+          :maxlength="NOTE_MAX"
+          class="ml-1.5 h-[22px] min-w-0 flex-1 rounded-[var(--radius-xs)] border border-primary bg-transparent px-1.5 text-[11px] font-normal text-foreground outline-none placeholder:text-muted-foreground"
+          :placeholder="t('branches.tree.notePlaceholder')"
+          :aria-label="t('branches.tree.noteEditLabel', { name: n.branch!.name })"
+          @click.stop
+          @dblclick.stop
+          @mousedown.stop
+          @contextmenu.stop.prevent
+          @keydown.stop="onNoteKeydown($event, n.branch!)"
+          @blur="finishNoteEdit(n.branch!, true)"
+        />
+        <span
+          v-else-if="noteOf(n.branch!)"
+          class="ml-1.5 min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground"
+          @click.stop
+          @dblclick.stop="forwardEdit(n.branch!)"
+        >{{ noteOf(n.branch!) }}</span>
+      </div>
       <!-- 已在别的目录检出：点一下切不过去，先标出来 -->
       <Tooltip v-if="ownedBy(n.branch!)" :text="t('branches.tree.checkedOutAt', { path: ownedBy(n.branch!) })">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -161,8 +254,13 @@ function toggle(path: string) {
               :depth="depth + 1"
               :owned-elsewhere="props.ownedElsewhere"
               :freshness="props.freshness"
+              :notes="props.notes"
+              :editing="props.editing"
               @switch="emit('switch', $event)"
               @menu="(b, x, y) => emit('menu', b, x, y)"
+              @edit-note="forwardEdit"
+              @save-note="forwardSave"
+              @cancel-note="emit('cancelNote')"
             />
           </div>
         </div>
@@ -179,12 +277,36 @@ function toggle(path: string) {
       "
       :style="{ paddingLeft: rowPad + 'px' }"
       :data-branch-current="n.branch?.current || undefined"
-      :title="branchTitle(n.branch!)"
+      :title="branchTitle(n.branch!, noteOf(n.branch!))"
       @click="onBranchClick(n.branch!)"
       @dblclick="onBranchDblClick(n.branch!)"
       @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
     >
-      <span class="min-w-0 flex-1 truncate">{{ n.seg }}</span>
+      <div class="flex min-w-0 flex-1 items-center">
+        <span class="min-w-0 shrink truncate">{{ n.seg }}</span>
+        <input
+          v-if="isEditing(n.branch!)"
+          :ref="setNoteInput"
+          v-model="noteDraft"
+          data-branch-note-input
+          :maxlength="NOTE_MAX"
+          class="ml-1.5 h-[22px] min-w-0 flex-1 rounded-[var(--radius-xs)] border border-primary bg-transparent px-1.5 text-[11px] font-normal text-foreground outline-none placeholder:text-muted-foreground"
+          :placeholder="t('branches.tree.notePlaceholder')"
+          :aria-label="t('branches.tree.noteEditLabel', { name: n.branch!.name })"
+          @click.stop
+          @dblclick.stop
+          @mousedown.stop
+          @contextmenu.stop.prevent
+          @keydown.stop="onNoteKeydown($event, n.branch!)"
+          @blur="finishNoteEdit(n.branch!, true)"
+        />
+        <span
+          v-else-if="noteOf(n.branch!)"
+          class="ml-1.5 min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground"
+          @click.stop
+          @dblclick.stop="forwardEdit(n.branch!)"
+        >{{ noteOf(n.branch!) }}</span>
+      </div>
       <Tooltip v-if="ownedBy(n.branch!)" :text="t('branches.tree.checkedOutAt', { path: ownedBy(n.branch!) })">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
       </Tooltip>

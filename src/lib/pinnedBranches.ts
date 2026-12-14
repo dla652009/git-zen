@@ -5,7 +5,7 @@
 // 这份工作树列表（切仓库后列表可能还是上一个仓库的旧快照），校验不过就是空身份 ——
 // 调用方据此只读不写，不会把「加载中」当成「分支都被删了」。
 import type { Branch, WorktreeEntry } from "../gitApi";
-import { matchBranches } from "../branchTree.ts";
+import { matchBranchesWithNotes, type BranchNotes } from "../branchTree.ts";
 import { normPath } from "./worktree.ts";
 
 /** localStorage 键：{ [仓库身份]: ["main", "release/dev", ...] } */
@@ -146,13 +146,14 @@ export function visiblePinned(
   return out;
 }
 
-/** 搜索时的置顶结果：先按分支名过滤，顺序仍是置顶顺序。 */
+/** 搜索时的置顶结果：按分支名或备注过滤，顺序仍是置顶顺序。 */
 export function searchPinned(
   pins: readonly string[],
   branches: readonly Branch[],
   query: string,
+  notes: BranchNotes = {},
 ): Branch[] {
-  return matchBranches(visiblePinned(pins, branches), query);
+  return matchBranchesWithNotes(visiblePinned(pins, branches), notes, query);
 }
 
 /**
@@ -164,10 +165,11 @@ export function treeBranches(
   pins: readonly string[],
   branches: readonly Branch[],
   query: string,
+  notes: BranchNotes = {},
 ): Branch[] {
-  const list = matchBranches(branches.filter((b) => !b.remote), query);
+  const list = matchBranchesWithNotes(branches.filter((b) => !b.remote), notes, query);
   if (!query.trim()) return list;
-  const shown = new Set(searchPinned(pins, branches, query).map((b) => b.name));
+  const shown = new Set(searchPinned(pins, branches, query, notes).map((b) => b.name));
   return list.filter((b) => !shown.has(b.name));
 }
 

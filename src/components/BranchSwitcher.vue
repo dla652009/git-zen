@@ -8,7 +8,7 @@ import type { Branch } from "../gitApi";
 const open = defineModel<boolean>("open", { required: true });
 const query = defineModel<string>("query", { required: true });
 const index = defineModel<number>("index", { required: true });
-defineProps<{ results: (Branch & { originName?: string })[] }>();
+defineProps<{ results: (Branch & { originName?: string; note?: string })[] }>();
 const emit = defineEmits<{ pick: [b: Branch]; keydown: [e: KeyboardEvent] }>();
 </script>
 
@@ -25,7 +25,14 @@ const emit = defineEmits<{ pick: [b: Branch]; keydown: [e: KeyboardEvent] }>();
             <Cloud v-if="b.remote" class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <GitBranch v-else class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <div class="min-w-0 flex-1">
-              <div class="line-clamp-2 break-all font-medium">{{ b.name }}</div>
+              <div class="flex min-w-0 items-baseline gap-1.5">
+                <span class="line-clamp-2 min-w-0 break-all font-medium">{{ b.name }}</span>
+                <span
+                  v-if="b.note"
+                  class="min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground"
+                  :title="b.note"
+                >{{ b.note }}</span>
+              </div>
               <div class="mt-1 flex flex-wrap items-center gap-2 text-xs" :class="idx === index ? 'text-foreground' : 'text-muted-foreground'">
                 <Badge v-if="b.current" variant="muted">{{ t("branches.switcher.current") }}</Badge>
                 <span v-if="b.remote">{{ t("branches.switcher.remote") }}</span>
