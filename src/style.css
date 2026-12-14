@@ -953,7 +953,7 @@ body,
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 0.3571rem; /* 5px @14 */
+  gap: 0.4286rem; /* 6px @14 */
   padding: 0.4286rem 0.5714rem 0.5714rem; /* 6px 8px 8px @14 */
 }
 .pinned-band > svg {
@@ -968,9 +968,9 @@ body,
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 0.3571rem; /* 5px @14 */
+  gap: 0.4286rem; /* 6px @14 */
   min-width: 0;
-  max-width: 12.1429rem; /* 170px @14 */
+  max-width: 10.7143rem; /* 150px @14 */
   height: 1.5714rem; /* 22px @14 */
   padding: 0 0.5714rem; /* 8px @14 */
   border: 1px solid transparent;
@@ -995,7 +995,7 @@ body,
   transform: scale(0.97);
 }
 .pinned-chip:focus-visible {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
   outline-offset: 1px;
 }
 .pinned-chip.on {

@@ -942,7 +942,7 @@ async function genCommitMsg() {
       class="mx-3 mt-3 shrink-0 overflow-hidden rounded-md border"
       :style="bannerStyle(opInfo.left ? 'var(--c-mod)' : 'var(--c-add)')"
     >
-      <div class="flex items-center gap-1.5 px-2.5 pt-2">
+      <div class="flex items-center gap-1.5 px-2 pt-2">
         <GitMerge
           class="size-3.5 shrink-0"
           :class="opInfo.left ? 'text-[var(--c-mod)]' : 'text-[var(--c-add)]'"
@@ -957,16 +957,16 @@ async function genCommitMsg() {
           {{ t("changes.op.remaining", { count: opInfo.left }) }}
         </span>
       </div>
-      <p class="mt-1 px-2.5 text-2xs leading-snug text-muted-foreground">
+      <p class="mt-1 px-2 text-2xs leading-snug text-muted-foreground">
         <template v-if="opInfo.left">
           {{ opInfo.finishable ? t("changes.op.finishHint") : t("changes.op.manualHint") }}
         </template>
         <template v-else>{{ t("changes.op.allResolved") }}</template>
       </p>
-      <p v-if="opInfo.guide" class="mt-0.5 px-2.5 text-2xs leading-snug text-muted-foreground">
+      <p v-if="opInfo.guide" class="mt-0.5 px-2 text-2xs leading-snug text-muted-foreground">
         {{ opInfo.guide }}
       </p>
-      <div v-if="opInfo.finishable" class="mt-1.5 flex justify-end px-2.5 pb-2">
+      <div v-if="opInfo.finishable" class="mt-1.5 flex justify-end px-2 pb-2">
         <Button
           v-if="opInfo.left"
           variant="ghost"
@@ -988,17 +988,17 @@ async function genCommitMsg() {
       class="mx-3 mt-3 shrink-0 overflow-hidden rounded-md border"
       :style="bannerStyle('var(--c-mod)')"
     >
-      <div class="flex items-center gap-1.5 px-2.5 pt-2">
+      <div class="flex items-center gap-1.5 px-2 pt-2">
         <GitMerge class="size-3.5 shrink-0 text-[var(--c-mod)]" />
         <span class="min-w-0 flex-1 truncate text-xs font-semibold">{{ t("changes.conflict.title") }}</span>
         <span class="shrink-0 rounded-xs px-1 text-2xs font-semibold tabular-nums text-[var(--c-mod)]">
           {{ conflictFiles.length }}
         </span>
       </div>
-      <p class="mt-1 px-2.5 text-2xs leading-snug text-muted-foreground">
+      <p class="mt-1 px-2 text-2xs leading-snug text-muted-foreground">
         {{ t("changes.conflict.hint") }}
       </p>
-      <div class="mt-1.5 flex justify-end px-2.5 pb-2">
+      <div class="mt-1.5 flex justify-end px-2 pb-2">
         <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" @click="emit('abortMerge')">
           {{ t("changes.conflict.abort") }}
         </Button>
@@ -1071,7 +1071,7 @@ async function genCommitMsg() {
             @click="stagedCollapsed = !stagedCollapsed"
           >
             <ChevronDown class="section-chevron" :class="stagedCollapsed && 'is-collapsed'" />
-            <span>{{ t("changes.section.staged") }}</span>
+            <span class="min-w-0 truncate">{{ t("changes.section.staged") }}</span>
             <span class="changes-count" :class="{ 'count-flash': stagedFlash }">{{ staged.length }}</span>
           </button>
           <span
@@ -1110,7 +1110,7 @@ async function genCommitMsg() {
                 <li
                   v-if="row.kind === 'dir'"
                   class="changes-file group/li cursor-pointer"
-                  :class="drag?.active && drag.row === row && 'opacity-50'"
+                  :class="drag?.active && drag.row === row && 'opacity-60'"
                   :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
                   :title="t('changes.dir.pathCount', { path: row.path, count: row.count })"
                   tabindex="0"
@@ -1140,8 +1140,8 @@ async function genCommitMsg() {
                 <li
                   v-if="row.kind === 'file'"
                   class="changes-file changes-file--typed group/li"
-                  :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
-                  :style="{ paddingLeft: `calc(10px - 0.3036rem + ${row.depth * 12}px)` }"
+                  :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-60']"
+                  :style="{ paddingLeft: `calc(12px - 0.3036rem + ${row.depth * 12}px)` }"
                   :title="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`"
                   @mousedown="onRowMouseDown($event, row, 'staged')"
                   @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: !isUnmerged(row.item), untracked: false, conflict: isUnmerged(row.item) }))"
@@ -1150,7 +1150,7 @@ async function genCommitMsg() {
                   <component
                     :is="statusMeta(row.item).icon"
                     :class="statusMeta(row.item).cls"
-                    class="size-3.5 shrink-0"
+                    class="size-3 shrink-0"
                     aria-hidden="true"
                   />
                   <span class="sr-only">{{ t(statusMeta(row.item).descKey) }}</span>
@@ -1187,7 +1187,7 @@ async function genCommitMsg() {
         </Transition>
         <div
           v-if="drag?.active && drag.target === 'staged'"
-          class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/5 ring-2 ring-primary/60 ring-inset"
+          class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/[0.04] ring-2 ring-primary/60 ring-inset"
           aria-hidden="true"
         >
           <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
@@ -1207,7 +1207,7 @@ async function genCommitMsg() {
             @click="unstagedCollapsed = !unstagedCollapsed"
           >
             <ChevronDown class="section-chevron" :class="unstagedCollapsed && 'is-collapsed'" />
-            <span>{{ t("changes.section.unstaged") }}</span>
+            <span class="min-w-0 truncate">{{ t("changes.section.unstaged") }}</span>
             <span class="changes-count" :class="{ 'count-flash': unstagedFlash }">{{ unstaged.length }}</span>
           </button>
           <!-- 全部暂存随计数/hover 出现；Stash 是常驻入口，不参与自动隐藏 -->
@@ -1245,7 +1245,7 @@ async function genCommitMsg() {
                 <li
                   v-if="row.kind === 'dir'"
                   class="changes-file group/li cursor-pointer"
-                  :class="drag?.active && drag.row === row && 'opacity-50'"
+                  :class="drag?.active && drag.row === row && 'opacity-60'"
                   :style="{ paddingLeft: 8 + row.depth * 12 + 'px' }"
                   :title="t('changes.dir.pathCount', { path: row.path, count: row.count })"
                   tabindex="0"
@@ -1275,8 +1275,8 @@ async function genCommitMsg() {
                 <li
                   v-if="row.kind === 'file'"
                   class="changes-file changes-file--typed group/li"
-                  :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-50']"
-                  :style="{ paddingLeft: `calc(10px - 0.3036rem + ${row.depth * 12}px)` }"
+                  :class="[selKey === row.key ? 'bg-row-selected' : 'hover:bg-hover', drag?.active && drag.row === row && 'opacity-60']"
+                  :style="{ paddingLeft: `calc(12px - 0.3036rem + ${row.depth * 12}px)` }"
                   :title="`${t(statusMeta(row.item).descKey)} · ${row.item.path}`"
                   @mousedown="onRowMouseDown($event, row, 'unstaged')"
                   @click="onRowClick(row.key, () => emit('openDiff', { path: row.path, cached: false, untracked: row.item.x === '?', conflict: isUnmerged(row.item) }))"
@@ -1285,7 +1285,7 @@ async function genCommitMsg() {
                   <component
                     :is="statusMeta(row.item).icon"
                     :class="statusMeta(row.item).cls"
-                    class="size-3.5 shrink-0"
+                    class="size-3 shrink-0"
                     aria-hidden="true"
                   />
                   <span class="sr-only">{{ t(statusMeta(row.item).descKey) }}</span>
@@ -1321,7 +1321,7 @@ async function genCommitMsg() {
         </Transition>
         <div
           v-if="drag?.active && drag.target === 'unstaged'"
-          class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/5 ring-2 ring-primary/60 ring-inset"
+          class="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-sm bg-primary/[0.04] ring-2 ring-primary/60 ring-inset"
           aria-hidden="true"
         >
           <span class="rounded-xs bg-elevated px-2 py-0.5 text-xs font-medium text-primary shadow-elev-2">
@@ -1441,11 +1441,11 @@ async function genCommitMsg() {
       <Transition name="notice">
         <div
           v-if="pendingMsg"
-          class="flex items-center gap-2 rounded-md border border-[var(--c-conf)]/40 bg-[var(--c-conf)]/10 px-2 py-1 text-xs"
+          class="flex items-center gap-2 rounded-md border border-[var(--c-conf)]/40 bg-[var(--c-conf)]/[0.12] px-2 py-1 text-xs"
         >
           <span class="flex-1">{{ t("changes.commit.overwritePrompt") }}</span>
-          <Button variant="secondary" size="sm" class="h-5 px-1.5 text-xs" @click="applyPending">{{ t("changes.commit.overwrite") }}</Button>
-          <Button variant="ghost" size="sm" class="h-5 px-1.5 text-xs" @click="pendingMsg = ''">{{ t("changes.commit.keep") }}</Button>
+          <Button variant="secondary" size="sm" class="h-[1.5714rem] px-1.5 text-xs" @click="applyPending">{{ t("changes.commit.overwrite") }}</Button>
+          <Button variant="ghost" size="sm" class="h-[1.5714rem] px-1.5 text-xs" @click="pendingMsg = ''">{{ t("changes.commit.keep") }}</Button>
         </div>
       </Transition>
       <!-- 推送开关与「⋯」菜单：amend / 撤销上次提交收在菜单里，确认框仍在 App 侧 -->
@@ -1657,7 +1657,7 @@ async function genCommitMsg() {
 <style scoped>
 /* ── 区块头 ───────────────────────────────────────────────────────
    32px 编辑式一行：chevron + 11px 小标题 + 10px 裸计数；不铺色块，
-   只用 0.5px hairline 分区。操作键默认 35% 透明，hover / 键盘聚焦提到 1，
+   只用 0.5px hairline 分区。操作键默认 40% 透明，hover / 键盘聚焦提到 1，
    隐藏时只降透明度，按钮仍在 Tab 序列里。
    已暂存画底部分隔线、未暂存画顶部分隔线；staged 收起时两条 header 相邻，
    模板会去掉未暂存的顶线，避免叠成 1px。 */
@@ -1665,8 +1665,8 @@ async function genCommitMsg() {
   display: flex;
   height: 2.2857rem; /* 32px @14 */
   align-items: center;
-  gap: 0.5rem; /* 7px */
-  padding: 0 0.7143rem; /* 10px */
+  gap: 0.375rem; /* 6px */
+  padding: 0 0.5714rem; /* 8px */
 }
 .sec-head--bottom {
   border-bottom: 0.5px solid var(--border);
@@ -1680,20 +1680,20 @@ async function genCommitMsg() {
   min-width: 0;
   height: 100%;
   align-items: center;
-  gap: 0.5rem; /* 7px */
+  gap: 0.375rem; /* 6px */
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 0.7857rem; /* 11px */
+  font-size: 0.8571rem; /* 12px */
   font-weight: 500;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   text-align: left;
   cursor: pointer;
 }
 .sec-toggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -1px;
+  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
+  outline-offset: 1px;
 }
 .section-chevron {
   width: 0.8571rem; /* 12px */
@@ -1701,12 +1701,11 @@ async function genCommitMsg() {
   flex: none;
   transition: transform var(--dur-base) var(--ease-out);
 }
-/* 区块头的 chevron 比目录行小一档，固定为次要文字色并压一点透明度 */
+/* 区块头的 chevron 与 12px 图标同一档；它是折叠状态指示，不压透明度 */
 .changes-sec-head .section-chevron {
-  width: 0.7143rem; /* 10px */
-  height: 0.7143rem;
+  width: 0.8571rem; /* 12px */
+  height: 0.8571rem;
   color: var(--muted-foreground);
-  opacity: 0.8;
 }
 .section-chevron.is-collapsed {
   transform: rotate(-90deg);
@@ -1714,11 +1713,10 @@ async function genCommitMsg() {
 .changes-count {
   flex: none;
   color: var(--muted-foreground);
-  font-size: 0.7143rem; /* 10px */
+  font-size: 0.75rem; /* 10.5px */
   font-weight: 500;
   letter-spacing: 0;
   line-height: 1;
-  opacity: 0.7;
   font-variant-numeric: tabular-nums;
 }
 .count-flash {
@@ -1732,18 +1730,18 @@ async function genCommitMsg() {
     color: var(--muted-foreground);
   }
 }
-/* 计数 > 0 时操作键常驻但压低到 35%，hover / focus-within 提到 1；
+/* 计数 > 0 时操作键常驻但压低到 40%，hover / focus-within 提到 1；
    计数为 0 时完全隐藏，仍在 Tab 序列里。 */
 .sec-actions {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 0.1429rem;
+  gap: 0.2857rem; /* 4px */
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease-out);
 }
 .sec-actions.has-items {
-  opacity: 0.35;
+  opacity: 0.4;
 }
 .changes-sec-head:focus-within .sec-actions {
   opacity: 1;
@@ -1772,10 +1770,10 @@ async function genCommitMsg() {
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
-/* 区块头的操作键 20×20、图标 12px，32px 头里留出上下 6px */
+/* 区块头的操作键 24×24、图标 12px，32px 头里留出上下 4px */
 .changes-sec-head .mini-btn {
-  width: 1.4286rem; /* 20px */
-  height: 1.4286rem;
+  width: 1.7143rem; /* 24px */
+  height: 1.7143rem;
 }
 .changes-sec-head .mini-btn :deep(svg) {
   width: 0.8571rem; /* 12px */
@@ -1783,7 +1781,7 @@ async function genCommitMsg() {
 }
 /* Stash 常驻，但和另外三颗键同一档视觉重量 */
 .changes-sec-head .sec-stash {
-  opacity: 0.35;
+  opacity: 0.4;
 }
 .changes-sec-head:focus-within .sec-stash {
   opacity: 1;
@@ -1795,8 +1793,8 @@ async function genCommitMsg() {
 }
 .mini-btn:focus-visible,
 .changes-row-act:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: -1px;
+  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
+  outline-offset: 1px;
 }
 /* 行尾操作：默认透明，hover / 聚焦时才出现，但始终占位、始终可聚焦 */
 .changes-row-act {
@@ -1805,28 +1803,27 @@ async function genCommitMsg() {
 }
 
 /* ── 空态 ─────────────────────────────────────────────────────────
-   52px 居中「图标 + 文案」：空区块也要像一句话，而不是一块待填的空白。
+   48px 居中「图标 + 文案」：空区块也要像一句话，而不是一块待填的空白。
    离场/进场只留透明度，不跟着文件行动画上下滑。 */
 .changes-empty {
   display: flex;
-  height: 3.7143rem; /* 52px */
+  height: 3.4286rem; /* 48px */
   align-items: center;
   justify-content: center;
-  gap: 0.5rem; /* 7px */
+  gap: 0.375rem; /* 6px */
   padding: 0;
   color: var(--muted-foreground);
-  font-size: 0.75rem; /* 10.5px */
+  font-size: 0.8571rem; /* 12px */
   letter-spacing: 0.04em;
 }
 .changes-empty > span {
-  opacity: 0.75;
+  opacity: 0.6;
 }
 .empty-icon {
-  width: 1.1429rem; /* 16px */
-  height: 1.1429rem;
+  width: 1.4286rem; /* 20px */
+  height: 1.4286rem;
   flex: none;
   color: var(--muted-foreground);
-  opacity: 0.35;
 }
 .changes-empty.row-enter-active,
 .changes-empty.row-leave-active {
@@ -1842,9 +1839,9 @@ async function genCommitMsg() {
   display: flex;
   height: 2.1429rem; /* 30px */
   align-items: center;
-  gap: 0.5rem; /* 7px */
+  gap: 0.375rem; /* 6px */
   margin: 0 0.2857rem; /* 4px */
-  padding: 0 0.4286rem 0 0.7143rem; /* 6px / 10px，行首另有 depth 缩进 */
+  padding: 0 0.4286rem 0 0.5714rem; /* 6px / 8px，行首另有 depth 缩进 */
   border-radius: var(--radius-sm);
   overflow: hidden;
   white-space: nowrap;
@@ -1852,8 +1849,7 @@ async function genCommitMsg() {
   transition: background-color var(--dur-fast) var(--ease-out);
 }
 .changes-file--typed {
-  /* 状态点换成按状态的文件图标后：图标 0.875rem 比原 6px 色点宽 6.25px，
-     gap 从 7px 收到 6px，行首缩进再减 0.3036rem（模板里 calc 补偿），
+  /* 按状态的文件图标 12px，比原 6px 色点宽；行首缩进在模板里用 calc 补偿，
      文件名 / 目录段的起始 x 与改版前一致。目录行不带这个类，间距不变。 */
   gap: 0.4286rem; /* 6px */
 }
@@ -1868,7 +1864,7 @@ async function genCommitMsg() {
   direction: rtl;
   text-align: left;
   color: var(--muted-foreground);
-  font-size: 0.7857rem; /* 11px */
+  font-size: 0.8571rem; /* 12px */
 }
 .changes-name {
   flex: 1 1 auto;
@@ -1877,7 +1873,7 @@ async function genCommitMsg() {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--foreground);
-  font-size: 0.8929rem; /* 12.5px */
+  font-size: 0.9286rem; /* 13px */
 }
 
 /* ── 提交区 ──────────────────────────────────────────────────────── */
@@ -1904,7 +1900,7 @@ async function genCommitMsg() {
   min-width: 0;
   height: 1.5714rem; /* 22px */
   align-items: center;
-  padding: 0 0.3571rem 0 0.5714rem; /* 5px / 8px */
+  padding: 0 0.4286rem 0 0.5714rem; /* 6px / 8px */
   border: 0;
   border-radius: 999px;
   background: var(--muted);
@@ -1914,7 +1910,7 @@ async function genCommitMsg() {
   transition: background-color var(--dur-fast) var(--ease-out);
 }
 .identity-pill:focus-visible {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
   outline-offset: 1px;
 }
 .identity-name {
@@ -1923,7 +1919,7 @@ async function genCommitMsg() {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.7857rem; /* 11px */
+  font-size: 0.8571rem; /* 12px */
 }
 .identity-email {
   flex: 1 1 auto;
@@ -1937,11 +1933,11 @@ async function genCommitMsg() {
   font-size: 0.75rem; /* 10.5px */
 }
 .identity-chev {
-  width: 0.7143rem; /* 10px */
-  height: 0.7143rem;
+  width: 0.8571rem; /* 12px */
+  height: 0.8571rem;
   flex: none;
   margin-left: 0.4286rem;
-  opacity: 0.55;
+  opacity: 0.6;
 }
 .ai-chip {
   display: inline-flex;
@@ -1954,18 +1950,18 @@ async function genCommitMsg() {
   border-radius: 999px;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 0.7857rem; /* 11px */
+  font-size: 0.8571rem; /* 12px */
   cursor: pointer;
   transition:
     background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out);
 }
 .ai-chip:disabled {
-  opacity: 0.45;
+  opacity: 0.6;
   cursor: default;
 }
 .ai-chip:focus-visible {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
   outline-offset: 1px;
 }
 .identity-notice {
@@ -2001,12 +1997,12 @@ async function genCommitMsg() {
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 0.8214rem; /* 11.5px */
+  font-size: 0.8571rem; /* 12px */
   cursor: pointer;
 }
 .push-switch:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
+  outline-offset: 1px;
   border-radius: var(--radius-xs);
 }
 .push-track {
@@ -2039,13 +2035,13 @@ async function genCommitMsg() {
 .submit-btn {
   display: flex;
   width: 100%;
-  height: 2.4286rem; /* 34px */
+  height: 2.2857rem; /* 32px */
   align-items: center;
   justify-content: center;
   gap: 0.4286rem;
   border: 0;
   border-radius: var(--radius-sm);
-  font-size: 0.8929rem; /* 12.5px */
+  font-size: 0.9286rem; /* 13px */
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -2056,7 +2052,7 @@ async function genCommitMsg() {
     filter var(--dur-fast) var(--ease-out);
 }
 .submit-btn:focus-visible {
-  outline: 2px solid var(--focus-ring);
+  outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
   outline-offset: 1px;
 }
 .submit-on {

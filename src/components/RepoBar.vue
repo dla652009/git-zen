@@ -87,7 +87,7 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
       v-model="barOrder"
       :animation="150"
       :force-fallback="true"
-      fallback-class="opacity-70"
+      fallback-class="opacity-60"
       tag="div"
       class="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto px-3"
       @start="emit('bar-start')"
@@ -107,10 +107,10 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
           role="button"
           aria-haspopup="menu"
           :aria-expanded="openFolder === item.name"
-          class="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border-x border-t-2 border-b-0 px-3 text-xs whitespace-nowrap transition-colors duration-fast select-none outline-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+          class="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-t-md border-x border-t-2 border-b-0 px-3 text-xs whitespace-nowrap transition-colors duration-fast select-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
           :class="[
             folderHighlighted(item.name)
-              ? 'border-primary/60 border-t-primary bg-primary/10 text-primary ring-1 ring-primary/40'
+              ? 'border-primary/60 border-t-primary bg-primary/[0.12] text-primary ring-1 ring-primary/40'
               : isGroupActive(item.name)
                 ? 'border-border border-t-primary bg-background font-medium text-foreground'
                 : 'border-transparent text-muted-foreground hover:bg-hover hover:text-foreground',
@@ -123,12 +123,12 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
         >
           <Folder
             class="size-3.5 shrink-0"
-            :class="folderHighlighted(item.name) || isGroupActive(item.name) ? 'text-primary' : 'opacity-70'"
+            :class="folderHighlighted(item.name) || isGroupActive(item.name) ? 'text-primary' : 'opacity-60'"
           />
           <!-- 分组名长起来会挤爆标签栏：截断 + 成员数，让每个文件夹的宽度可预期 -->
           <span class="max-w-[140px] truncate">{{ item.name }}</span>
           <span class="text-2xs text-muted-foreground tabular-nums">{{ groupCount(item.name) }}</span>
-          <ChevronDown class="size-3 opacity-50" />
+          <ChevronDown class="size-3 opacity-40" />
         </div>
         <!-- 仓库选项卡：激活页签用「卡片底 + 1px 边框 + 顶部 2px 主色条」表达，
              不再靠整块主色填充 —— 深色主题里提亮一档会把它读成按钮。 -->
@@ -154,7 +154,7 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
             :is="worktreeInfo.get(item.path)?.isMain ? FolderGit2 : GitBranch"
             v-if="worktreeInfo.has(item.path)"
             class="size-3 shrink-0"
-            :class="worktreeInfo.get(item.path)?.isMain ? 'opacity-80' : 'opacity-60'"
+            :class="worktreeInfo.get(item.path)?.isMain ? '' : 'opacity-60'"
             aria-hidden="true"
           />
           <Tooltip :text="worktreeTip(item.path)">
@@ -174,7 +174,7 @@ const barOrder = defineModel<BarEntry[]>("barOrder", { required: true });
                当前页签常态可见但压低，其余页签悬停整行才出现。 -->
           <X
             class="size-3 shrink-0 transition-opacity duration-fast hover:text-destructive"
-            :class="item.path === currentRepo ? 'opacity-45 hover:!opacity-100' : 'pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-60 hover:!opacity-100'"
+            :class="item.path === currentRepo ? 'opacity-40 hover:!opacity-100' : 'pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-60 hover:!opacity-100'"
             :aria-label="t('shell.repoBar.closeTab')"
             @mousedown.stop
             @click.stop="emit('close-tab', item.path)"

@@ -197,7 +197,7 @@ function toggle(path: string) {
           v-model="noteDraft"
           data-branch-note-input
           :maxlength="NOTE_MAX"
-          class="ml-1.5 h-[22px] min-w-0 flex-1 rounded-[var(--radius-xs)] border border-primary bg-transparent px-1.5 text-[11px] font-normal text-foreground outline-none placeholder:text-muted-foreground"
+          class="ml-1.5 h-[1.5714rem] min-w-0 flex-1 rounded-[var(--radius-xs)] border border-primary bg-transparent px-1.5 text-xs font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:outline-offset-1"
           :placeholder="t('branches.tree.notePlaceholder')"
           :aria-label="t('branches.tree.noteEditLabel', { name: n.branch!.name })"
           @click.stop
@@ -209,7 +209,7 @@ function toggle(path: string) {
         />
         <span
           v-else-if="noteOf(n.branch!)"
-          class="ml-1.5 min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground"
+          class="branch-note ml-1.5 shrink-0 truncate text-xs font-normal text-muted-foreground"
           @click.stop
           @dblclick.stop="forwardEdit(n.branch!)"
         >{{ noteOf(n.branch!) }}</span>
@@ -290,7 +290,7 @@ function toggle(path: string) {
           v-model="noteDraft"
           data-branch-note-input
           :maxlength="NOTE_MAX"
-          class="ml-1.5 h-[22px] min-w-0 flex-1 rounded-[var(--radius-xs)] border border-primary bg-transparent px-1.5 text-[11px] font-normal text-foreground outline-none placeholder:text-muted-foreground"
+          class="ml-1.5 h-[1.5714rem] min-w-0 flex-1 rounded-[var(--radius-xs)] border border-primary bg-transparent px-1.5 text-xs font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:outline-offset-1"
           :placeholder="t('branches.tree.notePlaceholder')"
           :aria-label="t('branches.tree.noteEditLabel', { name: n.branch!.name })"
           @click.stop
@@ -302,7 +302,7 @@ function toggle(path: string) {
         />
         <span
           v-else-if="noteOf(n.branch!)"
-          class="ml-1.5 min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground"
+          class="branch-note ml-1.5 shrink-0 truncate text-xs font-normal text-muted-foreground"
           @click.stop
           @dblclick.stop="forwardEdit(n.branch!)"
         >{{ noteOf(n.branch!) }}</span>
@@ -318,3 +318,12 @@ function toggle(path: string) {
     </li>
   </template>
 </template>
+
+<style scoped>
+/* 备注最多占 45%；能放下 3 个字时保底 3em，窄到放不下时退到 45% 上限，
+   避免把分支名挤成 0 或横向溢出。 */
+.branch-note {
+  min-width: min(3em, 45%);
+  max-width: 45%;
+}
+</style>

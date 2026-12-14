@@ -29,7 +29,7 @@ const emit = defineEmits<{ pick: [b: Branch]; keydown: [e: KeyboardEvent] }>();
                 <span class="line-clamp-2 min-w-0 break-all font-medium">{{ b.name }}</span>
                 <span
                   v-if="b.note"
-                  class="min-w-0 flex-1 truncate text-[11px] font-normal text-muted-foreground"
+                  class="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground"
                   :title="b.note"
                 >{{ b.note }}</span>
               </div>

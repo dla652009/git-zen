@@ -3211,7 +3211,7 @@ onUnmounted(() => {
       <Tooltip v-if="repoCrumb" :text="`${t('app.header.switchRepo')}\n${repo}`">
         <button
           type="button"
-          class="topbar-crumb flex min-w-0 cursor-pointer items-baseline gap-1.5 rounded-[var(--radius-sm)] border-0 bg-transparent px-1.5 py-0.5 text-xs outline-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+          class="topbar-crumb ml-0.5 flex min-w-0 cursor-pointer items-baseline gap-1.5 rounded-[var(--radius-sm)] border-0 bg-transparent px-1.5 py-0.5 text-xs focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:outline-offset-1"
           :aria-label="t('app.header.switchRepo')"
           @click="openModal = 'choose'"
         >
@@ -3254,7 +3254,7 @@ onUnmounted(() => {
       <button
         v-if="(status?.ahead ?? 0) > 0 || (status?.behind ?? 0) > 0"
         type="button"
-        class="sync-chip flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-muted px-2 text-2xs tabular-nums text-foreground outline-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+        class="sync-chip flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-muted px-2 text-2xs tabular-nums text-foreground focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:outline-offset-1"
         :aria-label="t('app.header.syncChip', { ahead: status?.ahead ?? 0, behind: status?.behind ?? 0 })"
         @click.stop="onSyncChipClick"
       >
@@ -3285,14 +3285,14 @@ onUnmounted(() => {
       </Tooltip>
       <!-- 仓库内三颗图标裹进浅底容器，分组靠容器而不是裸竖线 -->
       <div
-        class="flex shrink-0 items-center gap-px rounded-[var(--radius-sm)] p-px"
-        :style="{ backgroundColor: 'color-mix(in srgb, var(--foreground) 5%, transparent)' }"
+        class="flex shrink-0 items-center gap-0.5 rounded-[var(--radius-sm)] p-px"
+        :style="{ backgroundColor: 'color-mix(in srgb, var(--foreground) 4%, transparent)' }"
       >
         <Tooltip :text="t('app.header.newBranch')">
           <Button
             variant="quiet"
             size="icon"
-            class="h-[26px] w-[26px]"
+            class="h-7 w-7"
             :disabled="!repo || busy"
             :aria-label="t('app.header.newBranch')"
             @click="openCreateBranch"
@@ -3304,7 +3304,7 @@ onUnmounted(() => {
           <Button
             variant="quiet"
             size="icon"
-            class="h-[26px] w-[26px]"
+            class="h-7 w-7"
             :disabled="!repo || busy"
             :aria-label="t('app.header.workflow')"
             @click.stop="flowMenu = { x: $event.clientX, y: $event.clientY }"
@@ -3316,7 +3316,7 @@ onUnmounted(() => {
           <Button
             variant="quiet"
             size="icon"
-            class="h-[26px] w-[26px]"
+            class="h-7 w-7"
             :disabled="!repo || busy || refreshing"
             :aria-label="t('common.refresh')"
             @click="doRefresh"
@@ -3326,7 +3326,7 @@ onUnmounted(() => {
         </Tooltip>
       </div>
       <!-- 设置独立：竖线两侧各 4px -->
-      <span class="mx-1 h-4 w-px shrink-0 bg-border" />
+      <span class="mx-1.5 h-4 w-px shrink-0 bg-border" />
       <Tooltip :text="t('app.header.settings')">
         <Button variant="quiet" size="icon" class="h-7 w-7" :aria-label="t('app.header.settings')" @click="showSettings = true">
           <SettingsIcon class="size-4" />
@@ -3364,14 +3364,14 @@ onUnmounted(() => {
         :class="[repoAnimOn && !leftFold ? repoAnimClass : '', 'repo-anim-1']"
         :style="{ width: leftW + 'px' }"
       >
-        <div class="flex items-center gap-1 px-3 pt-3.5 pb-2 text-xs font-semibold tracking-wide text-muted-foreground">
+        <div class="flex items-center gap-1 px-3 pt-3 pb-2 text-xs font-semibold tracking-wide text-muted-foreground">
           <span>{{ t("common.branch") }}</span>
           <!-- 远程 Fetch 失败的就地重试：只在失败时出现，不常驻错误条、不新开弹窗。
                放在标题右侧（不是列表上方），成功即消失，不挤动下方分支行。 -->
           <button
             v-if="fetchFreshness.failed"
             type="button"
-            class="ml-1 flex min-w-0 cursor-pointer items-center gap-1 rounded-xs px-0.5 text-2xs font-normal tracking-normal text-muted-foreground transition-colors duration-fast hover:bg-hover hover:text-foreground disabled:cursor-default disabled:opacity-70"
+            class="ml-1 flex min-w-0 cursor-pointer items-center gap-1 rounded-xs px-0.5 text-2xs font-normal tracking-normal text-muted-foreground transition-colors duration-fast hover:bg-hover hover:text-foreground disabled:cursor-default disabled:opacity-60"
             :disabled="fetchingRemote"
             :title="fetchingRemote ? t('app.branch.fetchingRemote') : t('app.branch.fetchFailed')"
             :aria-label="fetchingRemote ? t('app.branch.fetchingRemote') : t('app.branch.fetchFailed')"
@@ -3398,7 +3398,7 @@ onUnmounted(() => {
           </Tooltip>
         </div>
         <!-- 分支模糊搜索（创建分支在工具栏按钮） -->
-        <div class="px-2.5 pb-2">
+        <div class="px-2 pb-2">
           <!-- relative 只包住 Input、不跟外层合并：外层带 pb-2，若让图标相对外层定位，
                top-1/2 算的是「输入框 + 下边距」的一半，图标会比输入框中心低 4px -->
           <div class="relative">
@@ -4301,7 +4301,7 @@ onUnmounted(() => {
     <!-- 拖拽仓库进窗口的提示遮罩 -->
     <div
       v-if="dragOver"
-      class="pointer-events-none fixed inset-0 z-[70] grid place-items-center border-2 border-dashed border-primary/60 bg-primary/5 text-sm text-primary"
+      class="pointer-events-none fixed inset-0 z-[70] grid place-items-center border-2 border-dashed border-primary/60 bg-primary/[0.04] text-sm text-primary"
     >
       {{ t("app.dropHint") }}
     </div>
