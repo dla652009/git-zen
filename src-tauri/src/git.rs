@@ -547,6 +547,25 @@ pub async fn git_branches(repo: String) -> Result<Vec<Branch>, String> {
     .await
 }
 
+/// 解析 `git branch --merged HEAD --format=%(refname:short)` 输出：一行一个本地分支名。
+fn parse_merged_branches(out: &str) -> Vec<String> {
+    out.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// 已合并进当前 HEAD 的本地分支名（批量删除对话框标记「已合并 / 未合并」用）。
+#[tauri::command]
+pub async fn git_merged_branches(repo: String) -> Result<Vec<String>, String> {
+    offload(move || {
+        let out = run(&repo, &["branch", "--merged", "HEAD", "--format=%(refname:short)"])?;
+        Ok(parse_merged_branches(&out))
+    })
+    .await
+}
+
 // ---------- diff / fetch ----------
 
 #[tauri::command]
@@ -7650,5 +7669,77 @@ pushonly\t/tmp/only.git (push)
         assert_eq!(v.blocks[0].lines.len(), 20_001);
     }
 
+    // ---------- 批量删除分支 ----------
+
+    #[test]
+    fn parse_merged_branches_handles_empty_multiple_and_slash() {
+        assert!(parse_merged_branches("").is_empty());
+        assert!(parse_merged_branches("\n  \n").is_empty());
+        let names = parse_merged_branches("main\nfeature/x\nrelease/1.2\n");
+        assert_eq!(names, vec!["main", "feature/x", "release/1.2"]);
+    }
+
+    #[test]
+    fn merged_branches_lists_only_merged_local_branches() {
+        let repo = TempRepo::new("merged");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        let base = branch_name(&repo);
+        run(repo.path(), &["branch", "feature/merged"]).unwrap();
+        run(repo.path(), &["checkout", "-q", "-b", "feature/unmerged"]).unwrap();
+        commit_files(&repo, &[("b.txt", "b")], "work");
+        run(repo.path(), &["checkout", "-q", &base]).unwrap();
+
+        let names = tauri::async_runtime::block_on(git_merged_branches(
+            repo.path().to_string(),
+        ))
+        .unwrap();
+        assert!(names.iter().any(|n| n == &base), "当前分支应在已合并列表: {names:?}");
+        assert!(names.iter().any(|n| n == "feature/merged"), "带 / 的已合并分支应返回");
+        assert!(!names.iter().any(|n| n == "feature/unmerged"), "未合并分支不应返回");
+    }
+
+    #[test]
+    fn batch_delete_backend_handles_merged_unmerged_and_nested_remote() {
+        let repo = TempRepo::new("batchdel");
+        commit_files(&repo, &[("a.txt", "a")], "init");
+        let base = branch_name(&repo);
+        run(repo.path(), &["branch", "merged-ok"]).unwrap();
+        run(repo.path(), &["checkout", "-q", "-b", "feature/unmerged"]).unwrap();
+        commit_files(&repo, &[("b.txt", "b")], "work");
+        run(repo.path(), &["checkout", "-q", &base]).unwrap();
+
+        let path = repo.path().to_string();
+        let del = |name: &str, force: bool| {
+            tauri::async_runtime::block_on(git_branch_delete(
+                path.clone(),
+                name.to_string(),
+                force,
+            ))
+        };
+
+        // 未合并：普通 -d 必须失败且分支保留；-D 才删
+        assert!(del("feature/unmerged", false).is_err(), "未合并分支不应被 -d 删掉");
+        assert!(run(repo.path(), &["rev-parse", "--verify", "refs/heads/feature/unmerged"]).is_ok());
+        del("feature/unmerged", true).expect("-D 应能删除未合并分支");
+        assert!(run(repo.path(), &["rev-parse", "--verify", "refs/heads/feature/unmerged"]).is_err());
+
+        // 已合并：普通 -d 即可
+        del("merged-ok", false).expect("已合并分支应能用 -d 删除");
+        assert!(run(repo.path(), &["rev-parse", "--verify", "refs/heads/merged-ok"]).is_err());
+
+        // 远程：带 / 的嵌套分支名按 remote + short 拆开后能删，且本地分支保留
+        let bare = TempBare::new("batchdel");
+        run(repo.path(), &["remote", "add", "origin", bare.path()]).unwrap();
+        run(repo.path(), &["push", "-q", "origin", "HEAD:refs/heads/feature/nested/x"]).unwrap();
+        assert!(run(bare.path(), &["rev-parse", "--verify", "refs/heads/feature/nested/x"]).is_ok());
+        tauri::async_runtime::block_on(git_push_delete(
+            path.clone(),
+            "origin".into(),
+            "feature/nested/x".into(),
+        ))
+        .unwrap();
+        assert!(run(bare.path(), &["rev-parse", "--verify", "refs/heads/feature/nested/x"]).is_err());
+        assert!(run(repo.path(), &["rev-parse", "--verify", &format!("refs/heads/{base}")]).is_ok());
+    }
 }
 

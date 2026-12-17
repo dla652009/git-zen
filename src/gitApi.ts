@@ -110,6 +110,9 @@ export const openRepoPath = (repo: string, path: string) =>
   invoke<void>("git_open_path", { repo, path });
 export const branches = (repo: string) =>
   invoke<Branch[]>("git_branches", { repo });
+/** 已合并进当前 HEAD 的本地分支短名 */
+export const mergedBranches = (repo: string) =>
+  invoke<string[]>("git_merged_branches", { repo });
 export const diff = (repo: string, paths: string[], cached: boolean) =>
   invoke<string>("git_diff", { repo, paths, cached });
 export const diffUnpushed = (repo: string) =>

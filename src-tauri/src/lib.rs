@@ -13,6 +13,7 @@ pub fn run() {
             git::git_status,
             git::git_log,
             git::git_branches,
+            git::git_merged_branches,
             git::git_diff,
             git::git_worktree_preview,
             git::git_stage_hunks,

@@ -16,6 +16,7 @@
     "src/graph.test.ts",
     "src/branchTree.test.ts",
     "src/lib/aiProvider.test.ts",
+    "src/lib/batchDelete.test.ts",
     "src/lib/branchName.test.ts",
     "src/lib/branchNotes.test.ts",
     "src/lib/commitIdentity.test.ts",

@@ -30,6 +30,7 @@ import {
   PanelLeft,
   PanelRight,
   Pin,
+  Trash2,
 } from "@lucide/vue";
 import * as api from "./gitApi";
 import {
@@ -67,6 +68,7 @@ import CreateBranchDialog from "./components/CreateBranchDialog.vue";
 import CreateTagDialog from "./components/CreateTagDialog.vue";
 import TabRenameDialog from "./components/TabRenameDialog.vue";
 import BranchRenameDialog from "./components/BranchRenameDialog.vue";
+import BranchBatchDeleteDialog from "./components/BranchBatchDeleteDialog.vue";
 import RenameTagDialog from "./components/RenameTagDialog.vue";
 import ErrorDialog from "./components/ErrorDialog.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
@@ -128,6 +130,17 @@ import {
   unpinBranch,
 } from "./lib/pinnedBranches";
 import { imeGuard } from "./lib/imeGuard";
+import {
+  batchDeleteItemId,
+  splitRemoteBranch,
+  type BatchDeleteInitial,
+  type BatchDeleteLocalTarget,
+  type BatchDeletePendingItem,
+  type BatchDeleteRemoteTarget,
+  type BatchDeleteRequest,
+  type BatchDeleteResultRow,
+  type BatchDeleteSession,
+} from "./lib/batchDelete";
 import { t, type MessageKey } from "@/i18n";
 
 const repo = ref(localStorage.getItem("gz.repo") ?? "");
@@ -1669,6 +1682,11 @@ function branchMenuItems(b: Branch): MenuItem[] {
         fn: () => switchBranch(b),
       },
       { label: t("app.branchMenu.copyName"), fn: () => copyText(full) },
+      {
+        label: t("app.branchMenu.batchDelete"),
+        disabled: busy.value,
+        fn: () => openBatchDelete({ kind: "remote", name: full }),
+      },
       { separator: true, label: "" },
       mrItem,
       { separator: true, label: "" },
@@ -1717,6 +1735,11 @@ function branchMenuItems(b: Branch): MenuItem[] {
           ok: () => deleteLocalBranch(path, b.name, true, key),
         });
       },
+    },
+    {
+      label: t("app.branchMenu.batchDelete"),
+      disabled: busy.value,
+      fn: () => openBatchDelete({ kind: "local", name: b.name }),
     },
   ];
 }
@@ -1831,9 +1854,9 @@ function toggleFold(side: "l" | "r") {
 // 拖拽仓库文件夹进窗口 = 打开（非仓库目录给出明确提示）
 const dragOver = ref(false);
 async function openDropped(path: string) {
-  // 确认框开着时拖文件夹进来同样能换仓库 —— 遮罩挡不住 OS 级拖放，
+  // 确认框/批量删除弹窗开着时拖文件夹进来同样能换仓库 —— 遮罩挡不住 OS 级拖放，
   // 换了仓库再点确认，重置的就成了另一个仓库。
-  if (confirmState.value) return;
+  if (confirmState.value || showBatchDelete.value) return;
   try {
     if (!(await api.checkRepo(path))) {
       showError(t("app.repo.notGitRepo", { name: path.split(/[\\/]/).pop() || path }));
@@ -2314,6 +2337,198 @@ const branchOwnedElsewhere = computed(() => {
   }
   return map;
 });
+
+// ---- 批量删除分支：勾选清单 → 确认摘要 → 串行执行 → 结果/重试 ----
+// 打开时快照仓库路径/分支/占用/置顶身份，执行与清理都只作用于快照，切库不串台。
+const batchDelete = ref<BatchDeleteSession | null>(null);
+const showBatchDelete = ref(false);
+let batchDeleteSeq = 0;
+
+function openBatchDelete(initial: BatchDeleteInitial | null = null) {
+  if (!repo.value) return;
+  if (busy.value) {
+    toast(t("app.toast.busy"));
+    return;
+  }
+  const path = repo.value;
+  const id = ++batchDeleteSeq;
+  const remoteNames = branchList.value
+    .filter((b) => b.remote && b.name.includes("/") && !b.name.endsWith("/HEAD"))
+    .map((b) => b.name);
+  const ownedElsewhere: Record<string, string> = {};
+  for (const [name, wpath] of branchOwnedElsewhere.value) ownedElsewhere[name] = wpath;
+  batchDelete.value = {
+    id,
+    path,
+    key: pinKey.value,
+    repoName: repos.value.find((r) => r.path === path)?.name || tailName(path),
+    localNames: branchList.value.filter((b) => !b.remote).map((b) => b.name),
+    remoteNames,
+    currentBranch: currentLocalBranch.value?.name ?? status.value?.branch ?? "",
+    ownedElsewhere,
+    merged: [],
+    mergedLoaded: false,
+    initial,
+    phase: "select",
+    progress: null,
+    results: [],
+    failed: [],
+  };
+  showBatchDelete.value = true;
+  const reqId = id;
+  api.mergedBranches(path).then(
+    (list) => {
+      const s = batchDelete.value;
+      if (!s || s.id !== reqId) return;
+      s.merged = list;
+      s.mergedLoaded = true;
+    },
+    () => {
+      // 读不到就按「全部未合并」保守处理：-d 会拒绝，不会误删提交
+      const s = batchDelete.value;
+      if (!s || s.id !== reqId) return;
+      s.merged = [];
+      s.mergedLoaded = true;
+    },
+  );
+}
+
+function askBatchDelete(req: BatchDeleteRequest) {
+  const s = batchDelete.value;
+  if (!s) return;
+  const unmerged = req.local.filter((x) => !x.merged).length;
+  const total = req.local.length + req.remote.length;
+  const notes: string[] = [];
+  if (req.remote.length > 0) notes.push(t("branches.batchDelete.confirmRemoteNote"));
+  if (unmerged > 0) {
+    notes.push(
+      req.force
+        ? t("branches.batchDelete.confirmForceNote")
+        : t("branches.batchDelete.confirmNoForceNote", { count: unmerged }),
+    );
+  }
+  openConfirm({
+    title: t("branches.batchDelete.confirmTitle"),
+    okText: t("branches.batchDelete.confirmOk"),
+    body: t("branches.batchDelete.confirmBody", {
+      total,
+      local: req.local.length,
+      remote: req.remote.length,
+      unmerged,
+    }),
+    note: notes.join(" ") || undefined,
+    ok: () => runBatchDelete(s.id, req),
+  });
+}
+
+function retryBatchDelete(force: boolean) {
+  const s = batchDelete.value;
+  if (!s || s.phase !== "result" || busy.value) return;
+  const failed = s.failed.slice();
+  if (failed.length === 0) return;
+  const local: BatchDeleteLocalTarget[] = failed
+    .filter((r) => r.kind === "local")
+    .map((r) => ({ name: r.name, merged: r.merged }));
+  const remote: BatchDeleteRemoteTarget[] = [];
+  for (const r of failed) {
+    if (r.kind !== "remote") continue;
+    const parts = splitRemoteBranch(r.name);
+    if (parts) remote.push({ full: r.name, remote: parts.remote, short: parts.short });
+  }
+  if (local.length + remote.length === 0) return;
+  run(() => runBatchDelete(s.id, { force, local, remote }), "batchDelete");
+}
+
+async function runBatchDelete(sessionId: number, req: BatchDeleteRequest) {
+  const s = batchDelete.value;
+  if (!s || s.id !== sessionId) return;
+  type Target = {
+    id: string;
+    kind: "local" | "remote";
+    name: string;
+    display: string;
+    merged: boolean;
+  };
+  const targets: Target[] = [
+    ...req.local.map(
+      (x): Target => ({
+        id: batchDeleteItemId("local", x.name),
+        kind: "local",
+        name: x.name,
+        display: x.name,
+        merged: x.merged,
+      }),
+    ),
+    ...req.remote.map(
+      (x): Target => ({
+        id: batchDeleteItemId("remote", x.full),
+        kind: "remote",
+        name: x.full,
+        display: x.full,
+        merged: false,
+      }),
+    ),
+  ];
+  const total = targets.length;
+  const pending = new Map<string, BatchDeletePendingItem>();
+  for (const t of targets) pending.set(t.id, { id: t.id, display: t.display });
+  s.phase = "running";
+  s.progress = { done: 0, total, pending: [...pending.values()] };
+  let done = 0;
+  for (const target of targets) {
+    let row: BatchDeleteResultRow;
+    try {
+      if (target.kind === "local") {
+        // 已合并的分支永远用 -d；只有勾了 -D 且该分支未合并时才传 force
+        await deleteLocalBranch(s.path, target.name, req.force && !target.merged, s.key);
+      } else {
+        const parts = splitRemoteBranch(target.name);
+        if (!parts) throw new Error(t("branches.batchDelete.remoteInvalid"));
+        await api.pushDelete(s.path, parts.remote, parts.short);
+      }
+      row = {
+        id: target.id,
+        kind: target.kind,
+        name: target.name,
+        display: target.display,
+        ok: true,
+        merged: target.merged,
+      };
+    } catch (e) {
+      const raw = String(e);
+      // 普通 -d 拒绝未合并分支时，humanize 的通用文案会让用户去终端用 -D；
+      // 批量结果页本身就能勾选 -D 重试，这里换成与当前界面一致的原因
+      const unmergedRefused =
+        target.kind === "local" && !target.merged && !req.force && /not fully merged/i.test(raw);
+      row = {
+        id: target.id,
+        kind: target.kind,
+        name: target.name,
+        display: target.display,
+        ok: false,
+        error: unmergedRefused
+          ? t("branches.batchDelete.unmergedError")
+          : humanize(raw).msg,
+        merged: target.merged,
+      };
+    }
+    pending.delete(target.id);
+    done += 1;
+    const cur = batchDelete.value;
+    if (!cur || cur.id !== sessionId) return;
+    const idx = cur.results.findIndex((r) => r.id === row.id);
+    if (idx >= 0) cur.results.splice(idx, 1, row);
+    else cur.results.push(row);
+    cur.failed = cur.results.filter((r) => !r.ok);
+    cur.progress = { done, total, pending: [...pending.values()] };
+  }
+  const cur = batchDelete.value;
+  if (cur && cur.id === sessionId) {
+    cur.progress = { done: total, total, pending: [] };
+    cur.failed = cur.results.filter((r) => !r.ok);
+    cur.phase = "result";
+  }
+}
 /** 置顶胶囊里标出「已在别的目录检出」的分支；返回空串表示不标 */
 function ownedElsewhere(b: Branch): string {
   return branchOwnedElsewhere.value.get(b.name) ?? "";
@@ -2585,6 +2800,14 @@ const paletteItems = computed<PaletteResult[]>(() => {
       icon: GitBranchPlus,
       disabled: !hasRepo || busy.value,
       run: openCreateBranch,
+    },
+    {
+      kind: "action",
+      id: "action:batch-delete-branches",
+      label: t("app.branchMenu.batchDelete"),
+      icon: Trash2,
+      disabled: !hasRepo || busy.value,
+      run: () => openBatchDelete(),
     },
     {
       kind: "action",
@@ -2956,6 +3179,12 @@ const overlayLayers: Record<OverlayName, OverlayLayer> = {
   groupModal: { open: () => !!groupModal.value, close: () => (groupModal.value = null) },
   tabRename: { open: () => !!renameTarget.value, close: () => (renameTarget.value = "") },
   branchRename: { open: () => !!branchRename.value, close: () => (branchRename.value = null) },
+  branchBatchDelete: {
+    open: () => showBatchDelete.value,
+    close: () => (showBatchDelete.value = false),
+    // 执行中不可关：串行删除还在跑，关掉会把进行中的状态藏起来
+    locked: () => batchDelete.value?.phase === "running",
+  },
   tagRename: { open: () => !!tagRename.value, close: () => (tagRename.value = null) },
   flowConfirm: { open: () => !!wfConfirm.value, close: () => (wfConfirm.value = null) },
   // 关进度弹窗必须走 closeWfRun()：它带 busy 守卫，执行期间只把弹窗藏起来、不动 wfRun。
@@ -3035,8 +3264,8 @@ function onGlobalKeydown(e: KeyboardEvent) {
   // 下面每条都先确认「确实有可做的事」再 preventDefault——否则就是纯按键吞噬
   // （过去在最前面 preventDefault，没有仓库时 Ctrl+P / Ctrl+1 也被吃掉，用户毫无反馈）。
   if (e.ctrlKey && e.key === "Tab") {
-    // 模态确认框开着时不许切仓库：框里写着 A 的数字，点下去却作用到 B
-    if (confirmState.value) return;
+    // 模态确认框/批量删除弹窗开着时不许切仓库：框里写着 A 的数字，点下去却作用到 B
+    if (confirmState.value || showBatchDelete.value) return;
     // 在标签栏可见仓库间循环（文件夹不参与）
     const vis = barOrder.value.filter((x): x is BarRepo => x.kind === "repo");
     const n = vis.length;
@@ -3046,28 +3275,28 @@ function onGlobalKeydown(e: KeyboardEvent) {
     const d = e.shiftKey ? -1 : 1;
     activate(vis[(i + d + n) % n].path);
   } else if (e.ctrlKey && /^[1-9]$/.test(e.key)) {
-    if (confirmState.value) return;
+    if (confirmState.value || showBatchDelete.value) return;
     // 第 N 个可见仓库选项卡，分组内的仓库不占号
     const t = barOrder.value.filter((x): x is BarRepo => x.kind === "repo")[Number(e.key) - 1];
     if (!t) return;
     e.preventDefault();
     activate(t.path);
   } else if (e.ctrlKey && (e.key === "p" || e.key === "P")) {
-    // 模态确认框开着时不许切仓库/切分支：框里写的是 A 的文件数与分支名
-    if (confirmState.value) return;
+    // 模态确认框/批量删除弹窗开着时不许切仓库/切分支：框里写的是 A 的文件数与分支名
+    if (confirmState.value || showBatchDelete.value) return;
     if (!showSwitcher.value && !repos.value.length) return; // 一个仓库都没有：切换器没内容，别吞按键
     e.preventDefault();
     if (showSwitcher.value) showSwitcher.value = false;
     else openSwitcher();
   } else if (e.ctrlKey && (e.key === "b" || e.key === "B")) {
-    if (confirmState.value) return;
+    if (confirmState.value || showBatchDelete.value) return;
     if (!showBranchSwitcher.value && !repo.value) return;
     e.preventDefault();
     if (showBranchSwitcher.value) showBranchSwitcher.value = false;
     else openBranchSwitcher();
   } else if (e.ctrlKey && (e.key === "k" || e.key === "K")) {
-    // 模态确认框开着时不许唤起：框里写的是当前仓库的状态，操作可能作用到别的仓库
-    if (confirmState.value) return;
+    // 模态确认框/批量删除弹窗开着时不许唤起：框里写的是当前仓库的状态，操作可能作用到别的仓库
+    if (confirmState.value || showBatchDelete.value) return;
     e.preventDefault();
     if (showPalette.value) showPalette.value = false;
     else openPalette();
@@ -4305,6 +4534,16 @@ onUnmounted(() => {
     >
       {{ t("app.dropHint") }}
     </div>
+
+    <!-- 批量删除分支：渲染在 BranchBatchDeleteDialog.vue -->
+    <!-- 挂载顺序在 ErrorDialog 之前，错误框出现时才能压在其上（confirm 仍在最后） -->
+    <BranchBatchDeleteDialog
+      v-model:open="showBatchDelete"
+      :session="batchDelete"
+      :busy="busy"
+      @execute="askBatchDelete"
+      @retry="retryBatchDelete"
+    />
 
     <!-- 错误确认框：渲染在 ErrorDialog.vue -->
     <ErrorDialog

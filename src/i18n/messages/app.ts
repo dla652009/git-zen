@@ -215,6 +215,7 @@ export const appZh = {
   "app.branchMenu.forceDeleteTitle": "强制删除分支",
   "app.branchMenu.forceDeleteOk": "强制删除",
   "app.branchMenu.forceDeleteBody": "确认强制删除本地分支 {name}？未合并的提交将丢失，界面不可撤销。",
+  "app.branchMenu.batchDelete": "批量删除分支…",
 
   // 标签右键菜单
   "app.tagMenu.copyName": "复制标签名",
@@ -645,6 +646,7 @@ export const appEn: Record<keyof typeof appZh, Message> = {
   "app.branchMenu.forceDeleteOk": "Force delete",
   "app.branchMenu.forceDeleteBody":
     "Force delete local branch {name}? Unmerged commits will be lost and this can't be undone in the app.",
+  "app.branchMenu.batchDelete": "Batch delete branches…",
 
   // 标签右键菜单
   "app.tagMenu.copyName": "Copy tag name",

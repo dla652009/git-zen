@@ -24,6 +24,7 @@ export const overlayOrder = [
   "groupModal",
   "tabRename",
   "branchRename",
+  "branchBatchDelete",
   "tagRename",
   "flowConfirm",
   // AI 失败手填框压在进度弹窗之上：执行流此刻停在这一步等它，
