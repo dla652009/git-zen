@@ -1,6 +1,6 @@
 # 0.7.1 版本任务
 
-状态：六部分（置顶胶囊带、右栏改版、顶栏改版、区块头与空态、本地分支备注、批量删除分支）开发完成，待桌面人工验收与发布。范围与后续版本见 [路线图](ROADMAP.md)，发布说明见 [RELEASE-0.7.1](RELEASE-0.7.1.md)。
+状态：六部分（置顶胶囊带、右栏改版、顶栏改版、区块头与空态、本地分支备注、批量删除分支）开发完成，待桌面人工验收与发布。范围与后续版本见 [路线图](ROADMAP.md)，发布说明见 [RELEASE-0.7.1](archive/releases/RELEASE-0.7.1.md)。
 
 ## 1. 置顶区改为胶囊带
 
@@ -41,7 +41,7 @@
 
 ## 5. 文档与版本
 
-- [x] 新增 `docs/TASKS-0.7.1.md`、`docs/RELEASE-0.7.1.md`。
+- [x] 新增 `docs/TASKS-0.7.1.md`、`docs/archive/releases/RELEASE-0.7.1.md`。
 - [x] `docs/ROADMAP.md` 已交付表新增 0.7.1。
 - [x] `docs/NOTES.md` 记录胶囊带、几何高亮与对比度取舍。
 - [x] 版本号同步为 0.7.1：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 的 `git-zen` 包、`src-tauri/tauri.conf.json`。
