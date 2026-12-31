@@ -1,6 +1,6 @@
 # 0.7.2 版本任务：本地分支别名
 
-设计依据：[已确认原型](design/mocks/branch-alias.html)。发布说明：[0.7.2](RELEASE-0.7.2.md)。
+设计依据：[已确认原型](design/mocks/branch-alias.html)。发布说明：[0.7.2](archive/releases/RELEASE-0.7.2.md)。
 
 ## 范围
 

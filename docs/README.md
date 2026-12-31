@@ -37,7 +37,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| [releases/](archive/releases/) | 0.2.0 至 0.7.0 的版本说明（19 份） |
+| [releases/](archive/releases/) | 0.2.0 至 0.7.2 的版本说明（21 份） |
 | [TASKS.md](archive/TASKS.md) | 旧任务总表、里程碑与验收记录 |
 | [review/](archive/review/SUMMARY.md) | 全面代码审查的总览与四份报告 |
 | [ANALYSIS.md](archive/ANALYSIS.md) | 早期项目分析快照 |
