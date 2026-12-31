@@ -48,7 +48,8 @@ export function parseNoteStore(raw: unknown): NoteStore {
     const notes = Object.hasOwn(out, key) ? out[key]! : emptyNotes();
     for (const [rawName, rawNote] of Object.entries(rawNotes as Record<string, unknown>)) {
       const name = cleanName(rawName);
-      const note = cleanNote(rawNote);
+      // 旧备注是只读兼容数据：解析、重命名和删除其他记录都不能改正文。
+      const note = typeof rawNote === "string" ? rawNote : "";
       if (name && note) notes[name] = note;
     }
     if (Object.keys(notes).length) out[key] = notes;

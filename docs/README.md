@@ -14,7 +14,7 @@
 
 每个排期版本一份，记录本版范围、任务状态和验收结果。
 
-- [0.5.7](TASKS-0.5.7.md) · [0.5.8](TASKS-0.5.8.md) · [0.5.9](TASKS-0.5.9.md) · [0.6.0](TASKS-0.6.0.md) · [0.6.1](TASKS-0.6.1.md) · [0.6.2](TASKS-0.6.2.md) · [0.6.3](TASKS-0.6.3.md) · [0.7.0](TASKS-0.7.0.md) · [0.7.1](TASKS-0.7.1.md)
+- [0.5.7](TASKS-0.5.7.md) · [0.5.8](TASKS-0.5.8.md) · [0.5.9](TASKS-0.5.9.md) · [0.6.0](TASKS-0.6.0.md) · [0.6.1](TASKS-0.6.1.md) · [0.6.2](TASKS-0.6.2.md) · [0.6.3](TASKS-0.6.3.md) · [0.7.0](TASKS-0.7.0.md) · [0.7.1](TASKS-0.7.1.md) · [0.7.2](TASKS-0.7.2.md)
 
 ## 设计与方案（`design/`）
 
@@ -26,6 +26,7 @@
 | [design/DESIGN-WORKTREE.md](design/DESIGN-WORKTREE.md) | 工作树：为什么是「另一个仓库 tab」而不是新面板 |
 | [design/DESIGN-WORKFLOW-MULTI-REPO.md](design/DESIGN-WORKFLOW-MULTI-REPO.md) | 多仓库批量执行工作流 |
 | [design/DIALOG-OPTIMIZATION.md](design/DIALOG-OPTIMIZATION.md) | 共用弹窗布局约定与人工冒烟清单 |
+| [design/mocks/branch-alias.html](design/mocks/branch-alias.html) | 已确认的本地分支别名原型 |
 
 ## 维护手册
 

@@ -1,5 +1,6 @@
 // 分支前缀树：把分支名按 / 切开，相同前缀自动合并成可折叠节点
 import type { Branch } from "./gitApi";
+import { branchMatchRank, metadataOf, type AliasMap } from "./lib/branchAliases.ts";
 
 export interface BNode {
   seg: string; // 本段名字
@@ -21,20 +22,18 @@ export function matchBranches(list: Branch[], query: string): Branch[] {
 /** 本地分支备注：分支名 → 备注（远程分支没有备注） */
 export type BranchNotes = Readonly<Record<string, string>>;
 
-/** 分支搜索同时匹配分支名与备注；远程分支只按名字匹配。空查询原样返回。 */
+/** 分支搜索匹配真名或别名；只有无别名的本地分支才匹配旧备注。保留树输入顺序。 */
 export function matchBranchesWithNotes(
   list: Branch[],
   notes: BranchNotes,
   query: string,
+  aliases: AliasMap = {},
 ): Branch[] {
-  const q = query.trim().toLowerCase();
+  const q = query.trim();
   if (!q) return list;
-  return list.filter((b) => {
-    if (b.name.toLowerCase().includes(q)) return true;
-    if (b.remote) return false;
-    const note = Object.hasOwn(notes, b.name) ? (notes[b.name] ?? "") : "";
-    return note.toLowerCase().includes(q);
-  });
+  return list.filter((b) =>
+    Number.isFinite(branchMatchRank(b, metadataOf(aliases, b.name), metadataOf(notes, b.name), q)),
+  );
 }
 
 /** 完整引用名：远程树里的副本 `name` 已剥前缀只用于展示，

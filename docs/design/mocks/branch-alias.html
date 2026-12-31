@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分支别名 · git-zen 设计稿</title>
+<style>
+:root{color-scheme:dark;--bg:#101014;--panel:#17171d;--overlay:#1c1c24;--text:#e8e8ee;--muted:#9494a1;--line:#2a2a34;--accent:#8b7ff5;--on-accent:#12101c;--danger:#f497a0;--tint:color-mix(in srgb,var(--accent) 17%,transparent);--hover:color-mix(in srgb,var(--text) 7%,transparent);--scrim:#0b0b11a8;--sans:'Inter','Microsoft YaHei UI','PingFang SC',system-ui,sans-serif;--mono:'Cascadia Code',Consolas,monospace;font-size:14px}
+[data-theme=light]{color-scheme:light;--bg:#fafafa;--panel:#fff;--overlay:#fff;--text:#1c1c23;--muted:#6c6c76;--line:#e4e4ea;--accent:#6b5cf0;--on-accent:#fff;--danger:#a9293c;--scrim:#28243959}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.5 var(--sans)}button,input{font:inherit;color:inherit}button{cursor:pointer}button:disabled{cursor:default;opacity:.5}button:focus-visible,input:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:2px}input{min-width:0}button, input{border-radius:.357rem}button{padding:0;background:none;border:0}h1,h2,p{margin:0}svg{width:1rem;height:1rem;flex:none;vertical-align:middle}code,kbd,time{font-family:var(--mono)}[hidden]{display:none!important}.muted{color:var(--muted)}.truncate{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.label{font-size:.857rem;color:var(--muted)}
+.sheet{width:min(76rem,100%);padding:2.3rem 1.7rem;margin:auto}.title{display:flex;justify-content:space-between;gap:1rem;align-items:end;margin-bottom:1.3rem}h1{font-size:1.72rem;font-weight:650;letter-spacing:-.02em;margin-bottom:.2rem}.title p{font-size:.93rem;color:var(--muted)}.controls{display:flex;align-items:center;justify-content:space-between;gap:.8rem;flex-wrap:wrap;margin-bottom:.8rem}.seg,.views{display:flex;align-items:center;gap:.286rem;flex-wrap:wrap}.controls button,.btn{min-height:2rem;padding:0 .68rem;border:1px solid var(--line);font-size:.857rem;white-space:nowrap}.controls button:hover,.btn:hover,.row:hover,.chip:hover,.result:hover{background:var(--hover)}.controls button[aria-pressed=true]{background:var(--tint);border-color:color-mix(in srgb,var(--accent) 48%,var(--line))}.btn.primary{background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:600}.btn.primary:enabled:hover{filter:brightness(1.08)}.btn.quiet{border-color:transparent}.btn.remove{color:var(--danger)}
+.window{--side:20rem;border:1px solid var(--line);border-radius:.571rem;background:var(--panel);position:relative;min-width:0;overflow:hidden}.window.compact{--side:12.857rem}.bar{height:2.857rem;display:flex;align-items:center;gap:.55rem;padding:0 .85rem;border-bottom:1px solid var(--line);font-size:.857rem}.bar .spacer{flex:1}.bar .brand{color:var(--accent);margin-right:.2rem}.tabs{height:2.286rem;padding:0 .85rem;display:flex;align-items:end;gap:.55rem;border-bottom:1px solid var(--line);font-size:.857rem}.tab{padding:.36rem .75rem;border:1px solid var(--line);border-bottom:0;border-radius:.4rem .4rem 0 0;box-shadow:inset 0 2px var(--accent)}.workspace{display:grid;grid-template-columns:min(var(--side),100%) minmax(0,1fr);min-height:29rem}.sidebar{min-width:0;border-right:1px solid var(--line);padding:.57rem}.branch-search,.switch-search,.input{height:2rem;border:1px solid var(--line);background:var(--bg);padding:0 .57rem;display:flex;gap:.45rem;align-items:center}.branch-search,.switch-search{border-radius:.357rem;margin-bottom:.55rem}.branch-search input,.switch-search input{background:transparent;border:0;width:100%;padding:0;font-size:.857rem;outline:none}.branch-search:focus-within,.switch-search:focus-within{outline:2px solid var(--accent);outline-offset:1px}.branch-search svg,.switch-search svg{color:var(--muted)}.input::placeholder,input::placeholder{color:var(--muted)}
+.pins{display:flex;align-items:flex-start;gap:.42rem;padding:.24rem .28rem .6rem;border-bottom:1px solid var(--line);margin-bottom:.28rem}.pins>svg{width:.857rem;height:.857rem;margin-top:.35rem;color:var(--muted)}.chips{display:flex;flex-wrap:wrap;gap:.32rem;min-width:0}.chip{display:flex;align-items:center;gap:.28rem;border:1px solid transparent;background:color-mix(in srgb,var(--text) 6%,transparent);max-width:10.714rem;height:1.571rem;padding:0 .48rem;border-radius:999px;font-size:.857rem}.chip.is-current{background:var(--tint);border-color:color-mix(in srgb,var(--accent) 34%,transparent)}.chip.is-current::before,.row.is-current::before{content:'';width:3px;height:.714rem;border-radius:2px;background:var(--accent);flex:none}.badge{flex:none;white-space:nowrap;color:var(--muted);font-size:.75rem;font-variant-numeric:tabular-nums}.badge svg{width:.857rem;height:.857rem}.group,.row,.folder{display:flex;align-items:center;gap:.35rem;min-width:0;width:100%;border-radius:.357rem}.group{height:2.142rem;padding:0 .35rem;font-size:.93rem;font-weight:600;text-align:left}.group .badge{margin-left:auto}.folder{height:2rem;padding-left:1.7rem;font-size:.857rem;color:var(--muted)}.row{height:2.0714rem;padding:0 .4rem 0 2.85rem;text-align:left;font-size:.93rem;position:relative}.row.child{padding-left:3.57rem}.row .names{display:flex;align-items:baseline;gap:.42rem;min-width:0;flex:1}.row .main-name{font-weight:550;min-width:min(3em,100%);flex:none;max-width:100%}.row .main-name:only-child{min-width:0}.row .ref-inline{font-size:.75rem;color:var(--muted);min-width:0}.row .ref-inline:empty{display:none}.row.is-current{background:var(--tint)}.row.is-current::before{position:absolute;left:.28rem}.compact .ref-inline{display:none}.sub-section{margin-top:.33rem;border-top:1px solid var(--line);padding-top:.33rem}.no-matches{padding:.6rem .4rem;color:var(--muted);font-size:.857rem}.history{min-width:0;background:var(--bg)}.history-head{height:2.65rem;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:0 .95rem;gap:.5rem;font-size:.857rem}.graph-row{display:grid;grid-template-columns:1.4rem minmax(0,1fr) 4.4rem 5rem;align-items:center;gap:.45rem;height:2rem;padding:0 .9rem;font-size:.857rem;border-bottom:1px solid color-mix(in srgb,var(--line) 55%,transparent)}.graph-row:nth-child(2){background:var(--hover)}.graph-row time,.graph-row code{font-size:.75rem;color:var(--muted)}.lane{height:100%;display:grid;place-items:center;position:relative}.lane::before{content:'';position:absolute;width:1px;inset:0 auto;background:color-mix(in srgb,var(--accent) 60%,var(--line))}.lane::after{content:'';height:.36rem;width:.36rem;border:1px solid var(--accent);background:var(--bg);border-radius:100%;z-index:1}.graph-row:nth-child(2) .lane::after{background:var(--accent)}
+.bottom{display:flex;justify-content:space-between;gap:.75rem;align-items:center;flex-wrap:wrap;padding:.7rem .1rem;color:var(--muted);font-size:.857rem}.bottom strong{color:var(--text);font-weight:550}kbd{border:1px solid var(--line);padding:.07rem .26rem;border-radius:.214rem;font-size:.75rem;color:var(--text)}.toast{position:absolute;bottom:.65rem;right:.65rem;z-index:2;border:1px solid var(--line);background:var(--overlay);padding:.36rem .65rem;border-radius:.357rem;font-size:.857rem;max-width:calc(100% - 1.3rem)}
+.dialog{border:1px solid var(--line);border-radius:.5rem;background:var(--overlay);color:var(--text);padding:0;box-shadow:0 .8rem 2.8rem #0004;max-width:calc(100% - 1.6rem);max-height:calc(100% - 1.6rem);overflow:auto}.dialog::backdrop{background:var(--scrim)}.dialog{margin:auto}.dialog.switcher{width:32rem}.dialog.editor{width:29rem}.dialog-header{padding:.9rem 1.1rem;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:.65rem}.dialog-header h2{font-size:1rem;font-weight:650}.form-body{padding:1rem 1.1rem}.form-body .ref{display:block;font-size:.855rem;margin:.22rem 0 .9rem;overflow-wrap:anywhere;user-select:text}.field-head{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem;margin-bottom:.28rem;font-size:.93rem}.input{width:100%;height:2.3rem}.input[aria-invalid=true]{border-color:var(--danger)}.field-message{font-size:.857rem;margin-top:.3rem;color:var(--muted);min-height:1.3em}.field-message.error{color:var(--danger)}.previous{border-top:1px solid var(--line);margin-top:.8rem;padding-top:.7rem}.previous-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem}.previous p{font-size:.857rem;margin-top:.3rem;color:var(--muted);overflow-wrap:anywhere}.dialog-footer{border-top:1px solid var(--line);padding:.65rem 1.1rem;display:flex;align-items:center;gap:.45rem;justify-content:end}.dialog-footer .remove{margin-right:auto}.switch-body{padding:.75rem}.switch-search{height:2.3rem;margin-bottom:.42rem}.results{list-style:none;padding:0;margin:0;max-height:15rem;overflow:auto}.results li+li{margin-top:.14rem}.result{width:100%;display:flex;align-items:start;gap:.54rem;min-height:2.15rem;text-align:left;padding:.3rem .62rem}.result[aria-selected=true]{background:var(--tint)}.result>svg{margin-top:.18rem;color:var(--muted)}.result-text{min-width:0;flex:1}.result strong{display:block;font-size:.93rem;font-weight:600}.result code{display:block;font-size:.75rem;margin-top:.04rem;overflow-wrap:anywhere}.switcher .dialog-footer{justify-content:space-between;font-size:.75rem;color:var(--muted)}.menu{position:fixed;z-index:3;width:12rem;max-width:calc(100vw - 1rem);background:var(--overlay);border:1px solid var(--line);border-radius:.357rem;box-shadow:0 .45rem 1.2rem #0003;padding:.28rem}.menu button{width:100%;padding:.35rem .55rem;text-align:left;font-size:.857rem}.menu button:hover{background:var(--hover)}.menu hr{border:0;border-top:1px solid var(--line);margin:.25rem}
+@media(max-width:620px){.sheet{padding:1rem .75rem}.graph-row{grid-template-columns:.9rem minmax(0,1fr);padding:0 .4rem}.graph-row time,.graph-row code,.history-head .label,.bar .repo-parent{display:none}.window{--side:16rem}.workspace{grid-template-columns:min(var(--side),72%) minmax(0,1fr)}}
+@media(max-width:420px){.workspace{grid-template-columns:min(var(--side),100%)}.history{display:none}.bar .sync-aux{display:none}.title{align-items:start}}
+</style>
+</head>
+<body>
+<svg hidden xmlns="http://www.w3.org/2000/svg"><symbol id="icon-branch" viewBox="0 0 24 24"><path d="M6 8v8m12-7a6 6 0 0 1-6 6H6"/><circle cx="6" cy="5" r="3"/><circle cx="6" cy="19" r="3"/><circle cx="18" cy="6" r="3"/></symbol><symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></symbol><symbol id="icon-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 11V4h6v7l3 3v3H6v-3z"/></symbol><symbol id="icon-tree" viewBox="0 0 24 24"><path d="M3 7h7l2 2h9v11H3zM3 7V5h6l2 2h7"/></symbol><symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol></svg>
+<main class="sheet">
+  <div class="title"><div><h1>分支别名</h1><p>侧栏先看业务名，操作时仍认 Git 真名。</p></div><span class="label">git-zen 设计稿</span></div>
+  <div class="controls" aria-label="设计稿预览控制">
+    <div class="views" aria-label="预览状态"><button id="show-tree" aria-pressed="true">分支侧栏</button><button id="show-switcher" aria-pressed="false">切换器 <kbd>Ctrl+B</kbd></button><button id="show-editor" aria-pressed="false">设置别名</button></div>
+    <div class="seg" aria-label="显示选项"><button id="toggle-narrow" aria-pressed="false">窄栏 180px</button><button id="toggle-theme" aria-pressed="false">浅色主题</button></div>
+  </div>
+  <section class="window" id="preview" aria-label="git-zen 界面原型">
+    <header class="bar"><svg class="brand" aria-hidden="true"><use href="#icon-branch"/></svg><span class="repo-parent muted">ans /</span><strong>git-zen</strong><span class="spacer"></span><span id="toolbar-ref" class="label truncate sync-aux" title="当前 Git 分支">dla-feature/tapd-4821-userhub-price</span><button class="btn" type="button" disabled>拉取</button><button class="btn primary" type="button" disabled>推送</button></header>
+    <nav class="tabs" aria-label="打开的仓库"><span class="tab">git-zen</span><span class="muted">＋</span></nav>
+    <div class="workspace">
+      <aside class="sidebar" aria-label="分支侧栏">
+        <label class="branch-search"><svg aria-hidden="true"><use href="#icon-search"/></svg><input id="tree-query" aria-label="搜索侧栏分支" type="search" placeholder="搜分支名或别名" autocomplete="off"></label>
+        <div class="pins" id="pins"><svg aria-hidden="true"><use href="#icon-pin"/></svg><div class="chips" id="pin-items"></div></div>
+        <div class="group"><span aria-hidden="true">▾</span><svg aria-hidden="true"><use href="#icon-branch"/></svg>本地<span class="badge" id="local-count">5</span></div>
+        <div id="tree-items"></div>
+        <div class="sub-section"><div class="group muted"><span aria-hidden="true">▸</span>远程<span class="badge">12</span></div><div class="group muted"><span aria-hidden="true">▸</span>标签<span class="badge">3</span></div></div>
+      </aside>
+      <section class="history" aria-label="提交历史示意">
+        <div class="history-head"><strong>提交历史</strong><span class="label">当前分支</span></div>
+        <div class="graph-row"><span class="lane"></span><span class="truncate">完善价格页试用权益展示</span><code>f02b7a1</code><time>刚刚</time></div>
+        <div class="graph-row"><span class="lane"></span><span class="truncate">补齐订单状态和空列表提示</span><code>18b31e4</code><time>1 小时前</time></div>
+        <div class="graph-row"><span class="lane"></span><span class="truncate">提交表单前校验价格配置</span><code>d115c28</code><time>昨天</time></div>
+        <div class="graph-row"><span class="lane"></span><span class="truncate">整理分支搜索文案</span><code>b8a25c6</code><time>昨天</time></div>
+        <div class="graph-row"><span class="lane"></span><span class="truncate">合并远程分支更新</span><code>a179ec2</code><time>昨天</time></div>
+      </section>
+    </div>
+    <div role="status" class="toast" id="toast" hidden></div>
+  </section>
+  <div class="bottom"><span id="hint"><strong>试一试：</strong>右键「价格页」编辑别名，或打开「设置别名」查看旧备注。</span><span>演示数据 · 不操作仓库</span></div>
+</main>
+<div class="menu" id="menu" aria-label="分支操作" hidden><button id="menu-edit"></button><button id="menu-remove" class="muted">移除别名</button><hr><button id="menu-copy">复制 Git 分支名</button><button class="muted" disabled>重命名 Git 分支</button></div>
+<dialog id="switcher" class="dialog switcher" aria-labelledby="switch-title">
+  <div class="dialog-header"><h2 id="switch-title">切换分支</h2><button class="btn quiet" data-close="switcher" aria-label="关闭切换器"><svg aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+  <div class="switch-body"><label class="switch-search"><svg aria-hidden="true"><use href="#icon-search"/></svg><input id="switch-query" placeholder="搜索别名或 Git 分支名" aria-label="搜索待切换分支" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="switch-results" autocomplete="off"></label><ul id="switch-results" class="results" role="listbox" aria-label="分支结果"></ul></div>
+  <div class="dialog-footer"><span><kbd>↑</kbd> <kbd>↓</kbd> 选择　 <kbd>Enter</kbd> 切换</span><span><kbd>Esc</kbd> 关闭</span></div>
+</dialog>
+<dialog id="editor" class="dialog editor" aria-labelledby="edit-title">
+  <form id="edit-form">
+    <div class="dialog-header"><h2 id="edit-title">设置别名</h2><button class="btn quiet" type="button" data-close="editor" aria-label="关闭别名编辑"><svg aria-hidden="true"><use href="#icon-close"/></svg></button></div>
+    <div class="form-body">
+      <div class="label">Git 分支名</div><code id="edit-ref" class="ref"></code>
+      <div class="field-head"><label for="alias-input">显示别名</label><span id="alias-count" class="label"></span></div>
+      <input id="alias-input" class="input" placeholder="例如：订单流转" autocomplete="off" aria-describedby="alias-message">
+      <p class="field-message" id="alias-message" aria-live="polite"></p>
+      <section class="previous" id="previous"><div class="previous-head"><span class="label">旧备注</span><button type="button" id="use-note" class="btn">用作别名</button></div><p id="note-text"></p></section>
+    </div>
+    <div class="dialog-footer"><button type="button" id="remove-alias" class="btn quiet remove">移除别名</button><button type="button" class="btn" data-close="editor">取消</button><button type="submit" id="save-alias" class="btn primary">保存别名</button></div>
+  </form>
+</dialog>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const branches = [
+  { ref:'main', pin:true },
+  { ref:'dla-feature/tapd-4821-userhub-price', alias:'价格页', pin:true, ahead:2, note:'价格页' },
+  { ref:'dla-feature/tapd-4910-order-flow', note:'订单接入还在等后端确认字段，合并之前记得把退款和取消订单一起跑一遍回归。' },
+  { ref:'fix/checkout-timeout', alias:'结算超时', pin:true, worktree:true, behind:1 },
+  { ref:'release/dev', pin:true, behind:3 },
+  { ref:'origin/dla-feature/tapd-4821-userhub-price', remote:true },
+];
+let current = branches[1], editing, menuBranch, position = 0, toastTimer;
+const normalized = (v) => v.trim().toLowerCase();
+const leaf = (b) => b.ref.split('/').at(-1);
+const name = (b) => b.alias || b.ref;
+const title = (b) => b.alias ? `别名：${b.alias}\nGit 分支名：${b.ref}` : b.ref;
+const icon = (key) => `<svg fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#icon-${key}"/></svg>`;
+document.querySelectorAll('svg:not([hidden])').forEach((svg) => { svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.65');svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round'); });
+function rank(b,q){
+  const ref = normalized(b.ref), alias = normalized(b.alias || '');
+  if(ref===q) return 0; if(alias===q) return 1;
+  if(ref.startsWith(q)||alias.startsWith(q)) return 2;
+  if(ref.includes(q)||alias.includes(q)) return 3;
+  return !b.alias && normalized(b.note || '').includes(q) ? 4 : Infinity;
+}
+function selectBranch(b){ if(b.worktree){announce(`已在其他 worktree 检出：${b.ref}`);return;} current=b; renderTree(); announce(`已选择：${b.ref}`); }
+function announce(text){ $('toast').textContent=text;$('toast').hidden=false; clearTimeout(toastTimer);toastTimer=setTimeout(()=>{$('toast').hidden=true;},2400); }
+function stateBadge(b){const span=document.createElement('span');span.className='badge';if(b.worktree){span.innerHTML=icon('tree');span.title='已在其他 worktree 检出';}const flags=[b.ahead?`↑${b.ahead}`:'',b.behind?`↓${b.behind}`:''].filter(Boolean).join(' ');if(flags){span.append(document.createTextNode((b.worktree?' ':'')+flags));}return span;}
+function branchButton(b,chip){
+  const button=document.createElement('button');button.type='button';button.className=chip?'chip':'row'+(b.ref.includes('/')?' child':'');
+  button.classList.toggle('is-current',b===current);button.title=title(b);button.setAttribute('aria-label',title(b).replace('\n','，'));if(b===current)button.setAttribute('aria-current','true');
+  const names=document.createElement('span');names.className=chip?'truncate':'names';
+  const primary=document.createElement('span');primary.className='main-name truncate';primary.textContent=chip?name(b):(b.alias || leaf(b));names.append(primary);
+  if(!chip&&b.alias){const sub=document.createElement('span');sub.className='ref-inline truncate';sub.textContent=leaf(b);names.append(sub);}
+  button.append(names);if(b.worktree||b.ahead||b.behind)button.append(stateBadge(b));
+  button.onclick=()=>selectBranch(b);
+  button.oncontextmenu=(evt)=>{evt.preventDefault();openContext(b,evt.clientX,evt.clientY,button);};
+  button.onkeydown=(evt)=>{if(evt.key==='ContextMenu'||(evt.shiftKey&&evt.key==='F10')){evt.preventDefault();const r=button.getBoundingClientRect();openContext(b,r.left,r.bottom,button);}};
+  return button;
+}
+function renderTree(){
+  const q=normalized($('tree-query').value), local=branches.filter(b=>!b.remote&&(!q||Number.isFinite(rank(b,q))));
+  const pins=local.filter(b=>b.pin);$('pins').hidden=!pins.length;$('pin-items').replaceChildren(...pins.map(b=>branchButton(b,true)));
+  const tree=$('tree-items');tree.replaceChildren();$('local-count').textContent=String(local.length);let folder='';
+  local.filter(b=>!q||!b.pin).forEach(b=>{const prefix=b.ref.includes('/')?b.ref.split('/')[0]:'';if(prefix&&prefix!==folder){const div=document.createElement('div');div.className='folder truncate';div.textContent=`▾ ${prefix}`;tree.append(div);}folder=prefix;tree.append(branchButton(b,false));});
+  if(!local.length){const empty=document.createElement('div');empty.className='no-matches';empty.textContent='没有匹配的分支';tree.append(empty);}
+  $('toolbar-ref').textContent=current.ref;
+}
+let menuInvoker;
+function hideMenu(restore=false){$('menu').hidden=true;if(restore)menuInvoker?.focus();}
+function openContext(b,x,y,button){
+  menuBranch=b;menuInvoker=button;$('menu-edit').textContent=b.alias?'编辑别名…':'设置别名…';$('menu-remove').hidden=!b.alias;
+  $('menu').hidden=false;const rect=$('menu').getBoundingClientRect();$('menu').style.left=`${Math.max(4,Math.min(innerWidth-rect.width-4,x))}px`;$('menu').style.top=`${Math.max(4,Math.min(innerHeight-rect.height-4,y))}px`;$('menu-edit').focus();
+}
+function setView(view){
+  for(const [id,value] of [['show-tree','tree'],['show-switcher','switcher'],['show-editor','editor']]) $(id).setAttribute('aria-pressed',String(view===value));
+  if(view!=='switcher'&&$('switcher').open)$('switcher').close();if(view!=='editor'&&$('editor').open)$('editor').close();
+}
+function showEditor(b){
+  hideMenu();setView('editor');editing=b;$('edit-title').textContent=b.alias?'编辑别名':'设置别名';$('edit-ref').textContent=b.ref;
+  $('alias-input').value=b.alias||'';$('previous').hidden=!b.note;$('note-text').textContent=b.note||'';$('remove-alias').hidden=!b.alias;
+  updateDraft();if(!$('editor').open)$('editor').showModal();$('alias-input').focus();$('alias-input').select();
+}
+function validateDraft(raw,b){
+  const v=raw.trim();if(!v)return {value:v,error:''};
+  if([...v].length>24)return {value:v,error:'别名最多 24 个字符，请缩短后保存。'};
+  if(branches.some(other=>other!==b&&!other.remote&&[other.ref,other.alias||''].some(s=>normalized(s)===normalized(v))))return {value:v,error:'这个名字已被另一条本地分支使用。'};
+  return {value:v,error:''};
+}
+function updateDraft(){
+  const {value,error}=validateDraft($('alias-input').value,editing);$('alias-count').textContent=`${[...value].length} / 24`;
+  $('alias-message').textContent=error||'仅在本机显示，不会重命名 Git 分支。';$('alias-message').classList.toggle('error',Boolean(error));$('alias-input').setAttribute('aria-invalid',String(Boolean(error)));$('save-alias').disabled=!value||Boolean(error)||value===editing.alias;
+}
+function removeAlias(b){delete b.alias;if($('editor').open)$('editor').close();hideMenu();renderTree();announce('已移除别名，Git 分支名不变');}
+function switchResults(){const q=normalized($('switch-query').value);return q?branches.filter(b=>Number.isFinite(rank(b,q))).sort((a,b)=>rank(a,q)-rank(b,q)):branches;}
+function refreshSwitch(){
+  const results=switchResults();position=Math.max(0,Math.min(position,results.length-1));const list=$('switch-results');list.replaceChildren();
+  $('switch-query').removeAttribute('aria-activedescendant');
+  if(!results.length){const item=document.createElement('li');item.className='no-matches';item.setAttribute('role','presentation');item.textContent='没有匹配的分支';list.append(item);return;}
+  results.forEach((b,i)=>{const li=document.createElement('li');li.setAttribute('role','presentation');const btn=document.createElement('button');btn.type='button';btn.className='result';btn.id=`result-${i}`;btn.tabIndex=-1;btn.setAttribute('role','option');btn.setAttribute('aria-selected',String(position===i));btn.innerHTML=icon('branch');
+    const text=document.createElement('span');text.className='result-text';const label=document.createElement('strong');label.className='truncate';label.textContent=name(b);text.append(label);
+    if(b.alias){const ref=document.createElement('code');ref.className='muted';ref.textContent=b.ref;text.append(ref);}btn.append(text);
+    if(b===current||b.remote){const status=document.createElement('span');status.className='badge';status.textContent=b.remote?'远程':'当前';btn.append(status);}
+    btn.onclick=()=>{$('switcher').close();selectBranch(b);};li.append(btn);list.append(li);
+  });$('switch-query').setAttribute('aria-activedescendant',`result-${position}`);
+}
+function showSwitcher(){hideMenu();setView('switcher');$('switch-query').value='';position=0;refreshSwitch();if(!$('switcher').open)$('switcher').showModal();$('switch-query').focus();}
+$('show-tree').onclick=()=>setView('tree');$('show-switcher').onclick=showSwitcher;$('show-editor').onclick=()=>showEditor(branches[2]);
+$('toggle-narrow').onclick=(evt)=>evt.currentTarget.setAttribute('aria-pressed',String($('preview').classList.toggle('compact')));
+$('toggle-theme').onclick=(evt)=>{const el=document.documentElement;const light=el.dataset.theme!=='light';el.dataset.theme=light?'light':'dark';evt.currentTarget.setAttribute('aria-pressed',String(light));evt.currentTarget.textContent=light?'深色主题':'浅色主题';};
+$('tree-query').oninput=renderTree;$('switch-query').oninput=()=>{position=0;refreshSwitch();};
+$('switch-query').onkeydown=(evt)=>{
+  if(evt.isComposing)return;const results=switchResults();if(!results.length)return;
+  if(evt.key==='Enter'){evt.preventDefault();$('switcher').close();selectBranch(results[position]);}
+  if(evt.key==='ArrowDown'||evt.key==='ArrowUp'){evt.preventDefault();position=(position+results.length+(evt.key==='ArrowDown'?1:-1))%results.length;refreshSwitch();$(`result-${position}`).scrollIntoView({block:'nearest'});}
+};
+$('alias-input').oninput=updateDraft;$('alias-input').onkeydown=(evt)=>{if(evt.isComposing&&evt.key==='Enter')evt.preventDefault();};
+$('use-note').onclick=()=>{$('alias-input').value=editing.note;$('alias-input').focus();$('alias-input').select();updateDraft();};
+$('edit-form').onsubmit=(evt)=>{evt.preventDefault();if($('save-alias').disabled)return;const {value,error}=validateDraft($('alias-input').value,editing);if(error||!value)return;editing.alias=value;$('editor').close();renderTree();announce('已保存别名，Git 分支名不变');};
+$('remove-alias').onclick=()=>removeAlias(editing);$('menu-edit').onclick=()=>showEditor(menuBranch);$('menu-remove').onclick=()=>removeAlias(menuBranch);
+$('menu-copy').onclick=async()=>{const ref=menuBranch.ref;hideMenu(true);try{await navigator.clipboard.writeText(ref);announce(`已复制：${ref}`);}catch{announce(`Git 分支名：${ref}`);}};
+document.querySelectorAll('[data-close]').forEach(btn=>btn.onclick=()=>$(btn.dataset.close).close());
+for(const id of ['editor','switcher']) $(id).addEventListener('close',()=>{if(!$('editor').open&&!$('switcher').open)setView('tree');});
+document.addEventListener('pointerdown',(evt)=>{if(!$('menu').contains(evt.target))hideMenu();});
+document.addEventListener('keydown',(evt)=>{if(evt.isComposing)return;if(evt.key==='Escape'&&!$('menu').hidden){hideMenu(true);evt.preventDefault();}if((evt.ctrlKey||evt.metaKey)&&evt.key.toLowerCase()==='b'&&!$('editor').open){evt.preventDefault();showSwitcher();}});
+renderTree();
+</script>
+</body>
+</html>

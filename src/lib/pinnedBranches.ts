@@ -7,6 +7,7 @@
 import type { Branch, WorktreeEntry } from "../gitApi";
 import { matchBranchesWithNotes, type BranchNotes } from "../branchTree.ts";
 import { normPath } from "./worktree.ts";
+import type { AliasMap } from "./branchAliases.ts";
 
 /** localStorage 键：{ [仓库身份]: ["main", "release/dev", ...] } */
 export const PIN_STORE_KEY = "gz.pinnedBranches";
@@ -146,14 +147,15 @@ export function visiblePinned(
   return out;
 }
 
-/** 搜索时的置顶结果：按分支名或备注过滤，顺序仍是置顶顺序。 */
+/** 搜索时的置顶结果：和本地树用同一匹配规则，顺序仍是置顶顺序。 */
 export function searchPinned(
   pins: readonly string[],
   branches: readonly Branch[],
   query: string,
   notes: BranchNotes = {},
+  aliases: AliasMap = {},
 ): Branch[] {
-  return matchBranchesWithNotes(visiblePinned(pins, branches), notes, query);
+  return matchBranchesWithNotes(visiblePinned(pins, branches), notes, query, aliases);
 }
 
 /**
@@ -166,10 +168,11 @@ export function treeBranches(
   branches: readonly Branch[],
   query: string,
   notes: BranchNotes = {},
+  aliases: AliasMap = {},
 ): Branch[] {
-  const list = matchBranchesWithNotes(branches.filter((b) => !b.remote), notes, query);
+  const list = matchBranchesWithNotes(branches.filter((b) => !b.remote), notes, query, aliases);
   if (!query.trim()) return list;
-  const shown = new Set(searchPinned(pins, branches, query, notes).map((b) => b.name));
+  const shown = new Set(searchPinned(pins, branches, query, notes, aliases).map((b) => b.name));
   return list.filter((b) => !shown.has(b.name));
 }
 

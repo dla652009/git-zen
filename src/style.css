@@ -970,7 +970,7 @@ body,
   align-items: center;
   gap: 0.4286rem; /* 6px @14 */
   min-width: 0;
-  max-width: 10.7143rem; /* 150px @14 */
+  max-width: min(100%, 10.7143rem); /* 150px @14，窄栏不超过胶囊带 */
   height: 1.5714rem; /* 22px @14 */
   padding: 0 0.5714rem; /* 8px @14 */
   border: 1px solid transparent;

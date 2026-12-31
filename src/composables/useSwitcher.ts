@@ -4,6 +4,7 @@
 import { computed, ref, watch, type Ref } from "vue";
 import type { Branch } from "../gitApi";
 import type { BranchNotes } from "../branchTree";
+import { metadataOf, rankBranchMatches, remoteBranchShortName, type AliasMap } from "../lib/branchAliases.ts";
 
 // 只用到 path 与 name；RepoTab 定义在 App.vue，按结构取避免反向依赖
 interface SwitcherRepo {
@@ -14,8 +15,8 @@ interface SwitcherRepo {
 export function useSwitcher<T extends SwitcherRepo>(opts: {
   repos: Ref<T[]>;
   branchList: Ref<Branch[]>;
-  /** 当前仓库的本地分支备注：显示在分支名右侧，并参与搜索 */
   branchNotes: Ref<BranchNotes>;
+  branchAliases: Ref<AliasMap>;
   hasRepo: () => boolean;
   onPickRepo: (path: string) => void;
   onPickBranch: (b: Branch) => void;
@@ -83,28 +84,15 @@ export function useSwitcher<T extends SwitcherRepo>(opts: {
   const bsQuery = ref("");
   const bsIndex = ref(0);
   const bsResults = computed(() => {
-    const q = bsQuery.value.trim().toLowerCase();
-    const notes = opts.branchNotes.value;
-    // 远程分支拷贝成剥前缀的 DWIM 名（switchBranch 直接 checkout 该名建跟踪分支）。
-    // 备注只跟着本地分支走，远程副本不挂备注。
-    const list = opts.branchList.value
-      .filter((b) => !b.name.endsWith("/HEAD"))
-      .map((b): Branch & { originName?: string; note?: string } => {
-        if (b.remote) return { ...b, name: b.name.replace(/^[^/]+\//, ""), originName: b.name };
-        const note = Object.hasOwn(notes, b.name) ? (notes[b.name] ?? "") : "";
-        return note ? { ...b, note } : b;
+    const aliases = opts.branchAliases.value;
+    const list = opts.branchList.value.filter((b) => !b.remote || !b.name.endsWith("/HEAD"));
+    // 先按完整 ref 搜索，再为远程生成原有展示名 / DWIM checkout 参数。
+    return rankBranchMatches(list, bsQuery.value, aliases, opts.branchNotes.value)
+      .map((b): Branch & { originName?: string; alias?: string } => {
+        if (b.remote) return { ...b, name: remoteBranchShortName(b.name), originName: b.name };
+        const alias = metadataOf(aliases, b.name);
+        return alias ? { ...b, alias } : b;
       });
-    if (!q) return list;
-    return list
-      .filter(
-        (b) =>
-          b.name.toLowerCase().includes(q) ||
-          (!b.remote && (b.note ?? "").toLowerCase().includes(q)),
-      )
-      .sort(
-        (a, b) =>
-          Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)),
-      );
   });
   function openBranchSwitcher() {
     if (!opts.hasRepo()) return;

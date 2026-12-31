@@ -44,7 +44,7 @@ assert.deepEqual(
     other: "not-an-object",
     "": { main: "x" },
   }),
-  { "c:/work/repo": { main: "主线", "release/dev": "发布分支" } },
+  { "c:/work/repo": { main: "  主线  ", "release/dev": "发布分支" } },
   "仓库键归一化合并、分支名 trim、坏值逐项丢弃",
 );
 

@@ -3,7 +3,9 @@ import { computed, nextTick, ref, watch } from "vue";
 import { CheckCircle2, TriangleAlert, X } from "@lucide/vue";
 import { Button, Input, Spinner } from "@/components/ui";
 import { t } from "@/i18n";
+import BranchBatchDeleteName from "./BranchBatchDeleteName.vue";
 import {
+  batchDeleteAlias,
   hasLocalBranch,
   isProtectedRemoteBranch,
   splitRemoteBranch,
@@ -30,31 +32,15 @@ const selectedLocal = ref<string[]>([]);
 const selectedRemote = ref<string[]>([]);
 const force = ref(false);
 
-// 每次打开（session.id 变化）重置本地交互状态，并按入口预选/定位
+// 每次打开只有初始页签因入口而异，始终从零勾选开始。
 watch(
   () => props.session?.id,
   () => {
-    activeTab.value = "local";
+    activeTab.value = props.session?.initialTab ?? "local";
     filter.value = "";
     selectedLocal.value = [];
     selectedRemote.value = [];
     force.value = false;
-    const s = props.session;
-    const init = s?.initial;
-    if (!s || !init) return;
-    if (init.kind === "remote") {
-      activeTab.value = "remote";
-      const parts = splitRemoteBranch(init.name);
-      if (s.remoteNames.includes(init.name) && parts && !isProtectedRemoteBranch(parts.short)) {
-        selectedRemote.value = [init.name];
-      }
-      return;
-    }
-    activeTab.value = "local";
-    const owned = Object.prototype.hasOwnProperty.call(s.ownedElsewhere, init.name);
-    if (s.localNames.includes(init.name) && init.name !== s.currentBranch && !owned) {
-      selectedLocal.value = [init.name];
-    }
   },
   { immediate: true },
 );
@@ -78,7 +64,7 @@ const localNames = computed(() => props.session?.localNames ?? []);
 const remoteNames = computed(() => props.session?.remoteNames ?? []);
 const mergedLoaded = computed(() => props.session?.mergedLoaded ?? false);
 const progress = computed(
-  () => props.session?.progress ?? { done: 0, total: 0, pending: [] as { id: string; display: string }[] },
+  () => props.session?.progress ?? { done: 0, total: 0, pending: [] },
 );
 const results = computed(() => props.session?.results ?? []);
 const okCount = computed(() => results.value.filter((r) => r.ok).length);
@@ -87,11 +73,16 @@ const failedLocal = computed(() => results.value.some((r) => !r.ok && r.kind ===
 
 const mergedSet = computed(() => new Set(props.session?.merged ?? []));
 const ownedMap = computed(() => new Map(Object.entries(props.session?.ownedElsewhere ?? {})));
-const localSet = computed(() => new Set(localNames.value));
+function aliasLabel(kind: BatchDeleteKind, name: string): string {
+  const s = props.session;
+  const alias = s ? batchDeleteAlias(s.aliases, kind, name) : "";
+  return alias ? t("branches.alias.aliasLine", { alias }) : "";
+}
 
 type Tone = "muted" | "danger";
 interface LocalRow {
   name: string;
+  alias: string;
   disabled: boolean;
   status: string;
   statusTitle: string;
@@ -102,9 +93,10 @@ const localRows = computed<LocalRow[]>(() => {
   const s = props.session;
   if (!s) return [];
   return s.localNames.map((name) => {
+    const identity = { name, alias: aliasLabel("local", name) };
     if (name === s.currentBranch) {
       return {
-        name,
+        ...identity,
         disabled: true,
         status: t("branches.batchDelete.statusCurrent"),
         statusTitle: t("branches.batchDelete.statusCurrentTitle"),
@@ -115,7 +107,7 @@ const localRows = computed<LocalRow[]>(() => {
     if (owner) {
       const title = t("branches.batchDelete.statusWorktreeTitle", { path: owner });
       return {
-        name,
+        ...identity,
         disabled: true,
         status: t("branches.batchDelete.statusWorktree"),
         statusTitle: title,
@@ -124,7 +116,7 @@ const localRows = computed<LocalRow[]>(() => {
     }
     if (!mergedLoaded.value) {
       return {
-        name,
+        ...identity,
         disabled: false,
         status: t("branches.batchDelete.statusLoading"),
         statusTitle: "",
@@ -133,7 +125,7 @@ const localRows = computed<LocalRow[]>(() => {
     }
     if (mergedSet.value.has(name)) {
       return {
-        name,
+        ...identity,
         disabled: false,
         status: t("branches.batchDelete.statusMerged"),
         statusTitle: "",
@@ -141,7 +133,7 @@ const localRows = computed<LocalRow[]>(() => {
       };
     }
     return {
-      name,
+      ...identity,
       disabled: false,
       status: t("branches.batchDelete.statusUnmerged"),
       statusTitle: "",
@@ -386,7 +378,7 @@ function requestClose() {
                   :disabled="row.disabled"
                   @change="onLocalChange(row, $event)"
                 />
-                <span class="min-w-0 flex-1 truncate" :title="row.name">{{ row.name }}</span>
+                <BranchBatchDeleteName :name="row.name" :alias="row.alias" />
                 <span
                   v-if="row.status"
                   class="shrink-0 text-2xs"
@@ -452,7 +444,7 @@ function requestClose() {
               :key="item.id"
               class="flex h-[var(--row-h-group)] items-center gap-2 border-b border-border/60 px-2 text-sm text-muted-foreground last:border-b-0"
             >
-              <span class="min-w-0 flex-1 truncate" :title="item.display">{{ item.display }}</span>
+              <BranchBatchDeleteName :name="item.name" :alias="aliasLabel(item.kind, item.name)" />
             </div>
           </div>
         </div>
@@ -479,7 +471,7 @@ function requestClose() {
               <CheckCircle2 v-if="row.ok" class="size-3.5 shrink-0 text-[var(--c-add)]" aria-hidden="true" />
               <TriangleAlert v-else class="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
               <div class="min-w-0 flex-1">
-                <div class="truncate" :title="row.display">{{ row.display }}</div>
+                <BranchBatchDeleteName :name="row.name" :alias="aliasLabel(row.kind, row.name)" />
                 <div v-if="!row.ok && row.error" class="break-words text-2xs text-destructive">{{ row.error }}</div>
               </div>
               <span v-if="row.ok" class="shrink-0 text-2xs text-muted-foreground">

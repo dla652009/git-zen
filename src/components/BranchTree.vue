@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed } from "vue";
 import { ChevronDown, FolderGit2 } from "@lucide/vue";
 import { Tooltip } from "@/components/ui";
 import BranchSyncBadge from "./BranchSyncBadge.vue";
 import { t } from "@/i18n";
-import { NOTE_MAX } from "../lib/branchNotes";
+import { metadataOf, type AliasMap } from "../lib/branchAliases";
 import type { Branch } from "../gitApi";
 import type { BNode } from "../branchTree";
 
@@ -38,12 +38,10 @@ const props = withDefaults(
     ownedElsewhere?: ReadonlyMap<string, string>;
     /** 最近一次成功 Fetch 的相对时间文案（含空态「尚未获取」），进同步提示的 title */
     freshness?: string;
-    /** 本地分支备注：分支名 → 备注（远程分支不显示） */
-    notes?: Readonly<Record<string, string>>;
-    /** 正在行内编辑备注的分支名；由 App / 右键菜单驱动 */
-    editing?: string;
+    /** 仅本地分支使用；真名仍留在 Branch 上。 */
+    aliases?: AliasMap;
   }>(),
-  { depth: 0, flat: false, freshness: "", notes: () => ({}), editing: "" },
+  { depth: 0, flat: false, freshness: "", aliases: () => ({}) },
 );
 
 /** 这个分支是否已被别的目录占用；返回占用路径或空串 */
@@ -72,87 +70,35 @@ const flatLeaves = computed(() => {
 });
 const emit = defineEmits<{
   switch: [b: Branch];
-  menu: [b: Branch, x: number, y: number];
-  editNote: [b: Branch];
-  saveNote: [b: Branch, note: string];
-  cancelNote: [];
+  menu: [b: Branch, event: MouseEvent];
 }>();
 
-/** 备注只属于本地分支；远程分支永远没有 */
-function noteOf(b: Branch): string {
-  if (b.remote) return "";
-  return Object.hasOwn(props.notes, b.name) ? (props.notes[b.name] ?? "") : "";
-}
-function isEditing(b: Branch): boolean {
-  return !b.remote && props.editing === b.name;
+function aliasOf(b: Branch): string {
+  return b.remote ? "" : metadataOf(props.aliases, b.name);
 }
 
 // 本地分支：单击切换（原有手感）。远程分支：单击不动作，双击才 checkout 到本地 ——
 // 远程分支是「别人那边的」参照物，误点一下就切走代价太大；双击是有意的动作。
-function branchTitle(b: Branch, note = ""): string {
+function branchTitle(b: Branch): string {
   const base = b.current
     ? t("branches.tree.currentTitle", { name: b.name })
     : b.remote
       ? t("branches.tree.remoteTitle", { name: b.name })
       : t("branches.tree.localTitle", { name: b.name });
-  return note ? `${base}\n${t("branches.tree.noteLine", { note })}` : base;
+  const alias = aliasOf(b);
+  return alias ? `${t("branches.alias.aliasLine", { alias })}\n${base}` : base;
 }
 function onBranchClick(b: Branch) {
   if (b.current || b.remote) return;
   emit("switch", b);
 }
+function onBranchEnter(e: KeyboardEvent, b: Branch) {
+  if (!e.isComposing && e.keyCode !== 229) onBranchClick(b);
+}
 function onBranchDblClick(b: Branch) {
   // 双击只在远程分支上生效；本地的双击会触发两次 click，行为已由 click 处理
   if (b.current || !b.remote) return;
   emit("switch", b);
-}
-
-// ---- 行内编辑备注 ----
-// 编辑入口有两个：右键菜单（App 把 editing 传下来）和双击备注文字。
-// 备注文字自己 stop click —— 否则第一次点击会先把分支切走。
-const noteDraft = ref("");
-const noteInput = ref<HTMLInputElement | null>(null);
-let noteFinished = false;
-
-/** v-for 里的字符串 ref 会收集成数组，这里用函数 ref 只拿当前渲染的输入框 */
-function setNoteInput(el: unknown) {
-  noteInput.value = el instanceof HTMLInputElement ? el : null;
-}
-
-watch(
-  () => props.editing,
-  async (name) => {
-    noteFinished = false;
-    if (!name) return;
-    noteDraft.value = Object.hasOwn(props.notes, name) ? (props.notes[name] ?? "") : "";
-    await nextTick();
-    noteInput.value?.focus();
-    noteInput.value?.select();
-  },
-  { flush: "post", immediate: true },
-);
-
-function finishNoteEdit(b: Branch, save: boolean) {
-  if (noteFinished || !isEditing(b)) return;
-  noteFinished = true;
-  if (save) emit("saveNote", b, noteDraft.value);
-  emit("cancelNote");
-}
-function onNoteKeydown(e: KeyboardEvent, b: Branch) {
-  if (e.isComposing) return; // 输入法组词中 Enter / Esc 是候选词操作
-  if (e.key === "Enter") {
-    e.preventDefault();
-    finishNoteEdit(b, true);
-  } else if (e.key === "Escape") {
-    e.preventDefault();
-    finishNoteEdit(b, false);
-  }
-}
-function forwardSave(b: Branch, note: string) {
-  emit("saveNote", b, note);
-}
-function forwardEdit(b: Branch) {
-  emit("editNote", b);
 }
 
 // 折叠集合由根共享（v-model），跨层级一致
@@ -178,41 +124,23 @@ function toggle(path: string) {
     <li
       v-for="n in flatLeaves"
       :key="n.path"
-      class="relative flex h-[var(--row-h-branch)] cursor-pointer items-center gap-1 rounded-sm pr-2 text-sm transition-colors duration-fast select-none"
+      class="branch-leaf relative flex h-[var(--row-h-branch)] cursor-pointer items-center gap-1 rounded-sm pr-2 text-sm transition-colors duration-fast select-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-2"
       :class="
-        n.branch!.current ? 'font-semibold text-foreground' : 'hover:bg-hover'
+        [n.branch!.current ? 'font-semibold text-foreground' : 'hover:bg-hover', { 'has-alias': aliasOf(n.branch!) }]
       "
-      :style="{ paddingLeft: rowPad + 'px' }"
+      :style="{ '--branch-row-pad': rowPad + 'px' }"
       :data-branch-current="n.branch!.current || undefined"
-      :title="branchTitle(n.branch!, noteOf(n.branch!))"
+      :title="branchTitle(n.branch!)"
+      :tabindex="n.branch!.remote ? undefined : 0"
+      :aria-label="aliasOf(n.branch!) ? branchTitle(n.branch!) : undefined"
+      @keydown.enter.self="onBranchEnter($event, n.branch!)"
       @click="onBranchClick(n.branch!)"
       @dblclick="onBranchDblClick(n.branch!)"
-      @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
+      @contextmenu.prevent="emit('menu', n.branch!, $event)"
     >
-      <div class="flex min-w-0 flex-1 items-center">
-        <span class="min-w-0 shrink truncate">{{ n.branch!.name }}</span>
-        <input
-          v-if="isEditing(n.branch!)"
-          :ref="setNoteInput"
-          v-model="noteDraft"
-          data-branch-note-input
-          :maxlength="NOTE_MAX"
-          class="ml-1.5 h-[1.5714rem] min-w-0 flex-1 rounded-[var(--radius-xs)] border border-primary bg-transparent px-1.5 text-xs font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:outline-offset-1"
-          :placeholder="t('branches.tree.notePlaceholder')"
-          :aria-label="t('branches.tree.noteEditLabel', { name: n.branch!.name })"
-          @click.stop
-          @dblclick.stop
-          @mousedown.stop
-          @contextmenu.stop.prevent
-          @keydown.stop="onNoteKeydown($event, n.branch!)"
-          @blur="finishNoteEdit(n.branch!, true)"
-        />
-        <span
-          v-else-if="noteOf(n.branch!)"
-          class="branch-note ml-1.5 shrink-0 truncate text-xs font-normal text-muted-foreground"
-          @click.stop
-          @dblclick.stop="forwardEdit(n.branch!)"
-        >{{ noteOf(n.branch!) }}</span>
+      <div class="flex min-w-0 flex-1 overflow-hidden" :class="aliasOf(n.branch!) ? 'items-baseline' : 'items-center'">
+        <span class="min-w-0 truncate" :class="{ 'branch-alias-primary': aliasOf(n.branch!), 'font-medium text-foreground': aliasOf(n.branch!) && !n.branch!.current }">{{ aliasOf(n.branch!) || n.branch!.name }}</span>
+        <span v-if="aliasOf(n.branch!)" class="branch-ref-inline min-w-0 max-w-[45%] pl-1.5 truncate text-xs font-normal text-foreground">{{ n.branch!.name }}</span>
       </div>
       <!-- 已在别的目录检出：点一下切不过去，先标出来 -->
       <Tooltip v-if="ownedBy(n.branch!)" :text="t('branches.tree.checkedOutAt', { path: ownedBy(n.branch!) })">
@@ -244,7 +172,7 @@ function toggle(path: string) {
       </div>
       <!-- 文件夹的展开/收起与一级分组同一套高度动画（class 见 style.css 的 .collapse-*）。
            内层 div 是唯一 grid item：BranchTree 是多根 fragment，直接做 0fr 只压得动第一行。
-           树里的行没有拖拽/键盘导航（只有 click / contextmenu），包一层不影响交互。 -->
+           树里的行不参与拖拽，包一层不影响交互。 -->
       <Transition name="collapse">
         <div v-if="!collapsed.has(n.path)">
           <div class="pt-0.5">
@@ -254,13 +182,9 @@ function toggle(path: string) {
               :depth="depth + 1"
               :owned-elsewhere="props.ownedElsewhere"
               :freshness="props.freshness"
-              :notes="props.notes"
-              :editing="props.editing"
+              :aliases="props.aliases"
               @switch="emit('switch', $event)"
-              @menu="(b, x, y) => emit('menu', b, x, y)"
-              @edit-note="forwardEdit"
-              @save-note="forwardSave"
-              @cancel-note="emit('cancelNote')"
+              @menu="(b, event) => emit('menu', b, event)"
             />
           </div>
         </div>
@@ -271,41 +195,23 @@ function toggle(path: string) {
          这样切换分支时只有那块底色在滑动，名字与徽章原地不动。 -->
     <li
       v-else
-      class="relative flex h-[var(--row-h-branch)] cursor-pointer items-center gap-1 rounded-sm pr-2 text-sm transition-colors duration-fast select-none"
+      class="branch-leaf relative flex h-[var(--row-h-branch)] cursor-pointer items-center gap-1 rounded-sm pr-2 text-sm transition-colors duration-fast select-none focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-2"
       :class="
-        n.branch?.current ? 'font-semibold text-foreground' : 'hover:bg-hover'
+        [n.branch?.current ? 'font-semibold text-foreground' : 'hover:bg-hover', { 'has-alias': aliasOf(n.branch!) }]
       "
-      :style="{ paddingLeft: rowPad + 'px' }"
+      :style="{ '--branch-row-pad': rowPad + 'px' }"
       :data-branch-current="n.branch?.current || undefined"
-      :title="branchTitle(n.branch!, noteOf(n.branch!))"
+      :title="branchTitle(n.branch!)"
+      :tabindex="n.branch!.remote ? undefined : 0"
+      :aria-label="aliasOf(n.branch!) ? branchTitle(n.branch!) : undefined"
+      @keydown.enter.self="onBranchEnter($event, n.branch!)"
       @click="onBranchClick(n.branch!)"
       @dblclick="onBranchDblClick(n.branch!)"
-      @contextmenu.prevent="emit('menu', n.branch!, $event.clientX, $event.clientY)"
+      @contextmenu.prevent="emit('menu', n.branch!, $event)"
     >
-      <div class="flex min-w-0 flex-1 items-center">
-        <span class="min-w-0 shrink truncate">{{ n.seg }}</span>
-        <input
-          v-if="isEditing(n.branch!)"
-          :ref="setNoteInput"
-          v-model="noteDraft"
-          data-branch-note-input
-          :maxlength="NOTE_MAX"
-          class="ml-1.5 h-[1.5714rem] min-w-0 flex-1 rounded-[var(--radius-xs)] border border-primary bg-transparent px-1.5 text-xs font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:outline-offset-1"
-          :placeholder="t('branches.tree.notePlaceholder')"
-          :aria-label="t('branches.tree.noteEditLabel', { name: n.branch!.name })"
-          @click.stop
-          @dblclick.stop
-          @mousedown.stop
-          @contextmenu.stop.prevent
-          @keydown.stop="onNoteKeydown($event, n.branch!)"
-          @blur="finishNoteEdit(n.branch!, true)"
-        />
-        <span
-          v-else-if="noteOf(n.branch!)"
-          class="branch-note ml-1.5 shrink-0 truncate text-xs font-normal text-muted-foreground"
-          @click.stop
-          @dblclick.stop="forwardEdit(n.branch!)"
-        >{{ noteOf(n.branch!) }}</span>
+      <div class="flex min-w-0 flex-1 overflow-hidden" :class="aliasOf(n.branch!) ? 'items-baseline' : 'items-center'">
+        <span class="min-w-0 truncate" :class="{ 'branch-alias-primary': aliasOf(n.branch!), 'font-medium text-foreground': aliasOf(n.branch!) && !n.branch!.current }">{{ aliasOf(n.branch!) || n.seg }}</span>
+        <span v-if="aliasOf(n.branch!)" class="branch-ref-inline min-w-0 max-w-[45%] pl-1.5 truncate text-xs font-normal text-foreground">{{ n.seg }}</span>
       </div>
       <Tooltip v-if="ownedBy(n.branch!)" :text="t('branches.tree.checkedOutAt', { path: ownedBy(n.branch!) })">
         <FolderGit2 class="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -320,10 +226,11 @@ function toggle(path: string) {
 </template>
 
 <style scoped>
-/* 备注最多占 45%；能放下 3 个字时保底 3em，窄到放不下时退到 45% 上限，
-   避免把分支名挤成 0 或横向溢出。 */
-.branch-note {
-  min-width: min(3em, 45%);
-  max-width: 45%;
+.branch-leaf { padding-left: var(--branch-row-pad); }
+.branch-alias-primary { flex-shrink: 0; max-width: 100%; }
+/* 看侧栏自身的可用宽度；保留同步计数和 worktree 图标。 */
+@container branch-sidebar (max-width: 220px) {
+  .branch-leaf.has-alias { padding-left: min(var(--branch-row-pad), 54px); }
+  .branch-ref-inline { display: none; }
 }
 </style>

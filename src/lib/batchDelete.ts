@@ -1,11 +1,15 @@
 // 批量删除分支的纯逻辑与状态类型（不碰 DOM / Tauri，供对话框与 App.vue 共用）。
 
+import { metadataOf, type AliasMap } from "./branchAliases.ts";
+
 export type BatchDeleteKind = "local" | "remote";
 
-export interface BatchDeleteInitial {
-  kind: BatchDeleteKind;
-  /** 本地 = 分支短名；远程 = fullName（如 origin/feature/x） */
-  name: string;
+export function snapshotBatchDeleteAliases(aliases: AliasMap): AliasMap {
+  return { ...aliases };
+}
+
+export function batchDeleteAlias(aliases: AliasMap, kind: BatchDeleteKind, name: string): string {
+  return kind === "local" ? metadataOf(aliases, name) : "";
 }
 
 export interface BatchDeleteLocalTarget {
@@ -32,8 +36,6 @@ export interface BatchDeleteResultRow {
   kind: BatchDeleteKind;
   /** 本地分支名 / 远程 full 名 */
   name: string;
-  /** 界面上展示的名字 */
-  display: string;
   ok: boolean;
   /** 失败原因（已 humanize） */
   error?: string;
@@ -41,10 +43,7 @@ export interface BatchDeleteResultRow {
   merged: boolean;
 }
 
-export interface BatchDeletePendingItem {
-  id: string;
-  display: string;
-}
+export type BatchDeletePendingItem = Pick<BatchDeleteResultRow, "id" | "kind" | "name">;
 
 export interface BatchDeleteProgress {
   done: number;
@@ -60,6 +59,10 @@ export interface BatchDeleteSession {
   path: string;
   /** 置顶/备注存储 key（pinKey 快照） */
   key: string;
+  /** 独立的别名仓库键快照 */
+  aliasKey: string;
+  /** 只用于展示；本机存储清理和重试都不改变这份快照。 */
+  aliases: AliasMap;
   repoName: string;
   localNames: string[];
   remoteNames: string[];
@@ -68,7 +71,7 @@ export interface BatchDeleteSession {
   ownedElsewhere: Record<string, string>;
   merged: string[];
   mergedLoaded: boolean;
-  initial: BatchDeleteInitial | null;
+  initialTab: BatchDeleteKind;
   phase: BatchDeletePhase;
   progress: BatchDeleteProgress | null;
   results: BatchDeleteResultRow[];

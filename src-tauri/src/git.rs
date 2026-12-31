@@ -3631,9 +3631,9 @@ pub struct WorktreeEntry {
     missing: bool,
 }
 
-/// 解析 `git worktree list --porcelain`。
+/// 解析 `git worktree list --porcelain`（加 `-z` 时字段以 NUL 代替换行）。
 ///
-/// 格式：一条记录一个空行分隔，记录内每行 `key value`，只有 key 的行表示布尔/无值。
+/// 格式：记录以空字段分隔，每个字段是 `key value` 或单独的 key（布尔/无值）。
 ///
 ///     worktree C:/work/main          <- 第一条恒为主工作树
 ///     HEAD 456a9fd...
@@ -3649,7 +3649,7 @@ pub struct WorktreeEntry {
 ///     branch refs/heads/old
 ///     prunable gitdir file points to non-existent location
 ///
-/// 不用 `-z`：run() 返回 String，按行解析可读可测；Windows 路径不允许内嵌换行，按行是安全的。
+/// 列表 API 用 `-z` 保留 Git 的原始路径（POSIX 路径可含反斜杠、控制字符及尾空格）。
 fn parse_worktree_list(out: &str) -> Vec<WorktreeEntry> {
     let mut entries: Vec<WorktreeEntry> = Vec::new();
     // 当前正在拼的那条；遇到 "worktree " 且已有内容就先结账
@@ -3663,8 +3663,14 @@ fn parse_worktree_list(out: &str) -> Vec<WorktreeEntry> {
         }
     }
 
-    for line in out.lines() {
-        if line.trim().is_empty() {
+    let nul = out.contains('\0');
+    for field in out.split(if nul { '\0' } else { '\n' }) {
+        let line = if nul {
+            field
+        } else {
+            field.strip_suffix('\r').unwrap_or(field)
+        };
+        if line.is_empty() {
             flush(&mut cur, &mut entries);
             continue;
         }
@@ -3726,8 +3732,10 @@ fn parse_worktree_list(out: &str) -> Vec<WorktreeEntry> {
 #[tauri::command]
 pub async fn git_worktree_list(repo: String) -> Result<Vec<WorktreeEntry>, String> {
     offload(move || {
-        let out = run(&repo, &["worktree", "list", "--porcelain"])?;
-        let mut entries = parse_worktree_list(&out);
+        let out = run_bytes(&repo, &["worktree", "list", "--porcelain", "-z"])?;
+        // 不能 lossy 解码：补入 U+FFFD 会与另一个真实目录名冲突。
+        let out = std::str::from_utf8(&out).map_err(|e| format!("工作树列表不是 UTF-8：{e}"))?;
+        let mut entries = parse_worktree_list(out);
         // 目录是否真的还在：git 的 prunable 只看 gitdir 反向指针，
         // 只改名（反向指针仍指旧路径）时会漏判，自己 stat 一次更准
         for e in entries.iter_mut() {
@@ -4282,6 +4290,20 @@ prunable gitdir file points to non-existent location
         assert!(e[3].prunable);
         assert_eq!(e[3].prunable_reason, "gitdir file points to non-existent location");
         assert_eq!(e[3].branch, "old");
+    }
+
+    #[test]
+    fn parse_worktree_list_z_keeps_posix_paths() {
+        let entries = parse_worktree_list(concat!(
+            "worktree /tmp/a\\b \0HEAD abc\0branch refs/heads/main\0\0",
+            "worktree /tmp/linked\\tree\nline \0HEAD def\0branch refs/heads/topic\0\0",
+        ));
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].is_main);
+        assert_eq!(entries[0].path, "/tmp/a\\b ");
+        assert!(!entries[1].is_main);
+        assert_eq!(entries[1].path, "/tmp/linked\\tree\nline ");
+        assert_eq!(entries[1].branch, "topic");
     }
 
     #[test]

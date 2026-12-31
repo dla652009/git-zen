@@ -29,6 +29,7 @@ import {
   List,
   PanelLeft,
   PanelRight,
+  MoreHorizontal,
   Pin,
   Trash2,
 } from "@lucide/vue";
@@ -68,6 +69,7 @@ import CreateBranchDialog from "./components/CreateBranchDialog.vue";
 import CreateTagDialog from "./components/CreateTagDialog.vue";
 import TabRenameDialog from "./components/TabRenameDialog.vue";
 import BranchRenameDialog from "./components/BranchRenameDialog.vue";
+import BranchAliasDialog from "./components/BranchAliasDialog.vue";
 import BranchBatchDeleteDialog from "./components/BranchBatchDeleteDialog.vue";
 import RenameTagDialog from "./components/RenameTagDialog.vue";
 import ErrorDialog from "./components/ErrorDialog.vue";
@@ -100,14 +102,15 @@ import { closeTop, type OverlayLayer, type OverlayName } from "./lib/overlays";
 import { readJsonObject } from "./lib/safeJson";
 import {
   NOTE_STORE_KEY,
-  noteOf,
   notesOf,
   parseNoteStore,
   removeNote,
   renameNote,
-  repoNoteKey,
-  setNote,
 } from "./lib/branchNotes";
+import {
+  ALIAS_STORE_KEY, aliasScopeMatches, aliasesOf, metadataOf, parseAliasStore,
+  persistAliasStore, removeAlias, renameAlias, repoAliasKey, setAlias, validateAlias, type AliasStore,
+} from "./lib/branchAliases";
 import {
   buildMrUrl,
   mrPrefillToClipboard,
@@ -132,8 +135,9 @@ import {
 import { imeGuard } from "./lib/imeGuard";
 import {
   batchDeleteItemId,
+  snapshotBatchDeleteAliases,
   splitRemoteBranch,
-  type BatchDeleteInitial,
+  type BatchDeleteKind,
   type BatchDeleteLocalTarget,
   type BatchDeletePendingItem,
   type BatchDeleteRemoteTarget,
@@ -344,21 +348,25 @@ watch(status, updateTitle);
 // 视图范围 / 文件路径过滤变化 → 重载当前历史（两段式：遮罩先盖）
 // 仓库身份快照：fetchLog 期间用户可能已切走（Ctrl+Tab / Ctrl+数字绕过 busy），
 // 过期结果会覆盖新仓库的历史、还会提前把遮罩关掉——切走就整个丢弃。
-watch([historyMode, historyFilePath], () => {
-  const path = repo.value;
-  if (!path) return;
+watch([repo, historyMode, historyFilePath], ([path], [previousPath], onCleanup) => {
+  // 切库时清空文件过滤；新仓库的历史由 activate/refresh 负责。
+  if (!path || path !== previousPath) return;
+  let current = true;
+  onCleanup(() => (current = false));
   historyLoading.value = true;
+  const isCurrent = () => current && repo.value === path;
   nextTick().then(async () => {
+    if (!isCurrent()) return;
     try {
       const l = await fetchLog(0, path);
-      if (repo.value !== path) return;
+      if (!isCurrent()) return;
       commits.value = l;
       canLoadMore.value = l.length >= 300;
     } catch (e) {
-      if (repo.value === path) showError(String(e));
+      if (isCurrent()) showError(String(e));
     } finally {
       // 已切走时不碰遮罩：新仓库的 activate() 正在自己管它
-      if (repo.value === path) historyLoading.value = false;
+      if (isCurrent()) historyLoading.value = false;
     }
   });
 });
@@ -1027,42 +1035,152 @@ function askDeleteGroup(g: string) {
   });
 }
 
-// ---- 本地分支备注：按主工作树身份保存，同一仓库的 worktree 共用一份 ----
-// 备注只是本机界面偏好，不进 git notes / config；身份为空（切库加载中）时只读不写。
+// ---- 分支别名：独立归一化主工作树身份；置顶和旧备注保留原仓库键 ----
+const pinKey = computed(() => repoPinKey(worktrees.value, repo.value));
+const aliasKey = computed(() => repoAliasKey(worktrees.value, repo.value));
 const noteStore = ref(parseNoteStore(readJsonObject<Record<string, unknown>>(NOTE_STORE_KEY, {})));
 watch(noteStore, (v) => localStorage.setItem(NOTE_STORE_KEY, JSON.stringify(v)), { deep: true });
-const noteKey = computed(() => repoNoteKey(worktrees.value, repo.value));
-const notes = computed(() => notesOf(noteStore.value, noteKey.value));
-// 正在行内编辑备注的分支名（空串表示没有编辑）；切库时清掉，避免输入框落到新仓库
-const branchNoteEdit = ref("");
-watch(noteKey, () => (branchNoteEdit.value = ""));
+const notes = computed(() => notesOf(noteStore.value, pinKey.value));
+const aliasStore = ref(parseAliasStore(readJsonObject<Record<string, unknown>>(ALIAS_STORE_KEY, {})));
+const aliases = computed(() => aliasesOf(aliasStore.value, aliasKey.value));
 
-function startBranchNote(b: Branch) {
-  if (!noteKey.value || b.remote) return;
-  // 右键菜单不会移走焦点：先让当前输入框走一遍失焦保存，再切到新目标，
-  // 否则键盘选菜单项时会静默丢掉上一条草稿。
-  if (branchNoteEdit.value && branchNoteEdit.value !== b.name) {
-    document.querySelector<HTMLInputElement>("[data-branch-note-input]")?.blur();
-  }
-  branchNoteEdit.value = b.name;
-}
-function saveBranchNote(b: Branch, note: string) {
-  const key = noteKey.value;
-  if (!key || b.remote) {
-    branchNoteEdit.value = "";
-    return;
-  }
-  const before = noteOf(noteStore.value, key, b.name);
-  noteStore.value = setNote(noteStore.value, key, b.name, note);
-  const after = noteOf(noteStore.value, key, b.name);
-  branchNoteEdit.value = "";
-  if (after === before) return;
-  toast(after ? t("branches.tree.noteSaved") : t("branches.tree.noteRemoved"), after ? "success" : "info");
+function aliasOf(b: Branch): string {
+  return b.remote ? "" : metadataOf(aliases.value, b.name);
 }
 function pinnedChipTitle(b: Branch): string {
   const base = t("app.branch.pinnedChipTitle", { name: b.name });
-  const note = noteOf(noteStore.value, noteKey.value, b.name);
-  return note ? `${base}\n${t("branches.tree.noteLine", { note })}` : base;
+  const alias = aliasOf(b);
+  return alias ? `${t("branches.alias.aliasLine", { alias })}\n${base}` : base;
+}
+function pinnedChipLabel(b: Branch): string {
+  const base = b.current
+    ? t("app.branch.currentChipLabel", { name: b.name })
+    : t("app.branch.switchChipLabel", { name: b.name });
+  const alias = aliasOf(b);
+  return alias ? `${t("branches.alias.aliasLine", { alias })} · ${base}` : base;
+}
+
+function writeAliases(next: AliasStore): boolean {
+  if (next === aliasStore.value) return true;
+  try {
+    persistAliasStore(localStorage, next);
+    aliasStore.value = next;
+    return true;
+  } catch {
+    return false;
+  }
+}
+function cleanupBranchAlias(key: string, name: string) {
+  if (!key || !writeAliases(removeAlias(aliasStore.value, key, name))) {
+    toast(t("branches.alias.cleanupFailed"), "warn");
+  }
+}
+
+const branchAliasEdit = ref<{ name: string; draft: string; pending: boolean; failure: string; source?: HTMLElement } | null>(null);
+const branchAliasOpen = computed({
+  get: () => !!branchAliasEdit.value,
+  set: (open) => { if (!open) branchAliasEdit.value = null; },
+});
+const branchAliasDraft = computed({
+  get: () => branchAliasEdit.value?.draft ?? "",
+  set: (draft) => {
+    const edit = branchAliasEdit.value;
+    if (edit && !edit.pending) {
+      edit.draft = draft;
+      edit.failure = "";
+    }
+  },
+});
+const branchAliasValidation = computed(() =>
+  validateAlias(branchAliasDraft.value, branchAliasEdit.value?.name ?? "", aliases.value, branchList.value),
+);
+const branchAliasError = computed(() => aliasValidationMessage(branchAliasValidation.value.error));
+const canSaveBranchAlias = computed(() => {
+  const { value, error } = branchAliasValidation.value;
+  return !error && value !== metadataOf(aliases.value, branchAliasEdit.value?.name ?? "");
+});
+function aliasValidationMessage(error: ReturnType<typeof validateAlias>["error"]): string {
+  switch (error) {
+    case "singleLine": return t("branches.alias.singleLine");
+    case "tooLong": return t("branches.alias.tooLong");
+    case "collision": return t("branches.alias.collision");
+    default: return "";
+  }
+}
+function hasLocalBranch(name: string, list = branchList.value) {
+  return list.some((b) => !b.remote && b.name === name);
+}
+let aliasScopeVersion = 0;
+watch([repo, aliasKey], () => {
+  aliasScopeVersion++;
+  branchAliasOpen.value = false;
+}, { flush: "sync" });
+watch(branchList, (list) => {
+  if (branchAliasEdit.value && !hasLocalBranch(branchAliasEdit.value.name, list)) branchAliasOpen.value = false;
+}, { flush: "sync" });
+
+function openBranchAlias(b: Branch, source?: HTMLElement) {
+  if (!aliasKey.value || busy.value || b.remote || !hasLocalBranch(b.name)) return;
+  source?.focus({ preventScroll: true });
+  branchAliasEdit.value = { name: b.name, draft: aliasOf(b), pending: false, failure: "", source };
+}
+// 空字符串表示实际落盘；undefined 表示请求已失效或无改动。
+async function updateBranchAlias(name: string, remove: boolean, raw = "", isCurrent = () => true): Promise<string | undefined> {
+  const scope = { path: repo.value, key: aliasKey.value };
+  const version = aliasScopeVersion;
+  if (!scope.key || busy.value || !hasLocalBranch(name)) return t("branches.alias.unavailable");
+  // LRU / 刷新快照可能滞后于终端：提交前重读 refs，不用界面快照决定是否写入。
+  let list: Branch[];
+  try {
+    list = await api.branches(scope.path);
+  } catch {
+    return t("branches.alias.unavailable");
+  }
+  if (!isCurrent() || version !== aliasScopeVersion
+    || !aliasScopeMatches(scope, { path: repo.value, key: aliasKey.value })) return;
+  if (busy.value || !hasLocalBranch(name, list)) return t("branches.alias.unavailable");
+  const before = aliasStore.value;
+  const values = aliasesOf(before, scope.key);
+  if (!remove) {
+    const { error } = validateAlias(raw, name, values, list);
+    if (error) return aliasValidationMessage(error);
+  }
+  const next = remove ? removeAlias(before, scope.key, name) : setAlias(before, scope.key, name, raw, list);
+  if (next === before) return;
+  if (!writeAliases(next)) return t("branches.alias.storageFailed");
+  toast(remove ? t("branches.alias.removed") : t("branches.alias.saved"), remove ? "info" : "success");
+  return "";
+}
+async function submitBranchAlias(remove: boolean) {
+  const edit = branchAliasEdit.value;
+  if (!edit || edit.pending || (!remove && !canSaveBranchAlias.value)) return;
+  edit.pending = true;
+  edit.failure = "";
+  const version = aliasScopeVersion;
+  const failure = await updateBranchAlias(edit.name, remove, edit.draft, () => branchAliasEdit.value === edit);
+  if (branchAliasEdit.value !== edit) return;
+  if (failure) {
+    edit.pending = false;
+    edit.failure = failure;
+    return;
+  }
+  const closingDialog = document.activeElement?.closest('[aria-labelledby="dlg-branch-alias-title"]');
+  branchAliasOpen.value = false;
+  if (failure === "") void restoreBranchSearchFocus(edit.name, edit.source, version, closingDialog);
+}
+
+async function restoreBranchSearchFocus(name: string, source: HTMLElement | undefined, version: number, closingDialog?: Element | null) {
+  if (!source || !branchFilter.value.trim()) return;
+  await nextTick();
+  if (version !== aliasScopeVersion || leftFold.value || !branchFilter.value.trim()) return;
+  // 最后一颗置顶仍可能在离场动画里，不能只看 source.isConnected。
+  if (pinnedFiltered.value.some((b) => b.name === name) || localBranches.value.some((b) => b.name === name)) return;
+  const active = document.activeElement;
+  if (active !== document.body && active !== source && !closingDialog?.contains(active)) return;
+  if (Object.values(overlayLayers).some((layer) => layer.open())
+    || branchMenu.value || branchGroupMenu.value || tagMenu.value || tagHeaderMenu.value || aheadMenu.value || flowMenu.value
+    || commitCtx.value || tabCtx.value || folderCtx.value || remoteCtx.value) return;
+  branchSearchEl.value?.querySelector("input")?.focus({ preventScroll: true });
 }
 
 // ---- 快速切换器（Ctrl+P 切仓库 / Ctrl+B 切分支）----
@@ -1087,6 +1205,7 @@ const {
   repos,
   branchList,
   branchNotes: notes,
+  branchAliases: aliases,
   hasRepo: () => !!repo.value,
   onPickRepo: (path) => switchRepo(path),
   onPickBranch: (b) => switchBranch(b),
@@ -1139,32 +1258,7 @@ function doCloseTab(path: string) {
     const firstBar = barOrder.value.find((e) => e.kind === "repo");
     const next =
       firstBar && repoByPath.value.has(firstBar.path) ? firstBar.path : (repos.value[0]?.path ?? "");
-    repo.value = next;
-    localStorage.setItem("gz.repo", next);
-    filter.value = "";
-    if (next) {
-      historyLoading.value = true;
-      nextTick().then(async () => {
-        try {
-          await refresh();
-        } finally {
-          historyLoading.value = false;
-        }
-      });
-    } else {
-      // 关掉最后一个仓库：把 per-repo 状态全部清干净（对齐 activate() 的重置清单）。
-      // 只清 status/commits/branchList 会留下上一仓库的标签、远程链接、文件历史弹窗和
-      // 「还能翻页」的标志位，空态下这些脏数据仍会渲染出来。
-      status.value = null;
-      commits.value = [];
-      branchList.value = [];
-      tags.value = [];
-      canLoadMore.value = false;
-      fileHistoryModal.value = null;
-      historyFilePath.value = null;
-      remoteRaw.value = "";
-      remoteLink.value = "";
-    }
+    return activate(next, { afterClose: true });
   }
 }
 
@@ -1416,22 +1510,22 @@ function toggleGroup(g: string) {
 // 分支模糊搜索：过滤后建树（匹配叶子保留，祖先自动带上）。
 // 建树与分组都是纯函数，实现与自检在 branchTree.ts，这里只接状态。
 const branchFilter = ref("");
+const branchSearchEl = ref<HTMLElement | null>(null);
 
 // ---- 本地分支置顶：按主工作树身份保存，同一仓库的 worktree 共用一份 ----
 // 存储只由用户动作（置顶/取消/重命名/删除）改写；切库加载中或读取失败的空气列表
 // 不会修剪任何置顶项，外部删除的分支只是不再显示。
 const pinStore = ref(parsePinStore(readJsonObject<Record<string, unknown>>(PIN_STORE_KEY, {})));
 watch(pinStore, (v) => localStorage.setItem(PIN_STORE_KEY, JSON.stringify(v)), { deep: true });
-const pinKey = computed(() => repoPinKey(worktrees.value, repo.value));
 const pins = computed(() => pinsOf(pinStore.value, pinKey.value));
 // 置顶胶囊：按点选顺序显示仍存在的本地分支；搜索时只显示命中的
 const pinnedFiltered = computed(() =>
-  searchPinned(pins.value, branchList.value, branchFilter.value, notes.value),
+  searchPinned(pins.value, branchList.value, branchFilter.value, notes.value, aliases.value),
 );
 // 搜索时同一分支只出现一次：已显示在置顶胶囊里的分支从原树剔除。
 // 普通浏览保留原树中的完整位置（置顶只是顶部的快捷入口）。
 const localBranches = computed(() =>
-  treeBranches(pins.value, branchList.value, branchFilter.value, notes.value),
+  treeBranches(pins.value, branchList.value, branchFilter.value, notes.value, aliases.value),
 );
 // 高亮锚点归属：点置顶胶囊走胶囊，树/远程/键盘/程序入口走原树。
 // 两个区域会同时渲染当前分支的锚点，不能让 querySelector 永远选中置顶那一个。
@@ -1663,7 +1757,14 @@ function confirmTagRename() {
 // ---- M11 交互手感：右键菜单 / 侧栏折叠 / 分支切换器 / 拖拽打开 ----
 // 行主操作（单击切换）不进菜单；危险操作换入口不换确认
 
-const branchMenu = ref<{ x: number; y: number; b: Branch } | null>(null);
+const branchMenu = ref<{ x: number; y: number; b: Branch; target: HTMLElement } | null>(null);
+function openBranchMenu(b: Branch, event: MouseEvent) {
+  const target = event.currentTarget as HTMLElement;
+  const rect = target.getBoundingClientRect();
+  const atPointer = event.clientX || event.clientY;
+  branchMenu.value = { x: atPointer ? event.clientX : rect.left, y: atPointer ? event.clientY : rect.bottom, b, target };
+}
+watch(repo, () => (branchMenu.value = null), { flush: "sync" });
 function branchMenuItems(b: Branch): MenuItem[] {
   // 新建 MR：源 = 当前分支，目标 = 右键的这个分支。
   // 右键当前分支自己没意义（合到自己），禁用；也没有远程仓库时构造不出链接。
@@ -1682,11 +1783,6 @@ function branchMenuItems(b: Branch): MenuItem[] {
         fn: () => switchBranch(b),
       },
       { label: t("app.branchMenu.copyName"), fn: () => copyText(full) },
-      {
-        label: t("app.branchMenu.batchDelete"),
-        disabled: busy.value,
-        fn: () => openBatchDelete({ kind: "remote", name: full }),
-      },
       { separator: true, label: "" },
       mrItem,
       { separator: true, label: "" },
@@ -1703,17 +1799,36 @@ function branchMenuItems(b: Branch): MenuItem[] {
       fn: () => togglePinned(b),
     },
     {
-      label: noteOf(noteStore.value, noteKey.value, b.name)
-        ? t("app.branchMenu.editNote")
-        : t("app.branchMenu.addNote"),
-      disabled: !noteKey.value,
-      fn: () => startBranchNote(b),
+      label: aliasOf(b) ? t("branches.alias.editMenu") : t("branches.alias.setMenu"),
+      disabled: !aliasKey.value || busy.value,
+      fn: () => {
+        const menu = branchMenu.value;
+        if (menu?.b === b) openBranchAlias(b, menu.target);
+      },
     },
+    ...(aliasOf(b) ? [{
+      label: t("branches.alias.remove"),
+      disabled: !aliasKey.value || busy.value,
+      fn: async () => {
+        const menu = branchMenu.value;
+        if (menu?.b !== b) return;
+        const source = menu.target;
+        source.focus({ preventScroll: true });
+        const version = aliasScopeVersion;
+        const failure = await updateBranchAlias(b.name, true);
+        if (failure) toast(failure, "warn");
+        else if (failure === "") void restoreBranchSearchFocus(b.name, source, version);
+      },
+    }] : []),
     { label: t("app.branchMenu.copyName"), fn: () => copyText(b.name) },
     {
       label: t("app.branchMenu.rename"),
-      disabled: cur,
-      fn: () => (branchRename.value = { b, draft: b.name }),
+      disabled: cur || busy.value,
+      fn: () => {
+        const path = repo.value;
+        if (!path || branchMenu.value?.b !== b || busy.value || !hasLocalBranch(b.name)) return;
+        branchRename.value = { name: b.name, draft: b.name, path, key: pinKey.value, aliasKey: aliasKey.value };
+      },
     },
     { separator: true, label: "" },
     { label: t("app.branchMenu.mergeIntoCurrent"), disabled: cur, fn: () => askMerge(b) },
@@ -1727,24 +1842,23 @@ function branchMenuItems(b: Branch): MenuItem[] {
       fn: () => {
         // 动作所属仓库与置顶身份在确认框打开时捕获，切库期间不会落到别的仓库头上
         const path = repo.value;
-        const key = pinKey.value;
+        const keys = { key: pinKey.value, aliasKey: aliasKey.value };
         openConfirm({
           title: t("app.branchMenu.forceDeleteTitle"),
           okText: t("app.branchMenu.forceDeleteOk"),
           body: t("app.branchMenu.forceDeleteBody", { name: b.name }),
-          ok: () => deleteLocalBranch(path, b.name, true, key),
+          ok: () => deleteLocalBranch(path, b.name, true, keys),
         });
       },
-    },
-    {
-      label: t("app.branchMenu.batchDelete"),
-      disabled: busy.value,
-      fn: () => openBatchDelete({ kind: "local", name: b.name }),
     },
   ];
 }
 // 重命名：菜单触发 → 弹窗输入（替代原行内编辑）
-const branchRename = ref<{ b: Branch; draft: string } | null>(null);
+const branchRename = ref<{ name: string; draft: string; path: string; key: string; aliasKey: string } | null>(null);
+watch([repo, pinKey, aliasKey], () => (branchRename.value = null), { flush: "sync" });
+watch(branchList, (list) => {
+  if (branchRename.value && !hasLocalBranch(branchRename.value.name, list)) branchRename.value = null;
+}, { flush: "sync" });
 // 弹窗 open/draft 都由 branchRename 推导（状态留在 App.vue，
 // overlayLayers.branchRename 与 Esc 分层关闭才不会失联）
 const branchRenameOpen = computed({
@@ -1763,18 +1877,19 @@ function confirmBranchRename() {
   const r = branchRename.value;
   const name = r?.draft.trim();
   branchRename.value = null;
-  if (!r || !name || name === r.b.name) return;
-  // 仓库与置顶身份在动作开始时捕获：成功回调执行时用户可能已经切走
-  const path = repo.value;
-  const key = pinKey.value;
-  const oldName = r.b.name;
+  if (!r || !name || name === r.name || busy.value) return;
+  const { path, key, name: oldName } = r;
+  if (path !== repo.value || key !== pinKey.value || r.aliasKey !== aliasKey.value || !hasLocalBranch(oldName)) return;
+  // Git 请求、成功后的本机记录和错误重试都使用打开弹窗时的仓库快照。
   run(async () => {
     await api.branchRename(path, oldName, name);
     if (key) {
       pinStore.value = renamePinned(pinStore.value, key, oldName, name);
       noteStore.value = renameNote(noteStore.value, key, oldName, name);
     }
-    if (branchNoteEdit.value === oldName) branchNoteEdit.value = "";
+    if (!r.aliasKey || !writeAliases(renameAlias(aliasStore.value, r.aliasKey, oldName, name))) {
+      toast(t("branches.alias.cleanupFailed"), "warn");
+    }
   });
 }
 
@@ -1907,6 +2022,7 @@ const pinnedFlows = computed(() => workflows.filter((w) => w.pinned).slice(0, 3)
 // 而紧接着的 useWorkflowRun 需要 refresh —— 会话得建在这两者之间。
 // setup 期间只是接线，真正的调用都在各个 handler 与 onMounted 之后。
 const {
+  branchSnapshotPath,
   refreshing,
   doRefresh,
   fetchLog,
@@ -1977,18 +2093,22 @@ const {
   refresh,
   onFetchSuccess: markFetchSuccess,
   onBatchDone: loadRepoRows,
-  // 工作流里删掉本地分支后同步清理置顶。当前仓库直接用已知身份；
+  // 工作流里删掉本地分支后同步清理置顶和别名。当前仓库直接用已知身份；
   // 批量流程里是别的仓库（或执行期间已切走），现查一次工作树列表再解析。
   onBranchDeleted: async (path, name) => {
     let key = samePath(path, repo.value) ? pinKey.value : "";
-    if (!key) {
+    let branchAliasKey = path === repo.value ? aliasKey.value : "";
+    if (!key || !branchAliasKey) {
       try {
-        key = repoPinKey(await api.worktreeList(path), path);
+        const list = await api.worktreeList(path);
+        key ||= repoPinKey(list, path);
+        branchAliasKey ||= repoAliasKey(list, path);
       } catch {
-        return; // 列表读不到就保留置顶，界面仍会隐藏已删除的分支
+        // 身份未知：不猜 owner，也不把已成功的 Git 删除误报成失败。
       }
     }
     if (key) pinStore.value = removePinned(pinStore.value, key, name);
+    cleanupBranchAlias(branchAliasKey, name);
   },
   // 工作流里的「提 MR」节点：按该仓库自己的 origin 构造新建页。
   // 不能复用 remoteRaw —— 那个只存当前仓库的 origin，批量跑别人家仓库时会拼错地址。
@@ -2194,14 +2314,14 @@ function confirmOk() {
   run(() => ok(confirmChecked.value), s.action, onError);
 }
 
-/** 删除本地分支成功后同步清理置顶与备注；失败会由 run() 抛出，不会走到清理这一步。 */
-async function deleteLocalBranch(path: string, name: string, force: boolean, key: string) {
+/** Git 删除成功后才清理置顶、旧备注与别名。 */
+async function deleteLocalBranch(path: string, name: string, force: boolean, { key, aliasKey }: { key: string; aliasKey: string }) {
   await api.branchDelete(path, name, force);
   if (key) {
     pinStore.value = removePinned(pinStore.value, key, name);
     noteStore.value = removeNote(noteStore.value, key, name);
   }
-  if (branchNoteEdit.value === name) branchNoteEdit.value = "";
+  cleanupBranchAlias(aliasKey, name);
 }
 
 function askDelete(b: Branch) {
@@ -2219,13 +2339,13 @@ function askDelete(b: Branch) {
     return;
   }
   const path = repo.value;
-  const key = pinKey.value;
+  const keys = { key: pinKey.value, aliasKey: aliasKey.value };
   openConfirm({
     title: t("app.branchDelete.localTitle"),
     okText: t("app.branchDelete.localOk"),
     body: t("app.branchDelete.localBody", { name: b.name }),
     checkbox: t("app.branchDelete.forceCheckbox"),
-    ok: (force) => deleteLocalBranch(path, b.name, force, key),
+    ok: (force) => deleteLocalBranch(path, b.name, force, keys),
   });
 }
 function askMerge(b: Branch) {
@@ -2344,31 +2464,77 @@ const batchDelete = ref<BatchDeleteSession | null>(null);
 const showBatchDelete = ref(false);
 let batchDeleteSeq = 0;
 
-function openBatchDelete(initial: BatchDeleteInitial | null = null) {
-  if (!repo.value) return;
-  if (busy.value) {
-    toast(t("app.toast.busy"));
-    return;
-  }
+const batchDeleteLocalNames = computed(() => branchList.value.filter((b) => !b.remote).map((b) => b.name));
+const batchDeleteRemoteNames = computed(() => branchList.value
+  .filter((b) => b.remote && !b.name.endsWith("/HEAD") && splitRemoteBranch(b.name))
+  .map((b) => b.name));
+const canOpenBatchDelete = computed(() =>
+  !!repo.value && branchSnapshotPath.value === repo.value && !busy.value &&
+  !confirmState.value && !showBatchDelete.value &&
+  (batchDeleteLocalNames.value.length > 0 || batchDeleteRemoteNames.value.length > 0),
+);
+
+const branchGroupMenu = ref<{
+  x: number;
+  y: number;
+  path: string;
+  kind: BatchDeleteKind;
+  prefix?: string;
+  target: HTMLButtonElement;
+} | null>(null);
+const branchGroupMenuBlocked = computed(() =>
+  !canOpenBatchDelete.value || leftFold.value || Object.values(overlayLayers).some((layer) => layer.open()),
+);
+
+function branchGroupHasBranches(kind: BatchDeleteKind, prefix?: string) {
+  return kind === "local"
+    ? batchDeleteLocalNames.value.length > 0
+    : batchDeleteRemoteNames.value.some((name) => name.startsWith(`${prefix}/`));
+}
+
+function openBranchGroupMenu(kind: BatchDeleteKind, event: MouseEvent, prefix?: string) {
+  if (branchGroupMenuBlocked.value || !branchGroupHasBranches(kind, prefix)) return;
+  const target = event.currentTarget as HTMLButtonElement;
+  const rect = target.getBoundingClientRect();
+  target.focus({ preventScroll: true });
+  branchGroupMenu.value = { x: rect.left, y: rect.bottom + 4, path: repo.value, kind, prefix, target };
+}
+
+const branchGroupMenuItems = computed<MenuItem[]>(() => {
+  const menu = branchGroupMenu.value;
+  if (!menu) return [];
+  return [{
+    label: t("app.branchMenu.batchDelete"),
+    fn: () => {
+      if (branchGroupMenu.value !== menu || menu.path !== repo.value || branchGroupMenuBlocked.value) return;
+      if (!branchGroupHasBranches(menu.kind, menu.prefix)) return;
+      if (!menu.target.isConnected) return;
+      menu.target.focus({ preventScroll: true });
+      openBatchDelete(menu.kind);
+    },
+  }];
+});
+
+function openBatchDelete(initialTab: BatchDeleteKind = "local") {
+  if (!canOpenBatchDelete.value) return;
   const path = repo.value;
   const id = ++batchDeleteSeq;
-  const remoteNames = branchList.value
-    .filter((b) => b.remote && b.name.includes("/") && !b.name.endsWith("/HEAD"))
-    .map((b) => b.name);
   const ownedElsewhere: Record<string, string> = {};
   for (const [name, wpath] of branchOwnedElsewhere.value) ownedElsewhere[name] = wpath;
   batchDelete.value = {
     id,
     path,
     key: pinKey.value,
+    aliasKey: aliasKey.value,
+    aliases: snapshotBatchDeleteAliases(aliases.value),
     repoName: repos.value.find((r) => r.path === path)?.name || tailName(path),
-    localNames: branchList.value.filter((b) => !b.remote).map((b) => b.name),
-    remoteNames,
+    localNames: [...batchDeleteLocalNames.value],
+    remoteNames: [...batchDeleteRemoteNames.value],
     currentBranch: currentLocalBranch.value?.name ?? status.value?.branch ?? "",
     ownedElsewhere,
     merged: [],
     mergedLoaded: false,
-    initial,
+    initialTab,
     phase: "select",
     progress: null,
     results: [],
@@ -2442,20 +2608,13 @@ function retryBatchDelete(force: boolean) {
 async function runBatchDelete(sessionId: number, req: BatchDeleteRequest) {
   const s = batchDelete.value;
   if (!s || s.id !== sessionId) return;
-  type Target = {
-    id: string;
-    kind: "local" | "remote";
-    name: string;
-    display: string;
-    merged: boolean;
-  };
+  type Target = BatchDeletePendingItem & { merged: boolean };
   const targets: Target[] = [
     ...req.local.map(
       (x): Target => ({
         id: batchDeleteItemId("local", x.name),
         kind: "local",
         name: x.name,
-        display: x.name,
         merged: x.merged,
       }),
     ),
@@ -2464,14 +2623,13 @@ async function runBatchDelete(sessionId: number, req: BatchDeleteRequest) {
         id: batchDeleteItemId("remote", x.full),
         kind: "remote",
         name: x.full,
-        display: x.full,
         merged: false,
       }),
     ),
   ];
   const total = targets.length;
   const pending = new Map<string, BatchDeletePendingItem>();
-  for (const t of targets) pending.set(t.id, { id: t.id, display: t.display });
+  for (const target of targets) pending.set(target.id, target);
   s.phase = "running";
   s.progress = { done: 0, total, pending: [...pending.values()] };
   let done = 0;
@@ -2480,7 +2638,7 @@ async function runBatchDelete(sessionId: number, req: BatchDeleteRequest) {
     try {
       if (target.kind === "local") {
         // 已合并的分支永远用 -d；只有勾了 -D 且该分支未合并时才传 force
-        await deleteLocalBranch(s.path, target.name, req.force && !target.merged, s.key);
+        await deleteLocalBranch(s.path, target.name, req.force && !target.merged, s);
       } else {
         const parts = splitRemoteBranch(target.name);
         if (!parts) throw new Error(t("branches.batchDelete.remoteInvalid"));
@@ -2490,7 +2648,6 @@ async function runBatchDelete(sessionId: number, req: BatchDeleteRequest) {
         id: target.id,
         kind: target.kind,
         name: target.name,
-        display: target.display,
         ok: true,
         merged: target.merged,
       };
@@ -2504,7 +2661,6 @@ async function runBatchDelete(sessionId: number, req: BatchDeleteRequest) {
         id: target.id,
         kind: target.kind,
         name: target.name,
-        display: target.display,
         ok: false,
         error: unmergedRefused
           ? t("branches.batchDelete.unmergedError")
@@ -2806,7 +2962,7 @@ const paletteItems = computed<PaletteResult[]>(() => {
       id: "action:batch-delete-branches",
       label: t("app.branchMenu.batchDelete"),
       icon: Trash2,
-      disabled: !hasRepo || busy.value,
+      disabled: !canOpenBatchDelete.value,
       run: () => openBatchDelete(),
     },
     {
@@ -3178,6 +3334,7 @@ const overlayLayers: Record<OverlayName, OverlayLayer> = {
   groupManager: { open: () => showGroupMgr.value, close: () => (showGroupMgr.value = false) },
   groupModal: { open: () => !!groupModal.value, close: () => (groupModal.value = null) },
   tabRename: { open: () => !!renameTarget.value, close: () => (renameTarget.value = "") },
+  branchAlias: { open: () => branchAliasOpen.value, close: () => (branchAliasOpen.value = false) },
   branchRename: { open: () => !!branchRename.value, close: () => (branchRename.value = null) },
   branchBatchDelete: {
     open: () => showBatchDelete.value,
@@ -3243,8 +3400,20 @@ watch(
   },
 );
 
+// 切库同步作废菜单（切回同一路径也不能复活）；其他阻塞状态出现时也关闭。
+watch(repo, () => (branchGroupMenu.value = null), { flush: "sync" });
+watch(branchGroupMenuBlocked, (blocked) => {
+  if (blocked) branchGroupMenu.value = null;
+});
+
 function onGlobalKeydown(e: KeyboardEvent) {
   if (e.isComposing) return; // 中文输入法组合中：Esc/Enter 是候选词操作，不碰任何快捷键/浮层
+
+  // 别名框内的按钮也不应触发其他浮层；Ctrl+Tab 仍能切库并丢弃草稿。
+  if (branchAliasOpen.value && e.key !== "Escape" && !(e.ctrlKey && e.key === "Tab")) return;
+
+  // 普通 Tab 离开分组菜单；Ctrl+Tab 仍由下方的仓库导航处理。
+  if (branchGroupMenu.value && e.key === "Tab" && !e.ctrlKey) branchGroupMenu.value = null;
 
   // 输入框里不抢键。Ctrl+1..9 / Ctrl+B / Ctrl+Shift+L/R / F5 在输入法与编辑器里都有别的含义；
   // 更糟的是 Ctrl+B 会把分支切换器（z-50）盖到设置弹窗（z-30）之上，层级瞬间混乱。
@@ -3345,6 +3514,7 @@ watch(
     branchList.value,
     localBranches.value,
     pinnedFiltered.value,
+    aliases.value,
     pinCurrentName.value,
     pinMarkerName.value,
     branchFilter.value,
@@ -3589,7 +3759,7 @@ onUnmounted(() => {
       <!-- 分支侧栏（可拖宽 / 双击把手折叠） -->
       <aside
         v-show="!leftFold"
-        class="shrink-0 overflow-y-auto border-r border-border"
+        class="shrink-0 overflow-y-auto border-r border-border [container:branch-sidebar/inline-size]"
         :class="[repoAnimOn && !leftFold ? repoAnimClass : '', 'repo-anim-1']"
         :style="{ width: leftW + 'px' }"
       >
@@ -3627,7 +3797,7 @@ onUnmounted(() => {
           </Tooltip>
         </div>
         <!-- 分支模糊搜索（创建分支在工具栏按钮） -->
-        <div class="px-2 pb-2">
+        <div ref="branchSearchEl" class="px-2 pb-2">
           <!-- relative 只包住 Input、不跟外层合并：外层带 pb-2，若让图标相对外层定位，
                top-1/2 算的是「输入框 + 下边距」的一半，图标会比输入框中心低 4px -->
           <div class="relative">
@@ -3675,15 +3845,11 @@ onUnmounted(() => {
                   :data-branch-current="(b.current && b.name === pinMarkerName) || undefined"
                   :data-branch-chip="(b.current && b.name === pinMarkerName) || undefined"
                   :title="pinnedChipTitle(b)"
-                  :aria-label="
-                    b.current
-                      ? t('app.branch.currentChipLabel', { name: b.name })
-                      : t('app.branch.switchChipLabel', { name: b.name })
-                  "
+                  :aria-label="pinnedChipLabel(b)"
                   @click="switchBranch(b, true, true)"
-                  @contextmenu.prevent="branchMenu = { x: $event.clientX, y: $event.clientY, b }"
+                  @contextmenu.prevent="openBranchMenu(b, $event)"
                 >
-                  <span class="min-w-0 truncate">{{ b.name }}</span>
+                  <span class="min-w-0 truncate" :class="!b.current && aliasOf(b) && 'font-medium'">{{ aliasOf(b) || b.name }}</span>
                   <span
                     v-if="ownedElsewhere(b)"
                     class="shrink-0 text-muted-foreground"
@@ -3701,21 +3867,38 @@ onUnmounted(() => {
             </div>
           </Transition>
 
-          <!-- 本地分支组：一级栏。与分支行同一档字号（稿 v4 的 13px），靠字重 + 图标立住层级；
-               数量右对齐 —— 三个分组、标签都用同一列，扫读时不用在名字后面找数字。 -->
-          <div
-            class="flex h-[var(--row-h-group)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
-            @click="toggleGroup('local')"
-          >
-            <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('local') && '-rotate-90'" />
-            <GitBranch class="size-3.5 shrink-0 text-muted-foreground" />
-            {{ t("app.branch.local") }}
-            <!-- 数量只在这个组收起时显示：展开后「有几个」一目了然，而收起时它是唯一的信息。
-                 位子用 visibility 留着 —— 数字的出现不该让组名右边缘跳一格 -->
-            <span
-              class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
-              :class="!collapsedGroups.has('local') && 'invisible'"
-            >{{ localBranches.length }}</span>
+          <!-- 本地分支组：一级栏。菜单与折叠分开，空/忙时仍保留相同的组头布局。 -->
+          <div class="flex h-[var(--row-h-group)] items-center gap-1.5 rounded-sm pr-2 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover">
+            <button
+              type="button"
+              class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm pl-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+              :aria-expanded="!collapsedGroups.has('local')"
+              @click="toggleGroup('local')"
+            >
+              <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="collapsedGroups.has('local') && '-rotate-90'" aria-hidden="true" />
+              <GitBranch class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span class="min-w-0 truncate">{{ t("app.branch.local") }}</span>
+              <!-- 数量只在组收起时显示，保留位置，展开/收起时菜单按钮不移位。 -->
+              <span
+                class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
+                :class="!collapsedGroups.has('local') && 'invisible'"
+              >{{ localBranches.length }}</span>
+            </button>
+            <Tooltip :text="t('app.branch.localActions')">
+              <Button
+                type="button"
+                variant="quiet"
+                size="icon"
+                class="h-6 w-6 shrink-0"
+                :aria-label="t('app.branch.localActions')"
+                :aria-expanded="branchGroupMenu?.kind === 'local'"
+                :aria-disabled="branchGroupMenuBlocked || undefined"
+                :disabled="!branchGroupHasBranches('local')"
+                @click="openBranchGroupMenu('local', $event)"
+              >
+                <MoreHorizontal class="size-3.5" aria-hidden="true" />
+              </Button>
+            </Tooltip>
           </div>
           <!-- Transition 的外层是高度动画容器，内层是唯一 grid item（overflow:hidden 见 style.css）；
                BranchTree 是多根 fragment，必须再包一层，否则 0fr 只作用于第一行 -->
@@ -3728,13 +3911,9 @@ onUnmounted(() => {
                   :flat="settings.branchView === 'flat'"
                   :owned-elsewhere="branchOwnedElsewhere"
                   :freshness="fetchFreshnessText"
-                  :notes="notes"
-                  :editing="branchNoteEdit"
+                  :aliases="aliases"
                   @switch="(b) => switchBranch(b, true)"
-                  @menu="(b, x, y) => (branchMenu = { x, y, b })"
-                  @edit-note="startBranchNote"
-                  @save-note="saveBranchNote"
-                  @cancel-note="branchNoteEdit = ''"
+                  @menu="openBranchMenu"
                 />
               </div>
             </div>
@@ -3743,17 +3922,36 @@ onUnmounted(() => {
           <!-- 远程分组：一级栏图标+强调，默认收起。组与组之间留 6px（稿 v4 的间距）：
                间距是「换了一个组」的唯一信号，比缩进更早被读到 -->
           <template v-for="[prefix, list] in remoteGroups" :key="prefix">
-            <div
-              class="mt-1.5 flex h-[var(--row-h-group)] cursor-pointer items-center gap-1.5 rounded-sm pr-2 pl-1.5 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover"
-              @click="toggleRemote(prefix)"
-            >
-              <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="!openRemotes.has(prefix) && '-rotate-90'" />
-              <Cloud class="size-3.5 shrink-0 text-muted-foreground" />
-              {{ prefix }}
-              <span
-                class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
-                :class="openRemotes.has(prefix) && 'invisible'"
-              >{{ list.length }}</span>
+            <div class="mt-1.5 flex h-[var(--row-h-group)] items-center gap-1.5 rounded-sm pr-2 text-sm font-semibold select-none transition-colors duration-fast hover:bg-hover">
+              <button
+                type="button"
+                class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm pl-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary/60 focus-visible:-outline-offset-1"
+                :aria-expanded="openRemotes.has(prefix)"
+                @click="toggleRemote(prefix)"
+              >
+                <ChevronDown class="size-3 shrink-0 transition-transform duration-fast" :class="!openRemotes.has(prefix) && '-rotate-90'" aria-hidden="true" />
+                <Cloud class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span class="min-w-0 truncate" :title="prefix">{{ prefix }}</span>
+                <span
+                  class="ml-auto shrink-0 pl-2 text-2xs font-normal text-muted-foreground tabular-nums"
+                  :class="openRemotes.has(prefix) && 'invisible'"
+                >{{ list.length }}</span>
+              </button>
+              <Tooltip :text="t('app.branch.remoteActions', { remote: prefix })">
+                <Button
+                  type="button"
+                  variant="quiet"
+                  size="icon"
+                  class="h-6 w-6 shrink-0"
+                  :aria-label="t('app.branch.remoteActions', { remote: prefix })"
+                  :aria-expanded="branchGroupMenu?.prefix === prefix"
+                  :aria-disabled="branchGroupMenuBlocked || undefined"
+                  :disabled="!branchGroupHasBranches('remote', prefix)"
+                  @click="openBranchGroupMenu('remote', $event, prefix)"
+                >
+                  <MoreHorizontal class="size-3.5" aria-hidden="true" />
+                </Button>
+              </Tooltip>
             </div>
             <Transition name="collapse">
               <div v-if="openRemotes.has(prefix)">
@@ -3764,7 +3962,7 @@ onUnmounted(() => {
                     :flat="settings.branchView === 'flat'"
                     :freshness="fetchFreshnessText"
                     @switch="(b) => switchBranch(b, true)"
-                    @menu="(b, x, y) => (branchMenu = { x, y, b })"
+                    @menu="openBranchMenu"
                   />
                 </div>
               </div>
@@ -4121,6 +4319,14 @@ onUnmounted(() => {
       @close="tagMenu = null"
     />
     </Transition>
+    <!-- 分支组头菜单：和单条分支右键菜单分开，不会预选分支。 -->
+    <ContextMenu
+      v-if="branchGroupMenu"
+      :x="branchGroupMenu.x"
+      :y="branchGroupMenu.y"
+      :items="branchGroupMenuItems"
+      @close="branchGroupMenu = null"
+    />
     <!-- 标签组头右键菜单 -->
     <Transition name="dlg">
     <ContextMenu
@@ -4446,11 +4652,26 @@ onUnmounted(() => {
       @confirm="confirmRename()"
     />
 
+    <BranchAliasDialog
+      v-model:open="branchAliasOpen"
+      v-model:draft="branchAliasDraft"
+      :branch-name="branchAliasEdit?.name ?? ''"
+      :alias="metadataOf(aliases, branchAliasEdit?.name ?? '')"
+      :note="metadataOf(notes, branchAliasEdit?.name ?? '')"
+      :count="branchAliasValidation.count"
+      :error="branchAliasError"
+      :failure="branchAliasEdit?.failure ?? ''"
+      :can-save="canSaveBranchAlias"
+      :pending="branchAliasEdit?.pending ?? false"
+      @save="submitBranchAlias(false)"
+      @remove="submitBranchAlias(true)"
+    />
+
     <!-- 分支重命名弹窗（右键菜单触发） -->
     <BranchRenameDialog
       v-model:open="branchRenameOpen"
       v-model:draft="branchRenameDraft"
-      :branch-name="branchRename?.b.name ?? ''"
+      :branch-name="branchRename?.name ?? ''"
       @confirm="confirmBranchRename()"
     />
 

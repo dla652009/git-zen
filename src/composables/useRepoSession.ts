@@ -2,18 +2,18 @@
 // 从 App.vue 抽出来的第五批：注入当前仓库与历史/视图相关的 ref、缓存函数与报错回调，
 // git 调用、localStorage 读取都是无状态模块，直接 import。
 
-import { computed, nextTick, onScopeDispose, reactive, ref } from "vue";
+import { computed, nextTick, onScopeDispose, reactive, ref, watch } from "vue";
 import type { Ref } from "vue";
-import * as api from "../gitApi";
+import * as api from "../gitApi.ts";
 import type { Branch, LogEntry, Status, SubmoduleEntry, TagEntry, WorktreeEntry } from "../gitApi";
-import { readJsonObject } from "../lib/safeJson";
+import { readJsonObject } from "../lib/safeJson.ts";
 import {
   createFetchFreshnessStore,
   fetchFreshnessLabel,
   readFetchFreshness,
   recordFetchFailure,
   recordFetchSuccess,
-} from "../lib/fetchFreshness";
+} from "../lib/fetchFreshness.ts";
 
 import type { RepoCache } from "./useRepoCache";
 
@@ -60,6 +60,14 @@ export function useRepoSession(opts: {
     showError,
   } = opts;
 
+  // 危险操作只消费当前仓库已经发布的分支快照。
+  const branchSnapshotPath = ref("");
+  watch(repo, () => (branchSnapshotPath.value = ""), { flush: "sync" });
+  function publishBranches(path: string, list: Branch[]) {
+    branchList.value = list;
+    branchSnapshotPath.value = path;
+  }
+
   // 每个仓库最近一次成功 Fetch 的时间（只存内存，按归一化路径隔离仓库与 worktree）。
   // reactive Map：入队/更新后，分支同步提示里的相对时间会跟着刷新。
   const fetchStore = reactive(createFetchFreshnessStore());
@@ -74,15 +82,22 @@ export function useRepoSession(opts: {
     fetchFreshnessLabel(fetchFreshness.value, freshnessNow.value),
   );
 
+  // 每次导航（含关闭活动标签）都使上一轮会话失效，切回同一路径也不例外。
+  let activateSeq = 0;
+  function isActive(path: string, seq: number) {
+    return repo.value === path && seq === activateSeq;
+  }
+
   // 刷新按钮动画 + 整页刷新遮罩
   const refreshing = ref(false);
   async function doRefresh() {
     if (busy.value) return; // 操作进行中不并发刷新
+    const activation = activateSeq;
     refreshing.value = true;
     try {
       await refresh({ fetch: true });
     } finally {
-      refreshing.value = false;
+      if (activation === activateSeq) refreshing.value = false;
     }
   }
 
@@ -162,11 +177,12 @@ export function useRepoSession(opts: {
   async function retrySubmodules() {
     const path = repo.value;
     if (!path || retryingSubmodules.value) return;
+    const activation = activateSeq;
     retryingSubmodules.value = true;
     const { token, result } = submoduleRequest(path);
     try {
       const r = await result;
-      if (repo.value !== path || token !== submoduleSeq) return;
+      if (!isActive(path, activation) || token !== submoduleSeq) return;
       if (r.ok) {
         submodules.value = r.list;
         submoduleError.value = "";
@@ -174,7 +190,7 @@ export function useRepoSession(opts: {
         submoduleError.value = r.error;
       }
     } finally {
-      retryingSubmodules.value = false;
+      if (isActive(path, activation)) retryingSubmodules.value = false;
     }
   }
 
@@ -183,10 +199,11 @@ export function useRepoSession(opts: {
     // 仓库身份快照：await 期间用户可能已切走（Ctrl+Tab / Ctrl+数字绕过 busy 检查）
     const path = repo.value;
     if (!path) return;
+    const activation = activateSeq;
     const seq = ++refreshSeq;
     if (opts.fetch) {
       await fetchRemote(path);
-      if (repo.value !== path || seq !== refreshSeq) return;
+      if (!isActive(path, activation) || seq !== refreshSeq) return;
     }
     remoteLink.value = readJsonObject<Record<string, string>>("gz.remoteLinks", {})[path] ?? "";
     try {
@@ -205,10 +222,10 @@ export function useRepoSession(opts: {
       ]);
       // 结果属于已切走的仓库：丢弃，别写进新仓库的视图与 LRU 槽（否则切回来还是错数据）
       // seq 过期同理丢弃：已有更新的一次刷新在跑，它的结果才是真相
-      if (repo.value !== path || seq !== refreshSeq) return;
+      if (!isActive(path, activation) || seq !== refreshSeq) return;
       status.value = s;
       commits.value = l;
-      branchList.value = b;
+      publishBranches(path, b);
       tags.value = tg;
       op.value = o;
       worktrees.value = wt;
@@ -231,7 +248,7 @@ export function useRepoSession(opts: {
         submodules: submodules.value,
       });
     } catch (e) {
-      if (repo.value === path && seq === refreshSeq) showError(String(e));
+      if (isActive(path, activation) && seq === refreshSeq) showError(String(e));
     }
   }
 
@@ -241,17 +258,18 @@ export function useRepoSession(opts: {
   async function loadMorePage() {
     if (!repo.value || !canLoadMore.value || filter.value || loadingMore.value) return;
     const path = repo.value; // 仓库身份快照：翻页期间可能已切走
+    const activation = activateSeq;
     loadingMore.value = true;
     try {
       const next = await fetchLog(commits.value.length, path);
       // 仓库已切走：丢弃过期分页，别把上一仓库的提交 push 进新仓库的历史数组
-      if (repo.value !== path) return;
+      if (!isActive(path, activation)) return;
       commits.value.push(...next);
       canLoadMore.value = next.length >= 300;
     } catch (e) {
-      showError(String(e));
+      if (isActive(path, activation)) showError(String(e));
     } finally {
-      loadingMore.value = false;
+      if (isActive(path, activation)) loadingMore.value = false;
     }
   }
 
@@ -259,27 +277,33 @@ export function useRepoSession(opts: {
   // 否则 refs 已更新而头部 ahead/behind 徽标还停在 fetch 前的旧值（分支树与徽标不一致）。
   // 静默失败（离线时保留本地视图），失败标记留给侧栏的就地重试入口；切换期间的过期结果按 path 守卫丢弃。
   const fetchingRemote = ref(false);
+  function readRemoteUrl(path: string, isCurrent: () => boolean) {
+    void api.remoteUrl(path)
+      .then((u) => {
+        if (isCurrent()) remoteRaw.value = u;
+      })
+      .catch(() => {});
+  }
+
   let fetchSeq = 0;
   async function fetchOnce() {
     const path = repo.value;
     if (!path) return;
+    const activation = activateSeq;
     const seq = ++fetchSeq;
+    const isCurrent = () => isActive(path, activation) && seq === fetchSeq;
     fetchingRemote.value = true;
     // 远程地址与 fetch 并行，fetch 失败也照常更新
-    api.remoteUrl(path)
-      .then((u) => {
-        if (repo.value === path) remoteRaw.value = u;
-      })
-      .catch(() => {});
+    readRemoteUrl(path, isCurrent);
     try {
       const ok = await fetchRemote(path);
       if (!ok) return;
-      if (repo.value !== path || busy.value) return;
+      if (!isCurrent() || busy.value) return;
       const [s, b] = await Promise.all([api.status(path), api.branches(path)]);
       // 重叠的 fetchOnce 只让最后发起的那次回写，旧的晚返回不能覆盖新状态
-      if (repo.value !== path || seq !== fetchSeq) return;
+      if (!isCurrent()) return;
       status.value = s;
-      branchList.value = b;
+      publishBranches(path, b);
       // 缓存快照同步更新，避免切回时又恢复 fetch 前的旧 status
       const c = cachePeek(path);
       if (c) cachePut(path, { ...c, status: s, branchList: b });
@@ -287,31 +311,35 @@ export function useRepoSession(opts: {
       // fetch 成功但本地重拉失败：保留现有视图，下一次刷新再补
     } finally {
       // 切到别的仓库后，旧请求不能关掉新仓库的「获取中」状态
-      if (seq === fetchSeq) fetchingRemote.value = false;
+      if (isCurrent()) fetchingRemote.value = false;
     }
   }
 
   // 切换仓库：两段式刷新——先拉轻量数据（status/branches）让侧栏/状态栏立即就位，
   // 再拉 log 渲染泳道图，期间盖 loading 遮罩。避免等全部数据才响应。
   // seq token：频繁切换时旧请求直接作废，不互相覆盖（防抖+防竞态）
-  let activateSeq = 0;
-  async function activate(path: string) {
+  async function activate(path: string, { afterClose = false } = {}) {
     const seq = ++activateSeq;
+    const isCurrent = () => isActive(path, seq);
     // 先复位遮罩再进分支：上一次 activate 若在 await 期间被新切换作废，
     // 它的 finally 因 seq 不匹配不会关遮罩 —— 旧的 true 就漏在这里，
     // 而新 activate 若走 LRU 秒开路径（提前 return）也没人关 → 历史区被遮罩永久盖住。
     // 每次入口统一置 false，让「这一次激活」自己决定要不要再开。
     historyLoading.value = false;
+    refreshing.value = false;
+    fetchingRemote.value = false;
+    loadingMore.value = false;
     repo.value = path;
     localStorage.setItem("gz.repo", path);
     filter.value = "";
     // 最近使用排序（Ctrl+P 切换器用）
-    mruPaths.value = [path, ...mruPaths.value.filter((p) => p !== path)];
+    if (path && !afterClose) mruPaths.value = [path, ...mruPaths.value.filter((p) => p !== path)];
     // 先切换：立刻清掉旧仓库数据，UI 马上呈现新选项卡的空态+loading
     status.value = null;
     commits.value = [];
-    branchList.value = [];
+    publishBranches("", []);
     tags.value = [];
+    op.value = null;
     worktrees.value = [];
     submodules.value = [];
     submoduleError.value = "";
@@ -321,13 +349,28 @@ export function useRepoSession(opts: {
     historyFilePath.value = null;
     remoteRaw.value = "";
     remoteLink.value = "";
+    if (!path) return;
+
+    // 关闭活动标签仍只做完整本地刷新，不触发后台 fetch。
+    if (afterClose) {
+      historyLoading.value = true;
+      try {
+        await nextTick();
+        if (!isCurrent()) return;
+        readRemoteUrl(path, isCurrent);
+        await refresh();
+      } finally {
+        if (isCurrent()) historyLoading.value = false;
+      }
+      return;
+    }
 
     // LRU 命中：秒开缓存快照，后台静默刷新轻量数据
     const cached = cacheGet(path);
     if (cached) {
       status.value = cached.status;
       commits.value = cached.commits;
-      branchList.value = cached.branchList;
+      publishBranches(path, cached.branchList);
       tags.value = cached.tags;
       worktrees.value = cached.worktrees;
       submodules.value = cached.submodules ?? [];
@@ -336,7 +379,7 @@ export function useRepoSession(opts: {
       // 子模块沿用缓存快照，同时静默重读一次：失败只留组内提示，不弹框
       const sub = submoduleRequest(path);
       void sub.result.then((sm) => {
-        if (seq !== activateSeq || sub.token !== submoduleSeq) return;
+        if (!isCurrent() || sub.token !== submoduleSeq) return;
         if (sm.ok) {
           submodules.value = sm.list;
           submoduleError.value = "";
@@ -345,17 +388,21 @@ export function useRepoSession(opts: {
         }
       });
       api.branches(path)
-        .then((b) => seq === activateSeq && (branchList.value = b))
+        .then((b) => {
+          if (isCurrent()) publishBranches(path, b);
+        })
         .catch(() => {});
       api.opState(path)
-        .then((o) => seq === activateSeq && (op.value = o))
+        .then((o) => {
+          if (isCurrent()) op.value = o;
+        })
         .catch(() => {});
       return;
     }
 
     historyLoading.value = true;
     await nextTick();
-    if (seq !== activateSeq) return;
+    if (!isCurrent()) return;
     try {
       const sub = submoduleRequest(path);
       const [s, b, tg, o, wt, sm] = await Promise.all([
@@ -366,9 +413,9 @@ export function useRepoSession(opts: {
         api.worktreeList(path).catch(() => [] as WorktreeEntry[]),
         sub.result,
       ]);
-      if (seq !== activateSeq) return;
+      if (!isCurrent()) return;
       status.value = s;
-      branchList.value = b;
+      publishBranches(path, b);
       tags.value = tg;
       op.value = o;
       worktrees.value = wt;
@@ -383,19 +430,21 @@ export function useRepoSession(opts: {
       commits.value = [];
       canLoadMore.value = false;
       await nextTick();
+      if (!isCurrent()) return;
       const l = await fetchLog(0, path);
-      if (seq !== activateSeq) return;
+      if (!isCurrent()) return;
       commits.value = l;
       canLoadMore.value = l.length >= 300;
     } catch (e) {
-      if (seq === activateSeq) showError(String(e));
+      if (isCurrent()) showError(String(e));
     } finally {
-      if (seq === activateSeq) historyLoading.value = false;
+      if (isCurrent()) historyLoading.value = false;
     }
-    fetchOnce();
+    if (isCurrent()) void fetchOnce();
   }
 
   return {
+    branchSnapshotPath,
     refreshing,
     worktrees,
     submodules,

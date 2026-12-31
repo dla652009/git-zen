@@ -440,20 +440,20 @@ for (const [themeName, tokens] of themes) {
   }
 }
 
-// ---------- 打磨：24×24 图标按钮的 hover 底 ----------
-// 区块头 / 文件行的图标按钮 hover 时在 --card（或画布）上叠 --hover，
-// 图标用 --muted-foreground。图标是非文本图形，按 3:1 检查；
-// 10.5px 计数与 12px 备注直接使用 --muted-foreground 压在 card/background 上，
-// 已由 TEXT_PAIRS 的 4.5:1 覆盖，这里不再重复。
+// ---------- 打磨：图标按钮与分支行的 hover 底 ----------
+// hover 时在 --card（或画布）上叠 --hover。图标用 --muted-foreground，
+// 分支别名和小号真名用 --foreground，分别按图标和文字的门槛检查。
 const ICON_HOVER_MIN = 3;
 let iconHoverChecks = 0;
+let branchHoverChecks = 0;
 for (const [themeName, tokens] of themes) {
   const merged = new Map([...rootTokens, ...tokens]);
   const icon = parseColor(resolveToken(merged, "--muted-foreground"));
-  if (!icon) {
+  const fg = parseColor(resolveToken(merged, "--foreground"));
+  if (!icon || !fg) {
     failures.push({
       theme: themeName,
-      fgLabel: "--muted-foreground",
+      fgLabel: !icon ? "--muted-foreground" : "--foreground",
       bgLabel: "（token 缺失）",
       value: "—",
       min: "存在",
@@ -476,6 +476,8 @@ for (const [themeName, tokens] of themes) {
     }
     iconHoverChecks++;
     check(themeName, "--muted-foreground", `--hover over ${baseName}`, icon, hover, ICON_HOVER_MIN);
+    branchHoverChecks++;
+    check(themeName, "分支名（--foreground）", `--hover over ${baseName}`, fg, hover, TEXT_MIN);
   }
 }
 
@@ -489,7 +491,8 @@ const total =
   graphChecks +
   selectionChecks +
   pinChipChecks +
-  iconHoverChecks;
+  iconHoverChecks +
+  branchHoverChecks;
 const themeNames = [...themes.keys()].join(" / ");
 
 if (failures.length === 0 && fatal.length === 0) {
@@ -501,7 +504,7 @@ if (failures.length === 0 && fatal.length === 0) {
       `图形 ${graphChecks}（≥${GRAPH_MIN}）、` +
       `选中行 ${selectionChecks}（正文与元信息 ≥${SELECTION_TEXT_MIN}）、 ` +
       `置顶胶囊 ${pinChipChecks}（≥${PIN_CHIP_TEXT_MIN}）、 ` +
-      `图标 hover 底 ${iconHoverChecks}（≥${ICON_HOVER_MIN}）。`,
+      `hover 底：图标 ${iconHoverChecks}（≥${ICON_HOVER_MIN}）、分支文字 ${branchHoverChecks}（≥${TEXT_MIN}）。`,
   );
   if (notes.length) for (const n of notes) console.log(`  ! ${n}`);
   process.exit(0);

@@ -8,7 +8,7 @@ import type { Branch } from "../gitApi";
 const open = defineModel<boolean>("open", { required: true });
 const query = defineModel<string>("query", { required: true });
 const index = defineModel<number>("index", { required: true });
-defineProps<{ results: (Branch & { originName?: string; note?: string })[] }>();
+defineProps<{ results: (Branch & { originName?: string; alias?: string })[] }>();
 const emit = defineEmits<{ pick: [b: Branch]; keydown: [e: KeyboardEvent] }>();
 </script>
 
@@ -21,19 +21,14 @@ const emit = defineEmits<{ pick: [b: Branch]; keydown: [e: KeyboardEvent] }>();
           <Input v-model="query" v-focus class="h-9 pl-8" :placeholder="t('branches.switcher.searchPlaceholder')" role="combobox" :aria-label="t('branches.switcher.searchLabel')" aria-autocomplete="list" aria-controls="branch-switcher-results" :aria-expanded="true" :aria-activedescendant="results[index] ? `bs-item-${index}` : undefined" @keydown="emit('keydown', $event)" />
         </div>
         <ul id="branch-switcher-results" class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2" role="listbox" :aria-label="t('branches.switcher.resultsLabel')">
-          <li v-for="(b, idx) in results" :id="`bs-item-${idx}`" :key="b.name + (b.remote ? '@' : '')" role="option" :aria-selected="idx === index" class="flex cursor-pointer items-start gap-2.5 rounded-sm px-3 py-2.5 text-sm transition-colors duration-fast" :class="idx === index ? 'bg-row-selected' : 'hover:bg-hover'" :title="b.originName || b.name" @click="emit('pick', b)" @mousemove="index = idx">
+          <li v-for="(b, idx) in results" :id="`bs-item-${idx}`" :key="b.remote ? 'remote:' + b.originName : 'local:' + b.name" role="option" :aria-selected="idx === index" class="flex cursor-pointer items-start gap-2.5 rounded-sm px-3 py-2.5 text-sm transition-colors duration-fast" :class="idx === index ? 'bg-row-selected' : 'hover:bg-hover'" :title="b.originName || b.name" @click="emit('pick', b)" @mousemove="index = idx">
             <Cloud v-if="b.remote" class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
             <GitBranch v-else class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <div class="min-w-0 flex-1">
-              <div class="flex min-w-0 items-baseline gap-1.5">
-                <span class="line-clamp-2 min-w-0 break-all font-medium">{{ b.name }}</span>
-                <span
-                  v-if="b.note"
-                  class="min-w-0 flex-1 truncate text-xs font-normal text-muted-foreground"
-                  :title="b.note"
-                >{{ b.note }}</span>
-              </div>
-              <div class="mt-1 flex flex-wrap items-center gap-2 text-xs" :class="idx === index ? 'text-foreground' : 'text-muted-foreground'">
+            <div class="min-w-0 flex-1" :class="b.alias && 'grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-2'">
+              <div class="min-w-0" :class="b.alias ? 'col-start-1 row-start-1 truncate font-semibold text-foreground' : 'line-clamp-2 break-all font-medium'">{{ b.alias || b.name }}</div>
+              <!-- 有别名时用字号与字重区分真名：muted 文字在部分主题的选中底上不够清晰。 -->
+              <code v-if="b.alias" class="col-span-2 row-start-2 block break-all text-xs font-normal text-foreground">{{ b.name }}</code>
+              <div class="flex flex-wrap items-center gap-2 text-xs" :class="b.alias ? 'col-start-2 row-start-1 justify-end text-foreground' : ['mt-1', idx === index ? 'text-foreground' : 'text-muted-foreground']">
                 <Badge v-if="b.current" variant="muted">{{ t("branches.switcher.current") }}</Badge>
                 <span v-if="b.remote">{{ t("branches.switcher.remote") }}</span>
                 <span v-if="b.ahead" class="tabular-nums">{{ t("branches.switcher.ahead", { count: b.ahead }) }}</span>

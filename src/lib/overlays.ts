@@ -23,6 +23,7 @@ export const overlayOrder = [
   "groupManager",
   "groupModal",
   "tabRename",
+  "branchAlias",
   "branchRename",
   "branchBatchDelete",
   "tagRename",
